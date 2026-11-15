@@ -1,0 +1,5 @@
+EXISTING app/src/main/java/com/hrmp/aether/MainActivity.kt
+NEW app/src/main/java/com/tirexnet/app/ui/Kit.kt
+NEW app/src/main/res/drawable/tirex_dialog_bg_dark.xml
+NEW app/src/main/res/drawable/tirex_dialog_bg_light.xml
+NEW app/src/main/res/values/tirex_styles.xml

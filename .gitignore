@@ -1,0 +1,11 @@
+.gradle/
+build/
+**/build/
+.idea/
+*.iml
+.DS_Store
+windows/.deps/
+windows/dist/
+local.properties
+*.apk
+*.aab
