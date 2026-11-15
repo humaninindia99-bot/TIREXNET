@@ -50,7 +50,6 @@ Source: "{#SourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversi
 Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 #if DirExists(SourceDir + "\openvpn")
-Source: "{#SourceDir}\openvpn\OpenVPN.msi"; DestDir: "{tmp}"; Flags: deleteafterinstall; Tasks: openvpn
 #endif
 
 [Icons]
@@ -69,7 +68,6 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 [Run]
 #if DirExists(SourceDir + "\openvpn")
 ; Official, Authenticode-verified OpenVPN Community MSI (verified at build time). Installed system-wide with its own signed drivers.
-Filename: "msiexec.exe"; Parameters: "/i ""{tmp}\OpenVPN.msi"" /qn /norestart"; StatusMsg: "Installing OpenVPN Community (official signed build)..."; Flags: waituntilterminated; Tasks: openvpn
 #endif
 Filename: "{app}\TIREXNET.exe"; Description: "Launch TIREXNET"; Flags: nowait postinstall skipifsilent
 
