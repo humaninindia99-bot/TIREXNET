@@ -24,6 +24,8 @@ public sealed class SlipNetEngine : IEngine
     /// <summary>The upstream client prints this when the tunnel is established and the local proxy accepts connections.</summary>
     internal const string ReadyMarker = "Connected! SOCKS5 proxy listening";
 
+    // Always bind the upstream CLI proxy to localhost only. No separate GUI / desktop app is launched.
+    // The process runs hidden under TIREXNET (CreateNoWindow); the app UI is the only front-end.
     internal static string[] BuildArgs(string link, int port) => new[] { "--host", "127.0.0.1", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture), link };
 
     public async Task StartAsync(Profile profile, AppSettings settings, CancellationToken ct)

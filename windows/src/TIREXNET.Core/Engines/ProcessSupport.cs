@@ -108,6 +108,7 @@ public static class Cmd
         {
             UseShellExecute = false,
             CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             StandardOutputEncoding = Encoding.UTF8,
@@ -202,6 +203,9 @@ public sealed class ManagedProcess : IDisposable
         foreach (var a in args) psi.ArgumentList.Add(a);
         if (env != null) foreach (var kv in env) psi.Environment[kv.Key] = kv.Value;
 
+        psi.UseShellExecute = false;
+        psi.CreateNoWindow = true;
+        psi.WindowStyle = ProcessWindowStyle.Hidden;
         var p = new Process { StartInfo = psi, EnableRaisingEvents = true };
         var mp = new ManagedProcess(name, p);
         p.OutputDataReceived += (_, e) => mp.OnLine(e.Data);
