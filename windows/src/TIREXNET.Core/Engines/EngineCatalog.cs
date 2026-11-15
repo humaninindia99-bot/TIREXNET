@@ -15,6 +15,8 @@ public static class EngineCatalog
         new EngineInfo(EngineKind.WireGuard, "WireGuard", "WireGuard", false, true, "wireguard-windows tunnel service", "Wintun (inside wireguard.exe)"),
         new EngineInfo(EngineKind.AmneziaWG, "AmneziaWG", "AmneziaWG (WireGuard + Jc/Jmin/Jmax, S1-S4, H1-H4, I1-I5)", false, true,
             "amneziawg-windows-client tunnel service", "Wintun (wintun.dll next to amneziawg.exe)"),
+        new EngineInfo(EngineKind.OpenVpn, "OpenVPN", "OpenVPN (not shipped in this build)", false, true,
+            "Not included", "—"),
         new EngineInfo(EngineKind.SlipNet, "SlipNet", "SlipNet: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH", true, true,
             "SlipNet command-line client (upstream, built from a pinned commit)", "Wintun via tun2socks (VPN mode)"),
         new EngineInfo(EngineKind.MasterDns, "MasterDNS", "Encrypted DNS tunnel", true, false,
@@ -25,7 +27,9 @@ public static class EngineCatalog
             "StormDNS Windows client", "Local SOCKS5 proxy"),
     };
 
-    public static EngineInfo Get(EngineKind kind) => All.First(e => e.Kind == kind);
+    public static EngineInfo Get(EngineKind kind) =>
+        All.FirstOrDefault(e => e.Kind == kind)
+        ?? new EngineInfo(kind, kind.ToString(), "", false, false, "unavailable", "—");
 
     public static bool IsRuntimeAvailable(EngineKind kind) => kind switch
     {
