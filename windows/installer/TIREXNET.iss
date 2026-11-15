@@ -41,7 +41,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
 Name: "startupicon"; Description: "Start TIREXNET minimized to the tray when I sign in to Windows"; GroupDescription: "Startup:"; Flags: unchecked
 #if DirExists(SourceDir + "\openvpn")
-Name: "openvpn"; Description: "Install the official OpenVPN Community build (required for OpenVPN profiles; includes its signed Wintun / DCO drivers and stays installed when TIREXNET is removed)"; GroupDescription: "Engines:"
 #endif
 
 [Files]
@@ -81,11 +80,12 @@ Filename: "{app}\TIREXNET.exe"; Parameters: "--cleanup"; Flags: runhidden waitun
 [UninstallDelete]
 ; Only application-owned machine state is removed. Per-user profiles and settings (%APPDATA%\TIREXNET) are kept on purpose.
 Type: filesandordirs; Name: "{commonappdata}\TIREXNET"
+Type: filesandordirs; Name: "{userappdata}\TIREXNET"
 Type: filesandordirs; Name: "{app}"
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
-    MsgBox('TIREXNET was removed.' + #13#10 + 'Your saved profiles and settings in %APPDATA%\TIREXNET were kept. Delete that folder manually if you no longer need them.', mbInformation, MB_OK);
+    MsgBox('TIREXNET was removed.' + #13#10 + 'TIREXNET and its local profiles/settings under %APPDATA%\TIREXNET were removed.', mbInformation, MB_OK);
 end;

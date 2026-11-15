@@ -84,7 +84,13 @@ public static class XrayConfigBuilder
         }
         if (dns != null && root["dns"] == null) root["dns"] = dns;
 
-        return root.ToJsonString(new JsonSerializerOptions { WriteIndented = false });
+        // .NET 8: options passed to ToJsonString are marked read-only and require a TypeInfoResolver.
+        var jsonOpts = new JsonSerializerOptions
+        {
+            WriteIndented = false,
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver()
+        };
+        return root.ToJsonString(jsonOpts);
     }
 
     private static JsonObject BuildFromJson(Profile profile)
@@ -233,7 +239,12 @@ public static class XrayConfigBuilder
                 break;
         }
 
-        if (ep.Security == "tls")
+        var sec = (ep.Security ?? "").Trim().ToLowerInvariant();
+        if (sec is "" or "none" or "plaintext" or "plain")
+        {
+            ss["security"] = "none";
+        }
+        else if (ep.Security == "tls")
         {
             ss["security"] = "tls";
             var tls = new JsonObject { ["serverName"] = string.IsNullOrEmpty(ep.Sni) ? (string.IsNullOrEmpty(ep.HostHeader) ? ep.Host : ep.HostHeader) : ep.Sni };

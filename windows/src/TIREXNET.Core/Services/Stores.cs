@@ -7,7 +7,7 @@ namespace TIREXNET.Core.Services;
 public sealed class SettingsStore
 {
     private readonly string _path;
-    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() };
 
     public AppSettings Current { get; private set; } = new();
 

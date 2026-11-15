@@ -8,7 +8,7 @@ namespace TIREXNET.Core.Update;
 public sealed class UpdateService
 {
     public const long MaxInstallerBytes = 600L * 1024 * 1024;
-    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true };
+    private static readonly JsonSerializerOptions JsonOpts = new() { PropertyNameCaseInsensitive = true, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() };
 
     private readonly HttpClient _http;
     private readonly string _dir;

@@ -484,7 +484,7 @@ public static class ProfileParser
             Protocol = "xray-json",
             Server = hosts.FirstOrDefault() ?? "",
             Port = firstPort,
-            Raw = obj.ToJsonString(new JsonSerializerOptions { WriteIndented = false }),
+            Raw = obj.ToJsonString(new JsonSerializerOptions { WriteIndented = false, TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() }),
         };
         return true;
     }
