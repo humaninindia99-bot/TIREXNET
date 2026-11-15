@@ -528,20 +528,14 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$TIREXNET_KEYSTORE_BASE64" || {
-            echo "::error::Missing secret TIREXNET_KEYSTORE_BASE64"
-            exit 1
-          }
+          if [ -z "\( {TIREXNET_KEYSTORE_BASE64:-}" ] || [ -z " \){TIREXNET_STORE_PASSWORD:-}" ] || [ -z "${TIREXNET_KEY_PASSWORD:-}" ]; then
+            echo "::warning::Release signing secrets are not configured on this repository."
+            echo "::warning::Building Debug APK only. Add TIREXNET_KEYSTORE_BASE64, TIREXNET_STORE_PASSWORD, TIREXNET_KEY_PASSWORD (and optional TIREXNET_KEY_ALIAS) for Release."
+            echo "TIREXNET_SKIP_RELEASE=1" >> "$GITHUB_ENV"
+            exit 0
+          fi
 
-          test -n "$TIREXNET_STORE_PASSWORD" || {
-            echo "::error::Missing secret TIREXNET_STORE_PASSWORD"
-            exit 1
-          }
-
-          test -n "$TIREXNET_KEY_PASSWORD" || {
-            echo "::error::Missing secret TIREXNET_KEY_PASSWORD"
-            exit 1
-          }
+          echo "TIREXNET_SKIP_RELEASE=0" >> "$GITHUB_ENV"
 
           printf '%s' "$TIREXNET_KEYSTORE_BASE64" \
             | base64 --decode \
@@ -559,6 +553,7 @@ jobs:
             >> "$GITHUB_ENV"
 
       - name: Detect TIREXNET signing alias
+        if: env.TIREXNET_SKIP_RELEASE != '1'
         env:
           TIREXNET_KEY_ALIAS_INPUT: ${{ secrets.TIREXNET_KEY_ALIAS }}
         shell: bash
@@ -606,6 +601,7 @@ jobs:
           echo "TIREXNET_KEY_ALIAS=$SELECTED_ALIAS" >> "$GITHUB_ENV"
 
       - name: Validate TIREXNET signing key
+        if: env.TIREXNET_SKIP_RELEASE != '1'
         shell: bash
         run: |
           set -euo pipefail
@@ -822,14 +818,19 @@ jobs:
           printf 'CONFIG_ENCRYPTION_KEY=%s\n' "$KEY" > local.properties
           unset KEY SLIPNET_CONFIG_ENCRYPTION_KEY
 
-          gradle --no-daemon --stacktrace assembleDebug assembleRelease
-
-          test -s app/build/outputs/apk/release/app-release.apk
-          test -s app/build/outputs/apk/debug/app-debug.apk
-
-          echo "TIREXNET APK build completed."
+          if [ "${TIREXNET_SKIP_RELEASE:-0}" = "1" ]; then
+            gradle --no-daemon --stacktrace assembleDebug
+            test -s app/build/outputs/apk/debug/app-debug.apk
+            echo "TIREXNET Debug APK build completed (Release skipped: no signing secrets)."
+          else
+            gradle --no-daemon --stacktrace assembleDebug assembleRelease
+            test -s app/build/outputs/apk/release/app-release.apk
+            test -s app/build/outputs/apk/debug/app-debug.apk
+            echo "TIREXNET APK build completed (Debug + Release)."
+          fi
 
       - name: Upload TIREXNET Release APK
+        if: env.TIREXNET_SKIP_RELEASE != '1'
         uses: actions/upload-artifact@v4
         with:
           name: TIREXNET-APK
