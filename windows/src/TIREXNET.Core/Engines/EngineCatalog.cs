@@ -78,7 +78,7 @@ public static class EngineCatalog
     {
         EngineKind.WireGuard => new WireGuardEngine(),
         EngineKind.AmneziaWG => new AmneziaWgEngine(),
-        EngineKind.OpenVpn => throw new EngineException("OpenVPN is not included in this TIREXNET build."),
+        EngineKind.OpenVpn => new OpenVpnEngine(), // catalog/tests only; IsRuntimeAvailable is always false (not shipped)
         EngineKind.SlipNet => new SlipNetEngine(),
         EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns => new DnsTunnelEngine(kind),
         _ => new XrayEngine(),
