@@ -180,6 +180,7 @@ public sealed class ApiClient : IDisposable
                 }
                 p.Source = panel;
                 p.ReadOnly = true;
+                p.Protected = true; // panel configs: no edit/export/share
                 if (!string.IsNullOrWhiteSpace(c.Name)) p.Name = c.Name.Trim();
                 result.Add(p);
             }

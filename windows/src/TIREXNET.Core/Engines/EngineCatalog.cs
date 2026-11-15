@@ -15,8 +15,6 @@ public static class EngineCatalog
         new EngineInfo(EngineKind.WireGuard, "WireGuard", "WireGuard", false, true, "wireguard-windows tunnel service", "Wintun (inside wireguard.exe)"),
         new EngineInfo(EngineKind.AmneziaWG, "AmneziaWG", "AmneziaWG (WireGuard + Jc/Jmin/Jmax, S1-S4, H1-H4, I1-I5)", false, true,
             "amneziawg-windows-client tunnel service", "Wintun (wintun.dll next to amneziawg.exe)"),
-        new EngineInfo(EngineKind.OpenVpn, "OpenVPN", "OpenVPN (UDP/TCP, TLS, tls-crypt/tls-auth, user/password)", false, true,
-            "Official OpenVPN Community build (signed openvpn.exe)", "Wintun / ovpn-dco installed by the official OpenVPN installer"),
         new EngineInfo(EngineKind.SlipNet, "SlipNet", "SlipNet: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH", true, true,
             "SlipNet command-line client (upstream, built from a pinned commit)", "Wintun via tun2socks (VPN mode)"),
         new EngineInfo(EngineKind.MasterDns, "MasterDNS", "Encrypted DNS tunnel", true, false,
@@ -34,7 +32,7 @@ public static class EngineCatalog
         EngineKind.Xray => XrayEngine.IsRuntimeAvailable,
         EngineKind.WireGuard => WireGuardEngine.IsRuntimeAvailable,
         EngineKind.AmneziaWG => AmneziaWgEngine.IsRuntimeAvailable,
-        EngineKind.OpenVpn => OpenVpnEngine.IsRuntimeAvailable,
+        EngineKind.OpenVpn => false, // OpenVPN deliberately not shipped in this build
         EngineKind.SlipNet => SlipNetEngine.IsRuntimeAvailable,
         EngineKind.MasterDns => File.Exists(AppPaths.MasterDnsExe),
         EngineKind.CottenDns => File.Exists(AppPaths.CottenDnsExe),
@@ -58,7 +56,7 @@ public static class EngineCatalog
         var info = Get(p.Engine);
         if (!IsRuntimeAvailable(p.Engine))
             return p.Engine == EngineKind.OpenVpn
-                ? "OpenVPN runtime is missing. Install the official OpenVPN Community build (offered by the TIREXNET installer)."
+                ? "OpenVPN is not included in this TIREXNET build. Use Xray, WireGuard, AmneziaWG or SlipNet instead."
                 : $"{info.Name} runtime is missing from this installation. Reinstall TIREXNET.";
         if (p.Engine is EngineKind.Xray or EngineKind.SlipNet && s.Mode == ConnectionMode.Vpn && !IsTun2SocksAvailable)
             return "VPN mode runtime is missing: tun2socks and Wintun are not installed in this build.";
@@ -76,7 +74,7 @@ public static class EngineCatalog
     {
         EngineKind.WireGuard => new WireGuardEngine(),
         EngineKind.AmneziaWG => new AmneziaWgEngine(),
-        EngineKind.OpenVpn => new OpenVpnEngine(),
+        EngineKind.OpenVpn => throw new EngineException("OpenVPN is not included in this TIREXNET build."),
         EngineKind.SlipNet => new SlipNetEngine(),
         EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns => new DnsTunnelEngine(kind),
         _ => new XrayEngine(),

@@ -552,7 +552,7 @@ namespace TIREXNET.UI
 
         private void OnImportUri(object sender, RoutedEventArgs e)
         {
-            var text = Dialogs.Prompt(this, "Add link", "Paste a vless://, vmess://, trojan:// or ss:// link (several links, one per line, are fine):", "", true);
+            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, tirexnet://share/v1/…. Each line is a separate profile. Protected/panel profiles stay non-editable.", "", true);
             if (text != null) ImportText(text, null);
         }
 
