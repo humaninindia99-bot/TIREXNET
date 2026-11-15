@@ -163,6 +163,12 @@ public static class ProfileParser
     public static bool TryParseUri(string uri, out Profile? profile, out string error)
     {
         profile = null;
+        // Android-only schemes must not be imported as another type (see AndroidOnlyLinks + tests).
+        if (AndroidOnlyLinks.TryIdentify(uri, out _, out var androidOnlyMsg))
+        {
+            error = androidOnlyMsg;
+            return false;
+        }
         if (DnsTunnelProfile.IsDnsScheme(uri))
             return DnsTunnelProfile.TryCreate(uri, out profile, out error);
         if (!TryParseEndpoint(uri, out var ep, out error) || ep == null) return false;

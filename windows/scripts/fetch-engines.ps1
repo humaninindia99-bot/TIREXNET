@@ -249,6 +249,37 @@ try {
     throw "SlipNet commit mismatch: expected $($sn.commit), got $head"
   }
 
+  # Pin each submodule listed in engines.lock.json ($sn.submodules) before recursive update.
+  foreach ($sub in $sn.submodules) {
+    $subPath = Join-Path $src $sub.path
+    if (-not (Test-Path $subPath)) {
+      git -C $src submodule add --force $sub.url $sub.path 2>$null
+    }
+    git -C $src submodule update --init -- $sub.path
+    if ($LASTEXITCODE -ne 0) { throw "SlipNet submodule init failed for $($sub.path)" }
+    git -C $subPath checkout --quiet $sub.commit
+    $subHead = (git -C $subPath rev-parse HEAD).Trim()
+    if ($subHead -ne $sub.commit) {
+      throw "SlipNet submodule $($sub.path) commit mismatch: expected $($sub.commit), got $subHead"
+    }
+  }
+
+  # go.mod replace-directive preflight with a precise message
+  $gomod = Get-Content (Join-Path $src 'cli/go.mod') -Raw -ErrorAction SilentlyContinue
+  if ($gomod) {
+    foreach ($line in ($gomod -split "`n")) {
+      if ($line -match '^\s*replace\s+(\S+)\s+=>\s+(\S+)') {
+        $mod = $Matches[1]; $target = $Matches[2]
+        if ($target -match '^\.\./') {
+          $targetPath = Join-Path (Join-Path $src 'cli') $target
+          if (-not (Test-Path $targetPath)) {
+            throw "go.mod replaces a module with $target but path is missing ($mod)"
+          }
+        }
+      }
+    }
+  }
+
   # IMPORTANT: initialize every nested Go module submodule.
   git -C $src submodule sync --recursive
   if ($LASTEXITCODE -ne 0) {
@@ -310,6 +341,11 @@ try {
 
   if (-not (Test-Path (Join-Path $snDir 'slipnet.exe'))) {
     throw 'SlipNet executable was not created.'
+  }
+  $exePath = Join-Path $snDir 'slipnet.exe'
+  $bytes = [System.IO.File]::ReadAllBytes($exePath)
+  if ($bytes.Length -lt 64 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+    throw 'slipnet.exe is not a valid Windows executable'
   }
 
   if (Test-Path (Join-Path $src 'LICENSE')) {
