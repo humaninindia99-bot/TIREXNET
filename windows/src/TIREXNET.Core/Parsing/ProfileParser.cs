@@ -184,7 +184,76 @@ public static class ProfileParser
         return true;
     }
 
-    public static bool TryParseEndpoint(string uri, out XrayEndpoint? endpoint, out string error)
+
+    /// **Summary:**
+Rebuilds a share link from decoded endpoint fields (for the field editor UI).
+    public static string FormatEndpoint(XrayEndpoint ep)
+    {
+        if (ep == null) throw new ArgumentNullException(nameof(ep));
+        var proto = (ep.Protocol ?? "").ToLowerInvariant();
+        var name = Uri.EscapeDataString(ep.Name ?? "");
+        if (proto == "vmess")
+        {
+            var obj = new System.Text.Json.Nodes.JsonObject
+            {
+                ["v"] = "2",
+                ["ps"] = ep.Name ?? "",
+                ["add"] = ep.Host ?? "",
+                ["port"] = ep.Port.ToString(),
+                ["id"] = ep.Id ?? "",
+                ["aid"] = ep.AlterId.ToString(),
+                ["scy"] = string.IsNullOrEmpty(ep.VmessSecurity) ? "auto" : ep.VmessSecurity,
+                ["net"] = string.IsNullOrEmpty(ep.Network) ? "tcp" : ep.Network,
+                ["type"] = string.IsNullOrEmpty(ep.HeaderType) ? "none" : ep.HeaderType,
+                ["host"] = ep.HostHeader ?? "",
+                ["path"] = ep.Path ?? "",
+                ["tls"] = ep.Security is "tls" or "reality" ? ep.Security : "",
+                ["sni"] = ep.Sni ?? "",
+                ["alpn"] = ep.Alpn ?? "",
+                ["fp"] = ep.Fingerprint ?? "",
+            };
+            if (ep.Network == "grpc") obj["path"] = ep.ServiceName ?? ep.Path;
+            if (ep.Network == "xhttp" && !string.IsNullOrEmpty(ep.Mode)) obj["type"] = ep.Mode;
+            if (!string.IsNullOrEmpty(ep.Extra)) obj["extra"] = ep.Extra;
+            var json = obj.ToJsonString(new System.Text.Json.JsonSerializerOptions { TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver() });
+            var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)).TrimEnd('=');
+            return "vmess://" + b64 + (string.IsNullOrEmpty(name) ? "" : "#" + name);
+        }
+        if (proto == "ss" || proto == "shadowsocks")
+        {
+            var userInfo = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{ep.Method}:{ep.Id}")).TrimEnd('=');
+            var core = $"ss://{userInfo}@{ep.Host}:{ep.Port}";
+            return string.IsNullOrEmpty(name) ? core : core + "#" + name;
+        }
+        // vless / trojan
+        var q = new List<string>();
+        void Add(string k, string? v) { if (!string.IsNullOrEmpty(v)) q.Add($"{k}={Uri.EscapeDataString(v)}"); }
+        if (proto == "vless")
+        {
+            Add("encryption", string.IsNullOrEmpty(ep.Encryption) ? "none" : ep.Encryption);
+            Add("flow", ep.Flow);
+        }
+        Add("type", string.IsNullOrEmpty(ep.Network) ? "tcp" : ep.Network);
+        Add("security", string.IsNullOrEmpty(ep.Security) ? "none" : ep.Security);
+        Add("sni", ep.Sni);
+        Add("alpn", ep.Alpn);
+        Add("fp", ep.Fingerprint);
+        Add("pbk", ep.PublicKey);
+        Add("sid", ep.ShortId);
+        Add("spx", ep.SpiderX);
+        Add("path", ep.Path);
+        Add("host", ep.HostHeader);
+        Add("serviceName", ep.ServiceName);
+        Add("mode", ep.Mode);
+        Add("headerType", ep.HeaderType);
+        if (ep.AllowInsecure) Add("allowInsecure", "1");
+        var query = q.Count > 0 ? "?" + string.Join("&", q) : "";
+        var id = Uri.EscapeDataString(ep.Id ?? "");
+        var link = $"{proto}://{id}@{ep.Host}:{ep.Port}{query}";
+        return string.IsNullOrEmpty(name) ? link : link + "#" + name;
+    }
+
+        public static bool TryParseEndpoint(string uri, out XrayEndpoint? endpoint, out string error)
     {
         endpoint = null;
         error = "";

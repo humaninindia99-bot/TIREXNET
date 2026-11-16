@@ -507,9 +507,7 @@ namespace TIREXNET.UI
                 DashEmptyHint.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 ProfilesEmptyHint.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 SelectedInfo.Text = selected == null ? "Add one on the Profiles page." : selected.Summary;
-                ProfileDetail.Text = selected == null ? "" :
-                    $"{selected.Name} — {selected.Badge}, {selected.Protocol.ToUpperInvariant()} · Source: {selected.SourceLabel} · Endpoint: {selected.Endpoint}" +
-                    (selected.ReadOnly ? " · Synced from your account (read-only)" : "");
+                ProfileDetail.Text = selected == null ? "" : FormatProfileDetail(selected);
                 UpdateModeHint();
             }
             finally
@@ -673,20 +671,44 @@ namespace TIREXNET.UI
         {
             var p = PickedProfile();
             if (p == null) return;
+            var locked = p.Protected || p.ReadOnly;
+            // Prefer Android-style field boxes for Xray URI profiles.
+            if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
+            {
+                if (locked)
+                {
+                    Dialogs.EditXrayFields(this, ep, readOnly: true);
+                    return;
+                }
+                var updated = Dialogs.EditXrayFields(this, ep, readOnly: false);
+                if (string.IsNullOrWhiteSpace(updated) || updated.Trim() == p.Raw.Trim()) return;
+                var parsed = ProfileParser.ParseText(updated, null);
+                if (parsed.Profiles.Count != 1 || parsed.Profiles[0].Engine != p.Engine)
+                {
+                    Dialogs.Error(this, parsed.Errors.FirstOrDefault() ?? "Could not apply the edited fields.");
+                    return;
+                }
+                var np = parsed.Profiles[0];
+                var problems = ConfigValidator.Validate(np);
+                if (problems.Count > 0) { Dialogs.Error(this, problems[0]); return; }
+                p.Raw = np.Raw; p.Protocol = np.Protocol; p.Server = np.Server; p.Port = np.Port; p.Name = string.IsNullOrWhiteSpace(np.Name) ? p.Name : np.Name;
+                AppServices.Profiles.Update(p);
+                return;
+            }
             if (p.Protected) { Dialogs.Info(this, "This profile was shared as protected: it can be connected, disconnected and deleted, but not edited."); return; }
             if (p.ReadOnly) { Dialogs.Info(this, "Profiles synced from your account are read-only. Import a copy to customize it."); return; }
             var text = Dialogs.Prompt(this, "Edit profile", "Edit the configuration. It is shown here in clear text and stored encrypted.", p.Raw, true);
             if (text == null || text.Trim() == p.Raw.Trim()) return;
-            var parsed = ProfileParser.ParseText(text, null);
-            if (parsed.Profiles.Count != 1 || parsed.Profiles[0].Engine != p.Engine)
+            var parsedRaw = ProfileParser.ParseText(text, null);
+            if (parsedRaw.Profiles.Count != 1 || parsedRaw.Profiles[0].Engine != p.Engine)
             {
-                Dialogs.Error(this, parsed.Errors.FirstOrDefault() ?? "The edited text must contain exactly one profile of the same type.");
+                Dialogs.Error(this, parsedRaw.Errors.FirstOrDefault() ?? "The edited text must contain exactly one profile of the same type.");
                 return;
             }
-            var np = parsed.Profiles[0];
-            var problems = ConfigValidator.Validate(np);
-            if (problems.Count > 0) { Dialogs.Error(this, problems[0]); return; }
-            p.Raw = np.Raw; p.Protocol = np.Protocol; p.Server = np.Server; p.Port = np.Port;
+            var npr = parsedRaw.Profiles[0];
+            var problems2 = ConfigValidator.Validate(npr);
+            if (problems2.Count > 0) { Dialogs.Error(this, problems2[0]); return; }
+            p.Raw = npr.Raw; p.Protocol = npr.Protocol; p.Server = npr.Server; p.Port = npr.Port;
             AppServices.Profiles.Update(p);
         }
 

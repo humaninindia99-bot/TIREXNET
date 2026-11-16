@@ -1,5 +1,6 @@
 using System;
 using System.Windows;
+using TIREXNET.Core.Parsing;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -26,6 +27,125 @@ namespace TIREXNET.UI
             ShowMessage(owner, title, message, Kind.Question, true);
 
         /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>
+
+        /// **Summary:**
+Android-style field editor: Address, Port, UUID, transport, TLS… Returns updated raw link or null if cancelled.
+        public static string? EditXrayFields(Window? owner, XrayEndpoint ep, bool readOnly)
+        {
+            var fields = new (string Label, string Key, string Value)[]
+            {
+                ("Name", "Name", ep.Name ?? ""),
+                ("Protocol", "Protocol", ep.Protocol ?? ""),
+                ("Address", "Host", ep.Host ?? ""),
+                ("Port", "Port", ep.Port.ToString()),
+                ("UUID / Password", "Id", ep.Id ?? ""),
+                ("Network (tcp/ws/grpc/…)", "Network", ep.Network ?? "tcp"),
+                ("Security (none/tls/reality)", "Security", string.IsNullOrEmpty(ep.Security) ? "none" : ep.Security),
+                ("SNI", "Sni", ep.Sni ?? ""),
+                ("Fingerprint", "Fingerprint", ep.Fingerprint ?? ""),
+                ("Public key (Reality)", "PublicKey", ep.PublicKey ?? ""),
+                ("Short ID (Reality)", "ShortId", ep.ShortId ?? ""),
+                ("Path", "Path", ep.Path ?? ""),
+                ("Host header", "HostHeader", ep.HostHeader ?? ""),
+                ("Service name (gRPC)", "ServiceName", ep.ServiceName ?? ""),
+                ("ALPN", "Alpn", ep.Alpn ?? ""),
+                ("Flow", "Flow", ep.Flow ?? ""),
+                ("Encryption", "Encryption", ep.Encryption ?? "none"),
+                ("Method (SS)", "Method", ep.Method ?? ""),
+            };
+
+            var boxes = new Dictionary<string, TextBox>(StringComparer.Ordinal);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (var i = 0; i < fields.Length; i++)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var (label, key, value) = fields[i];
+                var lab = new TextBlock
+                {
+                    Text = label,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 4, 10, 4),
+                    Foreground = B("MutedBrush"),
+                    FontSize = 12.5,
+                };
+                Grid.SetRow(lab, i); Grid.SetColumn(lab, 0);
+                grid.Children.Add(lab);
+                var box = new TextBox
+                {
+                    Text = value,
+                    IsReadOnly = readOnly || key == "Protocol",
+                    Margin = new Thickness(0, 3, 0, 3),
+                    FontSize = 13,
+                    FontFamily = new FontFamily("Segoe UI"),
+                };
+                Grid.SetRow(box, i); Grid.SetColumn(box, 1);
+                grid.Children.Add(box);
+                boxes[key] = box;
+            }
+
+            var scroller = new ScrollViewer
+            {
+                Content = grid,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                MaxHeight = 420,
+            };
+
+            string? result = null;
+            var win = CreateShell(owner, readOnly ? "Profile details" : "Edit profile fields", 560, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            if (readOnly)
+            {
+                var ok = new Button { Content = "Close", MinWidth = 96, Style = St("NeonButton"), IsDefault = true, IsCancel = true };
+                ok.Click += (_, _) => closeWith(true);
+                buttons.Children.Add(ok);
+            }
+            else
+            {
+                var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
+                var save = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton"), IsDefault = true };
+                cancel.Click += (_, _) => closeWith(false);
+                save.Click += (_, _) =>
+                {
+                    try
+                    {
+                        if (!int.TryParse(boxes["Port"].Text.Trim(), out var port) || port is < 1 or > 65535)
+                        {
+                            Error(win, "Port must be between 1 and 65535.");
+                            return;
+                        }
+                        ep.Name = boxes["Name"].Text.Trim();
+                        ep.Host = boxes["Host"].Text.Trim();
+                        ep.Port = port;
+                        ep.Id = boxes["Id"].Text.Trim();
+                        ep.Network = boxes["Network"].Text.Trim();
+                        ep.Security = boxes["Security"].Text.Trim();
+                        ep.Sni = boxes["Sni"].Text.Trim();
+                        ep.Fingerprint = boxes["Fingerprint"].Text.Trim();
+                        ep.PublicKey = boxes["PublicKey"].Text.Trim();
+                        ep.ShortId = boxes["ShortId"].Text.Trim();
+                        ep.Path = boxes["Path"].Text.Trim();
+                        ep.HostHeader = boxes["HostHeader"].Text.Trim();
+                        ep.ServiceName = boxes["ServiceName"].Text.Trim();
+                        ep.Alpn = boxes["Alpn"].Text.Trim();
+                        ep.Flow = boxes["Flow"].Text.Trim();
+                        ep.Encryption = boxes["Encryption"].Text.Trim();
+                        ep.Method = boxes["Method"].Text.Trim();
+                        result = ProfileParser.FormatEndpoint(ep);
+                        closeWith(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Error(win, "Could not build link: " + ex.Message);
+                    }
+                };
+                buttons.Children.Add(cancel);
+                buttons.Children.Add(save);
+            }
+            win.ShowDialog();
+            return result;
+        }
+
         public static string? Prompt(Window? owner, string title, string message, string initial = "", bool multiline = false)
         {
             var box = new TextBox
