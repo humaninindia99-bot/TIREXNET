@@ -187,7 +187,7 @@ public static class NetUtil
         udp.Client.ReceiveTimeout = 3000;
         udp.Client.SendTimeout = 3000;
         await udp.SendAsync(q.ToArray(), new IPEndPoint(resolver, 53), ct).ConfigureAwait(false);
-        var result = await udp.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+        var result = await udp.ReceiveAsync().WaitAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
         var data = result.Buffer;
         var list = new List<IPAddress>();
         if (data.Length < 12) return list;
