@@ -55,8 +55,8 @@ public sealed class XrayEngine : IEngine
             foreach (var host in XrayConfigBuilder.CollectServerHosts(profile))
             {
                 if (NetUtil.TryParseIp(host, out _)) continue;
-                var ip = (await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false))
-                    .FirstOrDefault(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork);
+                var list = await NetUtil.ResolveIpv4AddressesAsync(host, ct).ConfigureAwait(false);
+                var ip = list.FirstOrDefault();
                 if (ip != null) hostMap[host] = ip.ToString();
             }
         }
@@ -100,27 +100,27 @@ public sealed class XrayEngine : IEngine
     private static async Task<List<IPAddress>> ResolveServersAsync(Profile profile, CancellationToken ct)
     {
         var ips = new List<IPAddress>();
+        var failed = new List<string>();
         foreach (var host in XrayConfigBuilder.CollectServerHosts(profile))
         {
-            if (NetUtil.TryParseIp(host, out var ip))
-            {
-                if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork) ips.Add(ip);
-                continue;
-            }
-            try
-            {
-                var addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-                ips.AddRange(addrs.Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork));
-            }
-            catch (System.Net.Sockets.SocketException ex)
-            {
-                throw new EngineException($"Could not resolve an IPv4 address for \"{host}\" ({ex.Message.TrimEnd('.')}). The name may be IPv6-only or your DNS is not answering. VPN mode supports IPv4 only: use Proxy mode, another server, or check your connection.");
-            }
+            var resolved = await NetUtil.ResolveIpv4AddressesAsync(host, ct).ConfigureAwait(false);
+            if (resolved.Count == 0)
+                failed.Add(host);
+            else
+                ips.AddRange(resolved);
         }
-        if (ips.Count == 0) throw new EngineException("VPN mode needs an IPv4 server address; this server has none (it may be IPv6-only). Use Proxy mode or another server.");
+        if (ips.Count == 0)
+        {
+            var names = failed.Count > 0 ? string.Join(", ", failed.Select(h => """ + h + """)) : "server";
+            throw new EngineException(
+                "Could not resolve an IPv4 address for " + names +
+                " via system DNS or public resolvers (1.1.1.1 / 8.8.8.8). " +
+                "Check the hostname, try Proxy mode, or use a server IP in the link.");
+        }
         return ips.Distinct().ToList();
     }
 
+    
     private void RaiseFailed(string message)
     {
         if (_stopping) return;

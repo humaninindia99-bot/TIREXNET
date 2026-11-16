@@ -96,7 +96,7 @@ public sealed class SlipNetEngine : IEngine
             }
             try
             {
-                var addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+                var addrs = await NetUtil.ResolveIpv4AddressesAsync(host, ct).ConfigureAwait(false);
                 ips.AddRange(addrs.Where(a => a.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork));
             }
             catch (System.Net.Sockets.SocketException ex)

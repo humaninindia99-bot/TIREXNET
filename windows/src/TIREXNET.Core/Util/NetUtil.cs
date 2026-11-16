@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Net;
 using System.Net.Sockets;
 
@@ -108,4 +109,111 @@ public static class NetUtil
         }
         return false;
     }
+
+    /// **Summary:**
+
+    /// Resolves A records with system DNS, then public resolvers (1.1.1.1 / 8.8.8.8 / 9.9.9.9).
+    /// Needed when the OS resolver is poisoned, offline, or filtered before the tunnel is up.
+    /// 
+    public static async Task<List<IPAddress>> ResolveIpv4AddressesAsync(string host, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return new List<IPAddress>();
+        host = host.Trim().TrimEnd('.');
+        if (TryParseIp(host, out var literal))
+            return literal.AddressFamily == AddressFamily.InterNetwork
+                ? new List<IPAddress> { literal } : new List<IPAddress>();
+
+        var found = new List<IPAddress>();
+        void AddRange(IEnumerable<IPAddress> addrs)
+        {
+            foreach (var a in addrs)
+                if (a.AddressFamily == AddressFamily.InterNetwork && !found.Any(x => x.Equals(a)))
+                    found.Add(a);
+        }
+
+        // 1) System DNS (a few attempts)
+        for (var attempt = 0; attempt < 3 && found.Count == 0; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
+                AddRange(addrs);
+            }
+            catch (SocketException) { /* try public resolvers */ }
+            if (found.Count == 0 && attempt < 2)
+                await Task.Delay(200 * (attempt + 1), ct).ConfigureAwait(false);
+        }
+
+        // 2) Public DNS over UDP (A query) — works when system DNS is broken
+        if (found.Count == 0)
+        {
+            foreach (var resolver in new[] { "1.1.1.1", "8.8.8.8", "9.9.9.9", "4.2.2.4" })
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var ips = await QueryDnsAAsync(host, IPAddress.Parse(resolver), ct).ConfigureAwait(false);
+                    AddRange(ips);
+                    if (found.Count > 0) break;
+                }
+                catch (Exception) { /* next resolver */ }
+            }
+        }
+        return found;
+    }
+
+    private static async Task<List<IPAddress>> QueryDnsAAsync(string host, IPAddress resolver, CancellationToken ct)
+    {
+        // Minimal DNS query (RFC 1035) for type A
+        var labels = host.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        var q = new List<byte>();
+        var id = (ushort)Random.Shared.Next(1, 65535);
+        q.Add((byte)(id >> 8)); q.Add((byte)(id & 0xff));
+        q.Add(0x01); q.Add(0x00); // standard query, recursion desired
+        q.Add(0x00); q.Add(0x01); // QDCOUNT=1
+        q.Add(0x00); q.Add(0x00); q.Add(0x00); q.Add(0x00); q.Add(0x00); q.Add(0x00);
+        foreach (var label in labels)
+        {
+            var bytes = System.Text.Encoding.ASCII.GetBytes(label);
+            if (bytes.Length > 63) continue;
+            q.Add((byte)bytes.Length);
+            q.AddRange(bytes);
+        }
+        q.Add(0x00);
+        q.Add(0x00); q.Add(0x01); // type A
+        q.Add(0x00); q.Add(0x01); // class IN
+
+        using var udp = new UdpClient();
+        udp.Client.ReceiveTimeout = 3000;
+        udp.Client.SendTimeout = 3000;
+        await udp.SendAsync(q.ToArray(), IPEndPoint.Parse(resolver + ":53")).WaitAsync(ct).ConfigureAwait(false);
+        var result = await udp.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+        var data = result.Buffer;
+        var list = new List<IPAddress>();
+        if (data.Length < 12) return list;
+        var anCount = (data[6] << 8) | data[7];
+        var pos = 12;
+        // skip question
+        while (pos < data.Length && data[pos] != 0) { pos += data[pos] + 1; }
+        pos += 5; // zero + type + class
+        for (var i = 0; i < anCount && pos + 12 <= data.Length; i++)
+        {
+            // name (pointer or labels)
+            if ((data[pos] & 0xC0) == 0xC0) pos += 2;
+            else { while (pos < data.Length && data[pos] != 0) pos += data[pos] + 1; pos++; }
+            if (pos + 10 > data.Length) break;
+            var type = (data[pos] << 8) | data[pos + 1];
+            var rdlen = (data[pos + 8] << 8) | data[pos + 9];
+            pos += 10;
+            if (type == 1 && rdlen == 4 && pos + 4 <= data.Length)
+            {
+                list.Add(new IPAddress(data.AsSpan(pos, 4).ToArray()));
+            }
+            pos += rdlen;
+        }
+        return list;
+    }
+
+
 }
