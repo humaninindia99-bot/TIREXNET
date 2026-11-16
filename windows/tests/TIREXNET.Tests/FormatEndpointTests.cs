@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json.Nodes;
+using TIREXNET.Core;
 using TIREXNET.Core.Parsing;
 using Xunit;
 
@@ -140,4 +141,28 @@ public class FormatEndpointTests
 
     [Fact]
     public void FormatEndpoint_RejectsNull() => Assert.Throws<ArgumentNullException>(() => ProfileParser.FormatEndpoint(null!));
+}
+
+public class ServerResolverTests
+{
+    [Fact]
+    public async Task IpLiteral_IsReturnedWithoutAnyLookup()
+    {
+        var r = await NetUtil.ResolveIpv4AddressesAsync("203.0.113.7", CancellationToken.None);
+        Assert.Equal("203.0.113.7", Assert.Single(r).ToString());
+    }
+
+    [Fact]
+    public async Task Ipv6Literal_GivesNoIpv4Address()
+    {
+        Assert.Empty(await NetUtil.ResolveIpv4AddressesAsync("2001:db8::1", CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Cancellation_IsHonoured()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NetUtil.ResolveIpv4AddressesAsync("example.invalid", cts.Token));
+    }
 }

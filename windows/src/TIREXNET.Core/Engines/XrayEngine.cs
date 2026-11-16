@@ -50,15 +50,14 @@ public sealed class XrayEngine : IEngine
         Dictionary<string, string>? hostMap = null;
         if (vpn)
         {
-            serverIps = await ResolveServersAsync(profile, ct).ConfigureAwait(false);
+            var hosts = XrayConfigBuilder.CollectServerHosts(profile).Distinct().ToList();
+            var results = await Task.WhenAll(hosts.Select(async h => (Host: h, Ips: await NetUtil.ResolveIpv4AddressesAsync(h, ct).ConfigureAwait(false)))).ConfigureAwait(false);
+            serverIps = results.SelectMany(r => r.Ips).Distinct().ToList();
             hostMap = new Dictionary<string, string>();
-            foreach (var host in XrayConfigBuilder.CollectServerHosts(profile))
-            {
-                if (NetUtil.TryParseIp(host, out _)) continue;
-                var list = await NetUtil.ResolveIpv4AddressesAsync(host, ct).ConfigureAwait(false);
-                var ip = list.FirstOrDefault();
-                if (ip != null) hostMap[host] = ip.ToString();
-            }
+            foreach (var r in results)
+                if (!NetUtil.TryParseIp(r.Host, out _) && r.Ips.Count > 0) hostMap[r.Host] = r.Ips[0].ToString();
+            var failed = results.Where(r => r.Ips.Count == 0).Select(r => r.Host).ToList();
+            if (serverIps.Count == 0) throw new EngineException(DnsFailureMessage(failed));
         }
         var json = XrayConfigBuilder.Build(profile, settings, _apiPort, hostMap);
 
@@ -97,27 +96,11 @@ public sealed class XrayEngine : IEngine
         Log.Info($"Xray is listening on 127.0.0.1:{settings.SocksPort}" + (settings.EnableHttpProxy ? $" (SOCKS5) and 127.0.0.1:{settings.HttpPort} (HTTP)." : " (SOCKS5)."));
     }
 
-    private static async Task<List<IPAddress>> ResolveServersAsync(Profile profile, CancellationToken ct)
+    internal static string DnsFailureMessage(List<string> failed)
     {
-        var ips = new List<IPAddress>();
-        var failed = new List<string>();
-        foreach (var host in XrayConfigBuilder.CollectServerHosts(profile))
-        {
-            var resolved = await NetUtil.ResolveIpv4AddressesAsync(host, ct).ConfigureAwait(false);
-            if (resolved.Count == 0)
-                failed.Add(host);
-            else
-                ips.AddRange(resolved);
-        }
-        if (ips.Count == 0)
-        {
-            var names = failed.Count > 0 ? string.Join(", ", failed.Select(h => "\"" + h + "\"")) : "server";
-            throw new EngineException(
-                "Could not resolve an IPv4 address for " + names +
-                " via system DNS or public resolvers (1.1.1.1 / 8.8.8.8). " +
-                "Check the hostname, try Proxy mode, or use a server IP in the link.");
-        }
-        return ips.Distinct().ToList();
+        var names = failed.Count > 0 ? string.Join(", ", failed.Select(h => "\"" + h + "\"")) : "the server";
+        return "Could not find the IP address of " + names + " (tried system DNS and 1.1.1.1 / 8.8.8.8 / 9.9.9.9 over UDP and HTTPS, and no earlier address is saved). " +
+               "Check that you have internet access, switch to Proxy mode, or put the server IP in the link instead of the host name.";
     }
 
     private void RaiseFailed(string message)

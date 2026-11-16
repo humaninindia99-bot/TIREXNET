@@ -71,13 +71,17 @@ internal sealed class VpnTunnel
 
         try
         {
+            if (!File.Exists(AppPaths.Tun2SocksExe)) throw new EngineException("tun2socks.exe is missing from the installation (engines\\tun2socks). Reinstall TIREXNET.");
+            if (!File.Exists(AppPaths.WintunDll)) throw new EngineException("wintun.dll is missing next to tun2socks.exe (engines\\tun2socks). Reinstall TIREXNET; antivirus software may have removed it.");
+            KillStaleTun2Socks();
             var mtu = settings.Mtu > 0 ? settings.Mtu : 1500;
             _tun = ManagedProcess.Start("tun2socks", AppPaths.Tun2SocksExe, BuildTun2SocksArgs(settings.SocksPort, mtu), AppPaths.Tun2SocksDir);
             _tun.OutputLine += l => Log.Info("[tun2socks] " + l);
             _tun.UnexpectedExit += code => RaiseFailed($"The tunnel process stopped unexpectedly (exit code {code}). {_tun?.LastLines()}");
 
-            var nic = await WaitForAdapterAsync(TimeSpan.FromSeconds(12), ct).ConfigureAwait(false)
-                ?? throw new EngineException("The Wintun network adapter did not appear. Make sure no other VPN is blocking adapter creation.");
+            var nic = await WaitForAdapterAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false)
+                ?? throw new EngineException("The Wintun network adapter did not appear within 30 seconds. Close other VPN / network-filter software and try again. " +
+                    "tun2socks said: " + (string.IsNullOrWhiteSpace(_tun?.LastLines()) ? "(nothing)" : _tun!.LastLines()));
             _tunIfIndex = nic.GetIPProperties().GetIPv4Properties().Index;
 
             await RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "address", $"name={AdapterName}", "source=static", $"address={TunIp}", $"mask={TunMask}" }, "set the adapter address", retries: 6, ct).ConfigureAwait(false);
@@ -105,6 +109,26 @@ internal sealed class VpnTunnel
         }
     }
 
+    /// <summary>A tun2socks left over from a crashed session would keep the adapter name busy. Only the copy in OUR install folder is stopped.</summary>
+    private static void KillStaleTun2Socks()
+    {
+        foreach (var p in System.Diagnostics.Process.GetProcessesByName("tun2socks"))
+        {
+            try
+            {
+                var path = p.MainModule?.FileName;
+                if (path != null && string.Equals(Path.GetFullPath(path), Path.GetFullPath(AppPaths.Tun2SocksExe), StringComparison.OrdinalIgnoreCase))
+                {
+                    Log.Warn($"Stopping a stale tun2socks (pid {p.Id}) from a previous session.");
+                    p.Kill(true);
+                    p.WaitForExit(3000);
+                }
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or NotSupportedException) { }
+            finally { p.Dispose(); }
+        }
+    }
+
     private async Task<NetworkInterface?> WaitForAdapterAsync(TimeSpan timeout, CancellationToken ct)
     {
         var deadline = DateTime.UtcNow + timeout;
@@ -125,7 +149,7 @@ internal sealed class VpnTunnel
                     // IPv4 properties not ready yet
                 }
             }
-            await Task.Delay(300, ct).ConfigureAwait(false);
+            await Task.Delay(150, ct).ConfigureAwait(false);
         }
         return null;
     }

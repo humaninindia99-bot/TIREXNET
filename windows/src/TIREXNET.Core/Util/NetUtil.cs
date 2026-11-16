@@ -110,59 +110,10 @@ public static class NetUtil
         return false;
     }
 
-    /// <summary>
-    /// Resolves A records with system DNS, then public resolvers (1.1.1.1 / 8.8.8.8 / 9.9.9.9).
-    /// Needed when the OS resolver is poisoned, offline, or filtered before the tunnel is up.
-    /// </summary>
-    public static async Task<List<IPAddress>> ResolveIpv4AddressesAsync(string host, CancellationToken ct)
-    {
-        if (string.IsNullOrWhiteSpace(host)) return new List<IPAddress>();
-        host = host.Trim().TrimEnd('.');
-        if (TryParseIp(host, out var literal))
-            return literal.AddressFamily == AddressFamily.InterNetwork
-                ? new List<IPAddress> { literal } : new List<IPAddress>();
+    /// <summary>Resolves IPv4 addresses (system DNS + public UDP + DoH, in parallel, with a persistent cache). See <see cref="ServerResolver"/>.</summary>
+    public static Task<List<IPAddress>> ResolveIpv4AddressesAsync(string host, CancellationToken ct) => ServerResolver.ResolveAsync(host, ct);
 
-        var found = new List<IPAddress>();
-        void AddRange(IEnumerable<IPAddress> addrs)
-        {
-            foreach (var a in addrs)
-                if (a.AddressFamily == AddressFamily.InterNetwork && !found.Any(x => x.Equals(a)))
-                    found.Add(a);
-        }
-
-        // 1) System DNS (a few attempts)
-        for (var attempt = 0; attempt < 3 && found.Count == 0; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            try
-            {
-                var addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-                AddRange(addrs);
-            }
-            catch (SocketException) { /* try public resolvers */ }
-            if (found.Count == 0 && attempt < 2)
-                await Task.Delay(200 * (attempt + 1), ct).ConfigureAwait(false);
-        }
-
-        // 2) Public DNS over UDP (A query) — works when system DNS is broken
-        if (found.Count == 0)
-        {
-            foreach (var resolver in new[] { "1.1.1.1", "8.8.8.8", "9.9.9.9", "4.2.2.4" })
-            {
-                ct.ThrowIfCancellationRequested();
-                try
-                {
-                    var ips = await QueryDnsAAsync(host, IPAddress.Parse(resolver), ct).ConfigureAwait(false);
-                    AddRange(ips);
-                    if (found.Count > 0) break;
-                }
-                catch (Exception) { /* next resolver */ }
-            }
-        }
-        return found;
-    }
-
-    private static async Task<List<IPAddress>> QueryDnsAAsync(string host, IPAddress resolver, CancellationToken ct)
+    internal static async Task<List<IPAddress>> QueryDnsAAsync(string host, IPAddress resolver, CancellationToken ct)
     {
         // Minimal DNS query (RFC 1035) for type A
         var labels = host.Split('.', StringSplitOptions.RemoveEmptyEntries);
