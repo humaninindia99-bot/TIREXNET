@@ -110,11 +110,10 @@ public static class NetUtil
         return false;
     }
 
-    /// **Summary:**
-
+    /// <summary>
     /// Resolves A records with system DNS, then public resolvers (1.1.1.1 / 8.8.8.8 / 9.9.9.9).
     /// Needed when the OS resolver is poisoned, offline, or filtered before the tunnel is up.
-    /// 
+    /// </summary>
     public static async Task<List<IPAddress>> ResolveIpv4AddressesAsync(string host, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(host)) return new List<IPAddress>();
@@ -187,7 +186,7 @@ public static class NetUtil
         using var udp = new UdpClient();
         udp.Client.ReceiveTimeout = 3000;
         udp.Client.SendTimeout = 3000;
-        await udp.SendAsync(q.ToArray(), IPEndPoint.Parse(resolver + ":53")).WaitAsync(ct).ConfigureAwait(false);
+        await udp.SendAsync(q.ToArray(), new IPEndPoint(resolver, 53), ct).ConfigureAwait(false);
         var result = await udp.ReceiveAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
         var data = result.Buffer;
         var list = new List<IPAddress>();

@@ -16,6 +16,8 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <PublishReadyToRun>false</PublishReadyToRun>
     <PublishSingleFile>false</PublishSingleFile>
+    <!-- System.Text.Json reflection stays on (JsonNode/JsonSerializer are used without source generators). -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
     <!-- Must stay false: WPF text input creates CultureInfo objects from the keyboard layout (e.g. 1033). -->
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>

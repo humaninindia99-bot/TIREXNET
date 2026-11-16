@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Windows;
 using TIREXNET.Core.Parsing;
 using System.Windows.Controls;
@@ -26,10 +27,7 @@ namespace TIREXNET.UI
         public static bool Confirm(Window? owner, string message, string title = "TIREXNET") =>
             ShowMessage(owner, title, message, Kind.Question, true);
 
-        /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>
-
-        /// **Summary:**
-Android-style field editor: Address, Port, UUID, transport, TLS… Returns updated raw link or null if cancelled.
+            /// <summary>Android-style field editor: Address, Port, UUID, transport, TLS… Returns the updated raw link, or null if cancelled.</summary>
         public static string? EditXrayFields(Window? owner, XrayEndpoint ep, bool readOnly)
         {
             var fields = new (string Label, string Key, string Value)[]
@@ -146,6 +144,7 @@ Android-style field editor: Address, Port, UUID, transport, TLS… Returns updat
             return result;
         }
 
+        /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>
         public static string? Prompt(Window? owner, string title, string message, string initial = "", bool multiline = false)
         {
             var box = new TextBox

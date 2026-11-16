@@ -185,13 +185,13 @@ public static class ProfileParser
     }
 
 
-    /// **Summary:**
-Rebuilds a share link from decoded endpoint fields (for the field editor UI).
+    /// <summary>Rebuilds a share link from decoded endpoint fields (used by the field editor UI).</summary>
     public static string FormatEndpoint(XrayEndpoint ep)
     {
         if (ep == null) throw new ArgumentNullException(nameof(ep));
         var proto = (ep.Protocol ?? "").ToLowerInvariant();
         var name = Uri.EscapeDataString(ep.Name ?? "");
+        var hostText = (ep.Host ?? "").Contains(':') && !(ep.Host ?? "").StartsWith('[') ? "[" + ep.Host + "]" : ep.Host ?? "";   // IPv6 literals need brackets
         if (proto == "vmess")
         {
             var obj = new System.Text.Json.Nodes.JsonObject
@@ -222,7 +222,7 @@ Rebuilds a share link from decoded endpoint fields (for the field editor UI).
         if (proto == "ss" || proto == "shadowsocks")
         {
             var userInfo = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{ep.Method}:{ep.Id}")).TrimEnd('=');
-            var core = $"ss://{userInfo}@{ep.Host}:{ep.Port}";
+            var core = $"ss://{userInfo}@{hostText}:{ep.Port}";
             return string.IsNullOrEmpty(name) ? core : core + "#" + name;
         }
         // vless / trojan
@@ -246,10 +246,12 @@ Rebuilds a share link from decoded endpoint fields (for the field editor UI).
         Add("serviceName", ep.ServiceName);
         Add("mode", ep.Mode);
         Add("headerType", ep.HeaderType);
+        Add("seed", ep.Seed);      // kcp
+        Add("extra", ep.Extra);    // xhttp extra JSON: must survive an edit
         if (ep.AllowInsecure) Add("allowInsecure", "1");
         var query = q.Count > 0 ? "?" + string.Join("&", q) : "";
         var id = Uri.EscapeDataString(ep.Id ?? "");
-        var link = $"{proto}://{id}@{ep.Host}:{ep.Port}{query}";
+        var link = $"{proto}://{id}@{hostText}:{ep.Port}{query}";
         return string.IsNullOrEmpty(name) ? link : link + "#" + name;
     }
 

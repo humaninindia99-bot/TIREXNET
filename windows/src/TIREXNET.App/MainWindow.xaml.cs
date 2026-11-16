@@ -517,6 +517,27 @@ namespace TIREXNET.UI
             if (_ready && !_loading) UpdateConnectionUi();
         }
 
+        /// <summary>Android-style one-line summary: decoded fields instead of the raw link. Secrets (UUID, passwords, keys) are never shown here.</summary>
+        private static string FormatProfileDetail(Profile p)
+        {
+            var sb = new System.Text.StringBuilder();
+            sb.Append($"{p.Name} — {p.Badge}, {p.Protocol.ToUpperInvariant()} · Source: {p.SourceLabel}");
+            if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
+            {
+                sb.Append($" · Address: {ep.Host} · Port: {ep.Port}");
+                if (!string.IsNullOrEmpty(ep.Network)) sb.Append($" · Network: {ep.Network}");
+                sb.Append($" · Security: {(string.IsNullOrEmpty(ep.Security) ? "none" : ep.Security)}");
+                if (!string.IsNullOrEmpty(ep.Sni)) sb.Append($" · SNI: {ep.Sni}");
+            }
+            else
+            {
+                sb.Append($" · Endpoint: {p.Endpoint}");
+            }
+            if (p.Protected) sb.Append(" · Protected");
+            if (p.ReadOnly) sb.Append(" · Synced from your account (read-only)");
+            return sb.ToString();
+        }
+
         private void OnDashSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
             if (_syncing) return;

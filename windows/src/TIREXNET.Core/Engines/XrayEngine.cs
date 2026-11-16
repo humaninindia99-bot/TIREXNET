@@ -111,7 +111,7 @@ public sealed class XrayEngine : IEngine
         }
         if (ips.Count == 0)
         {
-            var names = failed.Count > 0 ? string.Join(", ", failed.Select(h => """ + h + """)) : "server";
+            var names = failed.Count > 0 ? string.Join(", ", failed.Select(h => "\"" + h + "\"")) : "server";
             throw new EngineException(
                 "Could not resolve an IPv4 address for " + names +
                 " via system DNS or public resolvers (1.1.1.1 / 8.8.8.8). " +
@@ -120,7 +120,6 @@ public sealed class XrayEngine : IEngine
         return ips.Distinct().ToList();
     }
 
-    
     private void RaiseFailed(string message)
     {
         if (_stopping) return;
