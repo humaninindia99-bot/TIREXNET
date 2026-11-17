@@ -174,51 +174,93 @@ namespace TIREXNET.UI
             /// <summary>File name for WireGuard / AmneziaWG text (the profile takes its name from it).</summary>
             public string FileName { get; set; } = "";
             public string Country { get; set; } = "";
+            /// <summary>"" import as text, "dns" create a DNS-tunnel profile, "link" only show / copy the link (no Windows runtime).</summary>
+            public string Kind { get; set; } = "";
+            public string Note { get; set; } = "";
         }
 
-        /// <summary>Android-style "Manual" entry: choose the protocol, fill the fields, save. Returns null when cancelled.</summary>
+        /// <summary>Android-style "Manual" entry: family chips, protocol chips, only the fields that protocol uses. Returns null when cancelled.</summary>
         public static ManualAddResult? AddManual(Window? owner)
         {
             var protocols = ManualProfile.Protocols;
-            var combo = new ComboBox { Margin = new Thickness(0, 0, 0, 14) };
-            foreach (var pr in protocols) combo.Items.Add(pr.Group + " · " + pr.Label);
+            var groups = protocols.Select(x => x.Group).Distinct().ToList();
             var form = new ManualForm(false);
             var country = new TextBox { MaxLength = 2, Width = 70, HorizontalAlignment = HorizontalAlignment.Left, CharacterCasing = CharacterCasing.Upper };
             var error = new TextBlock { Foreground = B("RedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
             var current = protocols[0].Id;
+            var currentGroup = protocols[0].Group;
+            var groupChips = new WrapPanel();
+            var protoChips = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
 
-            var stack = new StackPanel();
-            stack.Children.Add(Caption("Protocol"));
-            stack.Children.Add(combo);
-            stack.Children.Add(form.Root);
-            var flag = Caption("Country code (optional, shows a flag)");
-            flag.Margin = new Thickness(0, 6, 0, 4);
-            stack.Children.Add(flag);
-            stack.Children.Add(country);
-            stack.Children.Add(error);
-            var note = Caption("SlipNet, MasterDNS, CottenDNS and StormDNS profiles are added with Paste / Add link (slipnet://, masterdns://, …).");
-            note.Margin = new Thickness(0, 12, 0, 0);
-            note.FontSize = 11.5;
-            stack.Children.Add(note);
-            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 500 };
-
-            combo.SelectionChanged += (_, _) =>
+            Button Chip(string text, bool selected, RoutedEventHandler click)
             {
-                var idx = combo.SelectedIndex;
-                if (idx < 0) return;
+                var b = new Button
+                {
+                    Content = text,
+                    Style = St(selected ? "NeonButton" : "GhostButton"),
+                    Padding = new Thickness(14, 6, 14, 6),
+                    Margin = new Thickness(0, 0, 8, 8),
+                    FontSize = 12.5,
+                };
+                b.Click += click;
+                return b;
+            }
+
+            void LoadProtocol(string next)
+            {
                 var old = form.Values();
-                var next = protocols[idx].Id;
                 var fresh = ManualProfile.Defaults(next);
                 foreach (var k in new[] { "name", "host" })
                     if (old.TryGetValue(k, out var ov) && ov.Length > 0 && fresh.ContainsKey(k)) fresh[k] = ov;
                 current = next;
                 form.Load(next, fresh);
                 error.Visibility = Visibility.Collapsed;
-            };
-            combo.SelectedIndex = 0;
+            }
+
+            void RebuildChips()
+            {
+                groupChips.Children.Clear();
+                foreach (var g in groups)
+                {
+                    var group = g;
+                    groupChips.Children.Add(Chip(group, group == currentGroup, (_, _) =>
+                    {
+                        currentGroup = group;
+                        var first = protocols.First(x => x.Group == group).Id;
+                        LoadProtocol(first);
+                        RebuildChips();
+                    }));
+                }
+                protoChips.Children.Clear();
+                foreach (var pr in protocols.Where(x => x.Group == currentGroup))
+                {
+                    var id = pr.Id;
+                    protoChips.Children.Add(Chip(pr.Label, id == current, (_, _) =>
+                    {
+                        LoadProtocol(id);
+                        RebuildChips();
+                    }));
+                }
+            }
+
+            var stack = new StackPanel();
+            stack.Children.Add(Caption("Family"));
+            stack.Children.Add(groupChips);
+            stack.Children.Add(Caption("Protocol"));
+            stack.Children.Add(protoChips);
+            stack.Children.Add(form.Root);
+            var flag = Caption("Country code (optional, shows a flag)");
+            flag.Margin = new Thickness(0, 6, 0, 4);
+            stack.Children.Add(flag);
+            stack.Children.Add(country);
+            stack.Children.Add(error);
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 560 };
+
+            LoadProtocol(current);
+            RebuildChips();
 
             ManualAddResult? result = null;
-            var win = CreateShell(owner, "Add manually", 580, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            var win = CreateShell(owner, "Add manually", 620, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
             var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
             var save = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton"), IsDefault = false };
             cancel.Click += (_, _) => closeWith(false);
@@ -233,7 +275,7 @@ namespace TIREXNET.UI
                     form.MarkError(r.ErrorKey);
                     return;
                 }
-                result = new ManualAddResult { Raw = r.Raw ?? "", FileName = r.FileName, Country = country.Text.Trim() };
+                result = new ManualAddResult { Raw = r.Raw ?? "", FileName = r.FileName, Country = country.Text.Trim(), Kind = r.Kind, Note = r.Note };
                 closeWith(true);
             };
             buttons.Children.Add(cancel);

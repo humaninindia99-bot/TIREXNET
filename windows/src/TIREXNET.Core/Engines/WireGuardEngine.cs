@@ -141,6 +141,9 @@ public sealed class WireGuardEngine : IEngine
             if (again.ExitCode != 0) break;
             await Task.Delay(400).ConfigureAwait(false);
         }
+        // The adapter outlives the service for a moment; starting the next tunnel before it is gone is what made a quick
+        // disconnect-and-reconnect (or switching to another config) fail.
+        for (var i = 0; i < 24 && FindAdapter() != null; i++) await Task.Delay(250).ConfigureAwait(false);
     }
 
     private static void WriteRuntimeConfig(string text)

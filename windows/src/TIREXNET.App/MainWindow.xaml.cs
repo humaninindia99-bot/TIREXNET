@@ -748,6 +748,24 @@ namespace TIREXNET.UI
         {
             var r = Dialogs.AddManual(this);
             if (r == null) return;
+            if (r.Kind == "link")
+            {
+                try { Clipboard.SetText(r.Raw); } catch (System.Runtime.InteropServices.COMException) { /* clipboard busy */ }
+                Dialogs.Info(this, r.Note + "\n\nThe link was copied to the clipboard.", "Profile created");
+                return;
+            }
+            if (r.Kind == "dns")
+            {
+                if (!DnsTunnelProfile.TryCreate(r.Raw, out var dns, out var dnsError) || dns == null)
+                {
+                    Dialogs.Error(this, dnsError);
+                    return;
+                }
+                if (r.Country.Length > 0) dns.Country = r.Country;
+                if (AppServices.Profiles.Import(new[] { dns }) == 0)
+                    Dialogs.Info(this, "That profile is already in your list.");
+                return;
+            }
             var parsed = ProfileParser.ParseText(r.Raw, string.IsNullOrEmpty(r.FileName) ? null : r.FileName);
             if (parsed.Profiles.Count == 0)
             {

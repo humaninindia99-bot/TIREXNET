@@ -81,6 +81,13 @@ public sealed class Profile
     /// <summary>Last latency measurement (not persisted): -1 unknown, -2 timeout, -3 failed, otherwise milliseconds.</summary>
     [JsonIgnore] public int PingMs { get; set; } = -1;
 
+    /// <summary>Short text for the rounded ping box shown on the right of every row.</summary>
+    [JsonIgnore]
+    public string PingText => PingMs switch { > 0 => $"{PingMs} ms", -2 => "timeout", -3 => "failed", _ => "— ms" };
+
+    [JsonIgnore]
+    public string PingColor => PingMs switch { > 0 and < 250 => "#FF5BE3A1", > 0 and < 700 => "#FFF2C14E", > 0 => "#FFFF9A5B", -2 or -3 => "#FFFF6B6B", _ => "#FF8EA2C0" };
+
     [JsonIgnore]
     public string SourceLabel => Source switch
     {

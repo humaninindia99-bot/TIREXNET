@@ -79,25 +79,29 @@ internal sealed class VpnTunnel
             _tun.OutputLine += l => Log.Info("[tun2socks] " + l);
             _tun.UnexpectedExit += code => RaiseFailed($"The tunnel process stopped unexpectedly (exit code {code}). {_tun?.LastLines()}");
 
+            // The server bypass routes only need the physical gateway, so they are added while the adapter is still appearing.
+            var bypassTask = ApplyBypassRoutesAsync();
+            _ = bypassTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
             var nic = await WaitForAdapterAsync(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false)
                 ?? throw new EngineException("The Wintun network adapter did not appear within 30 seconds. Close other VPN / network-filter software and try again. " +
                     "tun2socks said: " + (string.IsNullOrWhiteSpace(_tun?.LastLines()) ? "(nothing)" : _tun!.LastLines()));
             _tunIfIndex = nic.GetIPProperties().GetIPv4Properties().Index;
 
             await RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "address", $"name={AdapterName}", "source=static", $"address={TunIp}", $"mask={TunMask}" }, "set the adapter address", retries: 6, ct).ConfigureAwait(false);
-            await RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "interface", $"interface={AdapterName}", "metric=3" }, "set the adapter metric", retries: 1, ct, optional: true).ConfigureAwait(false);
-            await RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "subinterface", $"interface={AdapterName}", $"mtu={mtu}", "store=active" }, "set the adapter MTU", retries: 1, ct, optional: true).ConfigureAwait(false);
-
             var dns = ConfigValidator.SplitList(settings.Dns).Where(d => NetUtil.TryParseIp(d, out var ip) && ip.AddressFamily == AddressFamily.InterNetwork).ToList();
             if (dns.Count == 0) dns = new List<string> { "1.1.1.1", "1.0.0.1" };
-            await RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "dnsservers", $"name={AdapterName}", "static", dns[0], "primary", "validate=no" }, "set DNS", retries: 2, ct).ConfigureAwait(false);
-            for (var i = 1; i < dns.Count; i++)
-                await RunChecked("netsh.exe", new[] { "interface", "ipv4", "add", "dnsservers", $"name={AdapterName}", dns[i], $"index={i + 1}", "validate=no" }, "add DNS", retries: 1, ct, optional: true).ConfigureAwait(false);
-
-            // Bypass routes first, so the proxy connection to the server never loops into the tunnel.
-            await ApplyBypassRoutesAsync().ConfigureAwait(false);
-            await AddRouteAsync("0.0.0.0", "128.0.0.0", TunGateway, _tunIfIndex, 3).ConfigureAwait(false);
-            await AddRouteAsync("128.0.0.0", "128.0.0.0", TunGateway, _tunIfIndex, 3).ConfigureAwait(false);
+            // Independent netsh calls run together instead of one after another (each one is a separate process).
+            var parallel = new List<Task>
+            {
+                RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "interface", $"interface={AdapterName}", "metric=3" }, "set the adapter metric", retries: 1, ct, optional: true),
+                RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "subinterface", $"interface={AdapterName}", $"mtu={mtu}", "store=active" }, "set the adapter MTU", retries: 1, ct, optional: true),
+                SetDnsAsync(dns, ct),
+                bypassTask,
+            };
+            await Task.WhenAll(parallel).ConfigureAwait(false);
+            await Task.WhenAll(
+                AddRouteAsync("0.0.0.0", "128.0.0.0", TunGateway, _tunIfIndex, 3),
+                AddRouteAsync("128.0.0.0", "128.0.0.0", TunGateway, _tunIfIndex, 3)).ConfigureAwait(false);
 
             NetworkChange.NetworkAddressChanged += OnNetworkChanged;
             Log.Info("VPN tunnel is up. All IPv4 traffic is routed through TIREXNET.");
@@ -154,6 +158,13 @@ internal sealed class VpnTunnel
         return null;
     }
 
+    private static async Task SetDnsAsync(List<string> dns, CancellationToken ct)
+    {
+        await RunChecked("netsh.exe", new[] { "interface", "ipv4", "set", "dnsservers", $"name={AdapterName}", "static", dns[0], "primary", "validate=no" }, "set DNS", retries: 2, ct).ConfigureAwait(false);
+        for (var i = 1; i < dns.Count; i++)
+            await RunChecked("netsh.exe", new[] { "interface", "ipv4", "add", "dnsservers", $"name={AdapterName}", dns[i], $"index={i + 1}", "validate=no" }, "add DNS", retries: 1, ct, optional: true).ConfigureAwait(false);
+    }
+
     private static async Task RunChecked(string exe, string[] args, string what, int retries, CancellationToken ct, bool optional = false)
     {
         (int ExitCode, string Output) r = (0, "");
@@ -181,13 +192,19 @@ internal sealed class VpnTunnel
     {
         var entry = new RouteEntry { Dest = dest, Mask = mask, Gateway = gateway, IfIndex = ifIndex };
         // Journal first: if we crash between adding and saving, recovery still removes it.
-        _routes.Add(entry);
-        RunState.Save(new RunStateData { Routes = _routes.ToList(), TunActive = true });
+        lock (_routes)
+        {
+            _routes.Add(entry);
+            RunState.Save(new RunStateData { Routes = _routes.ToList(), TunActive = true });
+        }
         var r = await Cmd.RunAsync(Cmd.SystemExe("route.exe"), new[] { "add", dest, "mask", mask, gateway, "metric", metric.ToString(), "if", ifIndex.ToString() }).ConfigureAwait(false);
         if (r.ExitCode != 0)
         {
-            _routes.Remove(entry);
-            RunState.Save(new RunStateData { Routes = _routes.ToList(), TunActive = true });
+            lock (_routes)
+            {
+                _routes.Remove(entry);
+                RunState.Save(new RunStateData { Routes = _routes.ToList(), TunActive = true });
+            }
             throw new EngineException($"Could not add route {dest}/{mask}: {r.Output}");
         }
     }

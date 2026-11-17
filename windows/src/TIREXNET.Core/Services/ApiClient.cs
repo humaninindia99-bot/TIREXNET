@@ -29,6 +29,8 @@ public sealed class RemoteConfig
     public string Name { get; init; } = "";
     public string PanelId { get; init; } = "";
     public string Engine { get; init; } = "";
+    /// <summary>Every plausible display name the API supplied (top level and nested objects), best first.</summary>
+    public IReadOnlyList<string> NameCandidates { get; init; } = Array.Empty<string>();
 }
 
 /// <summary>
@@ -120,6 +122,7 @@ public sealed class ApiClient : IDisposable
         {
             string raw = "";
             string name = "", engine = "", pid = panelId;
+            var candidates = new List<string>();
             if (item is JsonValue v) raw = v.ToString();
             else if (item is JsonObject o)
             {
@@ -133,15 +136,68 @@ public sealed class ApiClient : IDisposable
                     var s = o[key]?.ToString();
                     if (!string.IsNullOrWhiteSpace(s)) { name = s!; break; }
                 }
+                CollectNames(o, candidates);
+                foreach (var nested in new[] { "metadata", "meta", "client", "peer", "profile", "wireguard", "wg" })
+                    if (o[nested] is JsonObject no) CollectNames(no, candidates);
                 engine = o["engine"]?.ToString() ?? o["protocol"]?.ToString() ?? "";
                 var p = o["panelId"]?.ToString() ?? o["panel_id"]?.ToString();
                 if (!string.IsNullOrWhiteSpace(p)) pid = p!;
             }
             raw = raw.Trim();
             if (raw.Length == 0) continue;
-            list.Add(new RemoteConfig { Raw = raw, Name = name, PanelId = pid, Engine = engine });
+            list.Add(new RemoteConfig { Raw = raw, Name = name, PanelId = pid, Engine = engine, NameCandidates = candidates });
         }
         return list;
+    }
+
+
+    private static readonly string[] NameKeys =
+    {
+        "wireguard_name", "wireguardName", "wg_name", "wgName", "config_name", "configName", "tunnel_name", "tunnelName",
+        "profile_name", "profileName", "peer_name", "peerName", "client_name", "clientName", "display_name", "displayName",
+        "filename", "file_name", "remarks", "remark", "title", "label", "alias", "tag", "note", "name", "username", "user_name", "userName",
+    };
+
+    private static void CollectNames(JsonObject o, List<string> into)
+    {
+        foreach (var key in NameKeys)
+        {
+            var v = o[key] is JsonValue jv ? jv.ToString() : null;
+            if (!string.IsNullOrWhiteSpace(v)) into.Add(v!.Trim());
+        }
+    }
+
+    /// <summary>A name worth showing: not empty, not just digits, not "profile 12" / "config 3", not a link or a host:port.</summary>
+    public static bool IsUsableName(string? value, Profile? p = null)
+    {
+        var v = (value ?? "").Trim();
+        if (v.Length == 0 || v.Length > 120) return false;
+        if (v.All(char.IsDigit)) return false;
+        if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^(profile|config|configuration|server|wireguard profile|wg|peer|client|user)[\s_\-#:]*\d*$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)) return false;
+        if (v.Contains("://")) return false;
+        if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^[\w.\-\[\]:]+:\d{1,5}$")) return false;
+        if (p != null && !string.IsNullOrEmpty(p.Server) && v.Equals(p.Server, StringComparison.OrdinalIgnoreCase)) return false;
+        // The parser's own fallback names ("VLESS example.com", "WireGuard 1.2.3.4", "Xray config") carry no information.
+        if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^(vless|vmess|trojan|shadowsocks|xray|wireguard|amneziawg|openvpn|slipnet)\s+(config|[^\s]+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+            && (p == null || string.IsNullOrEmpty(p.Server) || v.EndsWith(p.Server, StringComparison.OrdinalIgnoreCase) || v.EndsWith(" config", StringComparison.OrdinalIgnoreCase))) return false;
+        return true;
+    }
+
+    /// <summary>Same order as the Android app: AliPanel "# Name =" comment, the name inside the config, API fields, any comment name.</summary>
+    internal static string PickName(RemoteConfig c, Profile p, string panel)
+    {
+        if (panel == PanelAliPanel || c.PanelId.Equals("ali", StringComparison.OrdinalIgnoreCase) || c.PanelId.Equals("alipanel", StringComparison.OrdinalIgnoreCase))
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(c.Raw, @"(?im)^\s*#\s*Name\s*=\s*(.+?)\s*$");
+            if (m.Success && IsUsableName(m.Groups[1].Value, p)) return m.Groups[1].Value.Trim();
+        }
+        if (IsUsableName(p.Name, p)) return p.Name.Trim();
+        foreach (var n in c.NameCandidates) if (IsUsableName(n, p)) return n;
+        if (IsUsableName(c.Name, p)) return c.Name.Trim();
+        var cm = System.Text.RegularExpressions.Regex.Match(c.Raw, @"(?im)^\s*#\s*(?:name|profile|remark|tunnel)\s*[:=]\s*(.+?)\s*$");
+        if (cm.Success && IsUsableName(cm.Groups[1].Value, p)) return cm.Groups[1].Value.Trim();
+        if (!string.IsNullOrWhiteSpace(c.Name)) return c.Name.Trim();
+        return string.IsNullOrWhiteSpace(p.Name) ? $"Server {p.Server}" : p.Name;
     }
 
     public async Task LogoutAsync(string token, CancellationToken ct = default)
@@ -181,7 +237,7 @@ public sealed class ApiClient : IDisposable
                 p.Source = panel;
                 p.ReadOnly = true;
                 p.Protected = true; // panel configs: no edit/export/share
-                if (!string.IsNullOrWhiteSpace(c.Name)) p.Name = c.Name.Trim();
+                p.Name = PickName(c, p, panel);
                 result.Add(p);
             }
         }

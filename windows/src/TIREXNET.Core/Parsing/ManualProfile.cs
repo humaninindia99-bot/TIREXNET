@@ -30,6 +30,9 @@ public sealed class ManualResult
     public string FileName { get; init; } = "";
     public string? Error { get; init; }
     public string? ErrorKey { get; init; }
+    /// <summary>"" = import <see cref="Raw"/> like pasted text; "dns" = a DNS-tunnel link (created directly); "link" = valid, but this Windows build has no runtime for it, so the link is only shown / copied for the Android app.</summary>
+    public string Kind { get; init; } = "";
+    public string Note { get; init; } = "";
     public bool Ok => Error == null && Raw != null;
 }
 
@@ -37,7 +40,7 @@ public sealed class ManualResult
 /// Android-style "Add manual": protocol chips, one input per field, validation, and a share link / config built from the values.
 /// Pure logic (no UI) so it is unit-tested. The same field lists render the decoded-profile editor.
 /// </summary>
-public static class ManualProfile
+public static partial class ManualProfile
 {
     public static readonly IReadOnlyList<ManualProtocol> Protocols = new[]
     {
@@ -47,6 +50,19 @@ public static class ManualProfile
         new ManualProtocol("shadowsocks", "Shadowsocks", "Xray"),
         new ManualProtocol("wireguard", "WireGuard", "VPN"),
         new ManualProtocol("amneziawg", "AmneziaWG", "VPN"),
+        new ManualProtocol("slipnet-ss", "Slipstream", "SlipNet"),
+        new ManualProtocol("slipnet-ss-ssh", "Slipstream + SSH", "SlipNet"),
+        new ManualProtocol("slipnet-dnstt", "DNSTT", "SlipNet"),
+        new ManualProtocol("slipnet-dnstt-ssh", "DNSTT + SSH", "SlipNet"),
+        new ManualProtocol("slipnet-vaydns", "VayDNS", "SlipNet"),
+        new ManualProtocol("slipnet-vaydns-ssh", "VayDNS + SSH", "SlipNet"),
+        new ManualProtocol("slipnet-soar", "Soar", "SlipNet"),
+        new ManualProtocol("slipnet-soar-ssh", "Soar + SSH", "SlipNet"),
+        new ManualProtocol("masterdns", "MasterDNS", "DNS Tunnel"),
+        new ManualProtocol("stormdns", "StormDNS", "DNS Tunnel"),
+        new ManualProtocol("cottendns", "CottenDNS", "DNS Tunnel"),
+        new ManualProtocol("patterniha", "Patterniha (rootless SNI)", "Other"),
+        new ManualProtocol("mhrv", "MHRV", "Other"),
     };
 
     public static readonly string[] SsMethods =
@@ -64,6 +80,7 @@ public static class ManualProfile
 
     public static IReadOnlyList<FieldSpec> Fields(string protocol)
     {
+        if (IsExtra(protocol)) return ExtraFields(protocol);
         if (protocol is "wireguard" or "amneziawg") return WireGuardFields(protocol == "amneziawg");
         var list = new List<FieldSpec>
         {
@@ -179,6 +196,7 @@ public static class ManualProfile
 
     public static ManualResult Build(string protocol, IReadOnlyDictionary<string, string> values)
     {
+        if (IsExtra(protocol)) return BuildExtra(protocol, values);
         foreach (var f in Fields(protocol))
         {
             if (f.Required && Get(values, f.Key).Length == 0 && (f.ShowWhen == null || f.ShowWhen(values)))

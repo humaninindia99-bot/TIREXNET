@@ -32,8 +32,12 @@ public sealed class ConnectionManager : IDisposable
 
     public async Task ConnectAsync(Profile profile, AppSettings settings)
     {
-        if (State is ConnectionState.Connected or ConnectionState.Connecting)
-            return;
+        if (State == ConnectionState.Connecting) return;
+        if (State == ConnectionState.Connected)
+        {
+            // Connecting another profile while connected: close the current tunnel completely first (switching used to do nothing or crash).
+            await DisconnectAsync().ConfigureAwait(false);
+        }
         await _gate.WaitAsync().ConfigureAwait(false);
         try
         {
