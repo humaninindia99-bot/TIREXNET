@@ -596,7 +596,7 @@ public class ValidationTests
         Assert.Contains("TextElement.Foreground=\"{StaticResource TextBrush}\"", item);
 
         var tpl = xaml.Substring(xaml.IndexOf("x:Key=\"ProfileTemplate\"", StringComparison.Ordinal));
-        foreach (var field in new[] { "{Binding Name}", "{Binding Summary}", "{Binding Endpoint}" })
+        foreach (var field in new[] { "{Binding Name}", "{Binding Summary}", "{Binding DisplayEndpoint}" })
         {
             var i = tpl.IndexOf(field, StringComparison.Ordinal);
             Assert.True(i > 0, field);
