@@ -86,12 +86,15 @@ public sealed class XrayEngine : IEngine
         proc.UnexpectedExit += code => RaiseFailed($"Xray stopped unexpectedly (exit code {code}). {proc.LastLines()}");
         _xray = proc;
 
-        var ready = await NetUtil.WaitForPortAsync(settings.SocksPort, TimeSpan.FromSeconds(10), () => proc.IsRunning, ct).ConfigureAwait(false);
+        // 20 s: the first start after an install can be slow while antivirus software scans the freshly extracted engine and its data files.
+        var ready = await NetUtil.WaitForPortAsync(settings.SocksPort, TimeSpan.FromSeconds(20), () => proc.IsRunning, ct).ConfigureAwait(false);
         if (!ready)
         {
-            var detail = proc.LastLines();
+            var stillRunning = proc.IsRunning;
+            var detail = proc.LastLines(6);
             await StopAsync().ConfigureAwait(false);
-            throw new EngineException("Xray did not start" + (string.IsNullOrEmpty(detail) ? "." : ": " + detail));
+            throw new EngineException("Xray did not start" + (stillRunning ? " (it was still loading after 20 seconds; antivirus software may be scanning it, try again)" : $" (it exited with code {proc.ExitCode?.ToString() ?? "?"})") +
+                (string.IsNullOrEmpty(detail) ? "." : ": " + detail));
         }
         Log.Info($"Xray is listening on 127.0.0.1:{settings.SocksPort}" + (settings.EnableHttpProxy ? $" (SOCKS5) and 127.0.0.1:{settings.HttpPort} (HTTP)." : " (SOCKS5)."));
     }

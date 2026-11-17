@@ -247,7 +247,23 @@ public sealed class ManagedProcess : IDisposable
         UnexpectedExit?.Invoke(code);
     }
 
-    public string LastLines(int count = 4) => string.Join(" | ", _tail.Reverse().Take(count).Reverse());
+    /// <summary>
+    /// The last lines the process printed (start-up banners left out). Output arrives asynchronously, so after the process has ended
+    /// this first waits until the readers are drained: otherwise a process that fails instantly is reported with its banner only and the real error is lost.
+    /// </summary>
+    public string LastLines(int count = 4)
+    {
+        try
+        {
+            if (_process.HasExited && _process.WaitForExit(2000)) _process.WaitForExit();   // parameterless overload = streams fully read
+        }
+        catch (InvalidOperationException) { /* never started / already disposed */ }
+        return string.Join(" | ", _tail.Where(l => !IsBanner(l)).Reverse().Take(count).Reverse());
+    }
+
+    private static bool IsBanner(string line) =>
+        line.StartsWith("Xray ", StringComparison.Ordinal) && line.Contains("Penetrates Everything", StringComparison.Ordinal)
+        || line.StartsWith("A unified platform for anti-censorship", StringComparison.Ordinal);
 
     public async Task StopAsync(int timeoutMs = 4000)
     {
