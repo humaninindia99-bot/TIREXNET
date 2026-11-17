@@ -4530,7 +4530,9 @@ private fun buildLogin(): View {
         val panelId = panelIdValue.trim().lowercase(Locale.US)
         val panelName = panelNameValue.trim().lowercase(Locale.US)
         if (panelId in setOf("ali", "alipanel", "wireguard") || panelName == "alipanel") {
-            return ConfigEngine.WIREGUARD
+            // AliPanel serves WireGuard-family configs: classic WireGuard, or AmneziaWG when the text itself carries
+            // obfuscation parameters (Jc/Jmin/Jmax/S1-S4/H1-H4/I1-I5). Forcing WireGuard there is what ran Amnezia configs on the wrong engine.
+            return if (fallback == ConfigEngine.AMNEZIAWG || engine in setOf("AMNEZIAWG", "AMNEZIA_WG", "AWG")) ConfigEngine.AMNEZIAWG else ConfigEngine.WIREGUARD
         }
         return when (engine) {
             "WIREGUARD", "WIRE_GUARD", "WG", "WIREGUARD_TUNNEL" -> ConfigEngine.WIREGUARD

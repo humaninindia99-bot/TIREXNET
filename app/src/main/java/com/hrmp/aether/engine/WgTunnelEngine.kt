@@ -35,8 +35,8 @@ object WgTunnelEngine {
 
     private const val TUNNEL_ID = 1
     private const val HANDSHAKE_TIMEOUT_MS = 45_000L
-    private const val POST_STOP_SETTLE_MS = 700L
-    private const val PRE_START_SETTLE_MS = 300L
+    private const val POST_STOP_SETTLE_MS = 1500L
+    private const val PRE_START_SETTLE_MS = 900L
     private const val RETRY_SETTLE_MS = 1200L
     private const val MAX_START_ATTEMPTS = 3
 
