@@ -240,12 +240,13 @@
           <WrapPanel Grid.Row="1" Margin="0,14,0,8">
             <Button Content="Paste from clipboard" Style="{StaticResource NeonButton}" Click="OnImportClipboard" />
             <Button Content="Add link…" Style="{StaticResource GhostButton}" Click="OnImportUri" />
+            <Button Content="Add manually…" Style="{StaticResource GhostButton}" Click="OnAddManual" />
             <Button Content="Import file…" Style="{StaticResource GhostButton}" Click="OnImportFile" />
             <Button x:Name="PingAllButton" Content="Ping all" Style="{StaticResource GhostButton}" Click="OnPingAll" />
             <Button x:Name="SmartConnectButton" Content="Smart connect" Style="{StaticResource GhostButton}" Click="OnSmartConnect" />
             <Button Content="Rename" Style="{StaticResource GhostButton}" Click="OnRename" />
             <Button Content="Edit" Style="{StaticResource GhostButton}" Click="OnEdit" />
-            <Button Content="Export" Style="{StaticResource GhostButton}" Click="OnExport" />
+            <Button Content="Share / Export…" Style="{StaticResource GhostButton}" Click="OnExport" />
             <Button Content="Delete" Style="{StaticResource DangerButton}" Click="OnDelete" />
           </WrapPanel>
           <Border Grid.Row="2" Style="{StaticResource GlassCard}">
@@ -386,6 +387,29 @@
               <StackPanel>
                 <TextBlock Text="Engines" Style="{StaticResource CardTitle}" />
                 <TextBlock x:Name="EngineStatus" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="20" />
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+              <StackPanel>
+                <TextBlock Text="Data &amp; privacy" Style="{StaticResource CardTitle}" />
+                <TextBlock Text="Profiles are stored encrypted for your Windows user. Logs hide secrets. A small cache remembers the last IP address of each server so reconnecting is instant." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="20" />
+                <WrapPanel Margin="0,10,0,0">
+                  <Button Content="Privacy" Style="{StaticResource GhostButton}" Click="OnPrivacy" />
+                  <Button Content="Open data folder" Style="{StaticResource GhostButton}" Click="OnOpenDataFolder" />
+                  <Button Content="Clear server address cache" Style="{StaticResource GhostButton}" Click="OnClearDnsCache" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+              <StackPanel>
+                <TextBlock Text="About" Style="{StaticResource CardTitle}" />
+                <TextBlock x:Name="AboutVersion" Style="{StaticResource Caption}" Margin="0,6,0,0" />
+                <WrapPanel Margin="0,10,0,0">
+                  <Button Content="Developer channel (t.me/TirexNet)" Style="{StaticResource GhostButton}" Click="OnOpenLink" Tag="https://t.me/TirexNet" />
+                  <Button Content="Developer ID (t.me/HRMPMADEUA)" Style="{StaticResource GhostButton}" Click="OnOpenLink" Tag="https://t.me/HRMPMADEUA" />
+                </WrapPanel>
               </StackPanel>
             </Border>
 

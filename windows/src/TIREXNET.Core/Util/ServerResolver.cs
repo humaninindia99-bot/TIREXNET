@@ -115,6 +115,17 @@ public static class ServerResolver
         }
     }
 
+    /// <summary>Forgets every saved server address (Settings → Clear server address cache).</summary>
+    public static void ClearCache()
+    {
+        lock (Gate)
+        {
+            _cache = new Dictionary<string, CacheEntry>();
+            try { if (File.Exists(CacheFile)) File.Delete(CacheFile); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
     internal static List<IPAddress> LoadCached(string host)
     {
         lock (Gate)

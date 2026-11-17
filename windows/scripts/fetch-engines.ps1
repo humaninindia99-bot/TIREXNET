@@ -202,26 +202,8 @@ foreach ($f in 'amneziawg.exe', 'awg.exe', 'wintun.dll') {
 }
 Get-License "https://raw.githubusercontent.com/amnezia-vpn/amneziawg-windows-client/$($a.version)/COPYING" 'AmneziaWG-windows-MIT.txt'
 
-# ------------------------------------------------------------------ OpenVPN Community installer (optional: staged for the installer)
-$o = $lock.openvpn
-$oDir = Join-Path $Stage 'openvpn'
-try {
-  New-Item -ItemType Directory -Force -Path $oDir | Out-Null
-  $oMsi = Join-Path $work $o.asset
-  Get-Remote "https://swupdate.openvpn.org/community/releases/$($o.asset)" $oMsi
-  Confirm-Hash "OpenVPN $($o.version)" $oMsi $o.sha256 '' -SignatureOnly
-  $osig = Get-AuthenticodeSignature $oMsi
-  if ($osig.Status -ne 'Valid' -or $osig.SignerCertificate.Subject -notmatch 'OpenVPN') {
-    throw "The OpenVPN installer signature is not valid (status: $($osig.Status), signer: $($osig.SignerCertificate.Subject))."
-  }
-  Copy-Item $oMsi (Join-Path $oDir 'OpenVPN.msi') -Force
-  $report.Add("- OpenVPN $($o.version) MSI: Authenticode signature valid ($($osig.SignerCertificate.Subject)); installed by the TIREXNET installer")
-  Get-License 'https://raw.githubusercontent.com/OpenVPN/openvpn/master/COPYING' 'OpenVPN-GPL-2.0.txt'
-} catch {
-  if (Test-Path $oDir) { Remove-Item $oDir -Recurse -Force -ErrorAction SilentlyContinue }
-  Write-Warning "OpenVPN was NOT bundled: $_"
-  $report.Add("- OpenVPN: NOT bundled in this build ($($_.Exception.Message)). OpenVPN profiles will report that OpenVPN is not installed.")
-}
+# ------------------------------------------------------------------ OpenVPN: deliberately NOT downloaded, staged or installed
+$report.Add("- OpenVPN: not shipped (by decision). OpenVPN profiles are recognised and explained; no OpenVPN runtime is downloaded, bundled or installed.")
 
 # ------------------------------------------------------------------ SlipNet (recursive submodules + pinned source)
 $sn = $lock.slipnet

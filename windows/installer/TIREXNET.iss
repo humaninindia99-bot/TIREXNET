@@ -40,8 +40,6 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Shortcuts:"
 Name: "startupicon"; Description: "Start TIREXNET minimized to the tray when I sign in to Windows"; GroupDescription: "Startup:"; Flags: unchecked
-#if DirExists(SourceDir + "\openvpn")
-#endif
 
 [Files]
 Source: "{#SourceDir}\app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -49,8 +47,6 @@ Source: "{#SourceDir}\engines\*"; DestDir: "{app}\engines"; Flags: ignoreversion
 Source: "{#SourceDir}\licenses\*"; DestDir: "{app}\licenses"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
-#if DirExists(SourceDir + "\openvpn")
-#endif
 
 [Icons]
 Name: "{group}\TIREXNET"; Filename: "{app}\TIREXNET.exe"
@@ -66,9 +62,6 @@ Root: HKLM; Subkey: "Software\Classes\tirexnet\shell\open\command"; ValueType: s
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "TIREXNET"; ValueData: """{app}\TIREXNET.exe"""; Tasks: startupicon; Flags: uninsdeletevalue
 
 [Run]
-#if DirExists(SourceDir + "\openvpn")
-; Official, Authenticode-verified OpenVPN Community MSI (verified at build time). Installed system-wide with its own signed drivers.
-#endif
 Filename: "{app}\TIREXNET.exe"; Description: "Launch TIREXNET"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]

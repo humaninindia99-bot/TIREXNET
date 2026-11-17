@@ -3,7 +3,7 @@
   Creates or updates the OTA update manifest (windows-update.json) for one release channel.
 .EXAMPLE
   ./make-update-manifest.ps1 -Installer .\TIREXNET-Setup-1.1.0.exe -Version 1.1.0 -Channel stable `
-      -BaseUrl https://github.com/HRMPMADEUA/HRMP-AETHER/releases/download/win-v1.1.0 -Notes "Faster connect","Bug fixes"
+      -BaseUrl https://github.com/Humanham36521455/TIREXNET/releases/download/win-v1.1.0 -Notes "Faster connect","Bug fixes"
   Upload the installer and the resulting windows-update.json to the release; the app reads
   <releases/latest/download/windows-update.json> by default (editable in Settings > Updates).
 #>

@@ -1,7 +1,14 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Windows;
+using System.Windows.Media.Imaging;
+using QRCoder;
+using TIREXNET.Core;
+using TIREXNET.Core.Models;
 using TIREXNET.Core.Parsing;
+using TIREXNET.Core.Services;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -27,71 +34,231 @@ namespace TIREXNET.UI
         public static bool Confirm(Window? owner, string message, string title = "TIREXNET") =>
             ShowMessage(owner, title, message, Kind.Question, true);
 
-            /// <summary>Android-style field editor: Address, Port, UUID, transport, TLS… Returns the updated raw link, or null if cancelled.</summary>
-        public static string? EditXrayFields(Window? owner, XrayEndpoint ep, bool readOnly)
-        {
-            var fields = new (string Label, string Key, string Value)[]
-            {
-                ("Name", "Name", ep.Name ?? ""),
-                ("Protocol", "Protocol", ep.Protocol ?? ""),
-                ("Address", "Host", ep.Host ?? ""),
-                ("Port", "Port", ep.Port.ToString()),
-                ("UUID / Password", "Id", ep.Id ?? ""),
-                ("Network (tcp/ws/grpc/…)", "Network", ep.Network ?? "tcp"),
-                ("Security (none/tls/reality)", "Security", string.IsNullOrEmpty(ep.Security) ? "none" : ep.Security),
-                ("SNI", "Sni", ep.Sni ?? ""),
-                ("Fingerprint", "Fingerprint", ep.Fingerprint ?? ""),
-                ("Public key (Reality)", "PublicKey", ep.PublicKey ?? ""),
-                ("Short ID (Reality)", "ShortId", ep.ShortId ?? ""),
-                ("Path", "Path", ep.Path ?? ""),
-                ("Host header", "HostHeader", ep.HostHeader ?? ""),
-                ("Service name (gRPC)", "ServiceName", ep.ServiceName ?? ""),
-                ("ALPN", "Alpn", ep.Alpn ?? ""),
-                ("Flow", "Flow", ep.Flow ?? ""),
-                ("Encryption", "Encryption", ep.Encryption ?? "none"),
-                ("Method (SS)", "Method", ep.Method ?? ""),
-            };
+        // ------------------------------------------------------------------ manual / decoded-profile form (shared renderer)
 
-            var boxes = new Dictionary<string, TextBox>(StringComparer.Ordinal);
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            for (var i = 0; i < fields.Length; i++)
+        /// <summary>One input per field, Android-style: labels, drop-downs for choices, fields that appear only when they apply, an "Advanced" section.</summary>
+        private sealed class ManualForm
+        {
+            private readonly bool _readOnly;
+            private Dictionary<string, string> _original = new Dictionary<string, string>(StringComparer.Ordinal);
+            private readonly Dictionary<string, FieldSpec> _specs = new Dictionary<string, FieldSpec>(StringComparer.Ordinal);
+            private readonly Dictionary<string, FrameworkElement> _rows = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal);
+            private readonly Dictionary<string, Control> _inputs = new Dictionary<string, Control>(StringComparer.Ordinal);
+            private readonly StackPanel _main = new StackPanel();
+            private readonly StackPanel _adv = new StackPanel();
+            private readonly Expander _expander;
+            private bool _loading;
+
+            public UIElement Root { get; }
+
+            public ManualForm(bool readOnly)
             {
-                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                var (label, key, value) = fields[i];
-                var lab = new TextBlock
-                {
-                    Text = label,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 4, 10, 4),
-                    Foreground = B("MutedBrush"),
-                    FontSize = 12.5,
-                };
-                Grid.SetRow(lab, i); Grid.SetColumn(lab, 0);
-                grid.Children.Add(lab);
-                var box = new TextBox
-                {
-                    Text = value,
-                    IsReadOnly = readOnly || key == "Protocol",
-                    Margin = new Thickness(0, 3, 0, 3),
-                    FontSize = 13,
-                    FontFamily = new FontFamily("Segoe UI"),
-                };
-                Grid.SetRow(box, i); Grid.SetColumn(box, 1);
-                grid.Children.Add(box);
-                boxes[key] = box;
+                _readOnly = readOnly;
+                _expander = new Expander { Header = "Advanced", Foreground = B("MutedBrush"), Margin = new Thickness(0, 6, 0, 0), Content = _adv };
+                var root = new StackPanel();
+                root.Children.Add(_main);
+                root.Children.Add(_expander);
+                Root = root;
             }
 
-            var scroller = new ScrollViewer
+            public void Load(string protocol, Dictionary<string, string> values)
             {
-                Content = grid,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                MaxHeight = 420,
+                _loading = true;
+                _original = new Dictionary<string, string>(values, StringComparer.Ordinal);
+                _main.Children.Clear();
+                _adv.Children.Clear();
+                _rows.Clear();
+                _inputs.Clear();
+                _specs.Clear();
+                var anyAdvanced = false;
+                foreach (var spec in ManualProfile.Fields(protocol))
+                {
+                    _specs[spec.Key] = spec;
+                    var value = values.TryGetValue(spec.Key, out var v) ? v ?? "" : spec.Default;
+                    var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
+                    panel.Children.Add(new TextBlock
+                    {
+                        Text = spec.Label + (spec.Required ? " *" : ""),
+                        Foreground = B("MutedBrush"),
+                        FontSize = 12,
+                        Margin = new Thickness(0, 0, 0, 4),
+                    });
+                    Control input;
+                    if (spec.Kind == FieldKind.Choice)
+                    {
+                        var items = spec.Choices.ToList();
+                        if (!items.Contains(value)) items.Add(value);
+                        var combo = new ComboBox { ItemsSource = items, SelectedItem = value, IsEnabled = !_readOnly };
+                        combo.SelectionChanged += (_, _) => OnChanged();
+                        input = combo;
+                    }
+                    else
+                    {
+                        var masked = _readOnly && spec.Kind == FieldKind.Secret;
+                        var box = new TextBox
+                        {
+                            Text = masked ? "••••••••" : value,
+                            IsReadOnly = _readOnly,
+                            FontSize = 13,
+                            FontFamily = new FontFamily("Segoe UI"),
+                        };
+                        if (spec.Kind == FieldKind.Multiline)
+                        {
+                            box.AcceptsReturn = true;
+                            box.TextWrapping = TextWrapping.Wrap;
+                            box.Height = 72;
+                            box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+                        }
+                        if (!string.IsNullOrEmpty(spec.Hint)) box.ToolTip = spec.Hint;
+                        box.TextChanged += (_, _) => OnChanged();
+                        input = box;
+                    }
+                    panel.Children.Add(input);
+                    if (!string.IsNullOrEmpty(spec.Hint) && spec.Kind != FieldKind.Choice && !_readOnly)
+                        panel.Children.Add(new TextBlock { Text = spec.Hint, Foreground = B("DimBrush"), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
+                    (spec.Advanced ? _adv : _main).Children.Add(panel);
+                    _rows[spec.Key] = panel;
+                    _inputs[spec.Key] = input;
+                    if (spec.Advanced) anyAdvanced = true;
+                }
+                _expander.Visibility = anyAdvanced ? Visibility.Visible : Visibility.Collapsed;
+                _expander.IsExpanded = false;
+                _loading = false;
+                Refresh();
+            }
+
+            public Dictionary<string, string> Values()
+            {
+                var d = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var kv in _inputs)
+                {
+                    if (_readOnly) { d[kv.Key] = _original.TryGetValue(kv.Key, out var o) ? o : ""; continue; }
+                    d[kv.Key] = kv.Value is ComboBox c ? (c.SelectedItem as string ?? "") : ((TextBox)kv.Value).Text;
+                }
+                return d;
+            }
+
+            private void OnChanged()
+            {
+                if (!_loading) Refresh();
+            }
+
+            private void Refresh()
+            {
+                var cur = Values();
+                foreach (var kv in _rows)
+                {
+                    var spec = _specs[kv.Key];
+                    kv.Value.Visibility = spec.ShowWhen == null || spec.ShowWhen(cur) ? Visibility.Visible : Visibility.Collapsed;
+                }
+            }
+
+            public void ClearErrors()
+            {
+                foreach (var input in _inputs.Values) input.ClearValue(Control.BorderBrushProperty);
+            }
+
+            public void MarkError(string? key)
+            {
+                if (key == null || !_inputs.TryGetValue(key, out var input)) return;
+                input.BorderBrush = B("RedBrush");
+                if (_specs[key].Advanced) _expander.IsExpanded = true;
+                input.Focus();
+                input.BringIntoView();
+            }
+        }
+
+        public sealed class ManualAddResult
+        {
+            public string Raw { get; set; } = "";
+            /// <summary>File name for WireGuard / AmneziaWG text (the profile takes its name from it).</summary>
+            public string FileName { get; set; } = "";
+            public string Country { get; set; } = "";
+        }
+
+        /// <summary>Android-style "Manual" entry: choose the protocol, fill the fields, save. Returns null when cancelled.</summary>
+        public static ManualAddResult? AddManual(Window? owner)
+        {
+            var protocols = ManualProfile.Protocols;
+            var combo = new ComboBox { Margin = new Thickness(0, 0, 0, 14) };
+            foreach (var pr in protocols) combo.Items.Add(pr.Group + " · " + pr.Label);
+            var form = new ManualForm(false);
+            var country = new TextBox { MaxLength = 2, Width = 70, HorizontalAlignment = HorizontalAlignment.Left, CharacterCasing = CharacterCasing.Upper };
+            var error = new TextBlock { Foreground = B("RedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+            var current = protocols[0].Id;
+
+            var stack = new StackPanel();
+            stack.Children.Add(Caption("Protocol"));
+            stack.Children.Add(combo);
+            stack.Children.Add(form.Root);
+            var flag = Caption("Country code (optional, shows a flag)");
+            flag.Margin = new Thickness(0, 6, 0, 4);
+            stack.Children.Add(flag);
+            stack.Children.Add(country);
+            stack.Children.Add(error);
+            var note = Caption("SlipNet, MasterDNS, CottenDNS and StormDNS profiles are added with Paste / Add link (slipnet://, masterdns://, …).");
+            note.Margin = new Thickness(0, 12, 0, 0);
+            note.FontSize = 11.5;
+            stack.Children.Add(note);
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 500 };
+
+            combo.SelectionChanged += (_, _) =>
+            {
+                var idx = combo.SelectedIndex;
+                if (idx < 0) return;
+                var old = form.Values();
+                var next = protocols[idx].Id;
+                var fresh = ManualProfile.Defaults(next);
+                foreach (var k in new[] { "name", "host" })
+                    if (old.TryGetValue(k, out var ov) && ov.Length > 0 && fresh.ContainsKey(k)) fresh[k] = ov;
+                current = next;
+                form.Load(next, fresh);
+                error.Visibility = Visibility.Collapsed;
             };
+            combo.SelectedIndex = 0;
+
+            ManualAddResult? result = null;
+            var win = CreateShell(owner, "Add manually", 580, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
+            var save = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton"), IsDefault = false };
+            cancel.Click += (_, _) => closeWith(false);
+            save.Click += (_, _) =>
+            {
+                form.ClearErrors();
+                var r = ManualProfile.Build(current, form.Values());
+                if (!r.Ok)
+                {
+                    error.Text = r.Error ?? "The values are not valid.";
+                    error.Visibility = Visibility.Visible;
+                    form.MarkError(r.ErrorKey);
+                    return;
+                }
+                result = new ManualAddResult { Raw = r.Raw ?? "", FileName = r.FileName, Country = country.Text.Trim() };
+                closeWith(true);
+            };
+            buttons.Children.Add(cancel);
+            buttons.Children.Add(save);
+            win.ShowDialog();
+            return result;
+        }
+
+        /// <summary>
+        /// Android-style field editor for a decoded Xray link: Address, Port, UUID, transport, TLS… Returns the updated link, or null if cancelled.
+        /// In read-only mode secrets are masked.
+        /// </summary>
+        public static string? EditXrayFields(Window? owner, XrayEndpoint ep, bool readOnly)
+        {
+            var protocol = ManualProfile.IsXray(ep.Protocol ?? "") ? ep.Protocol! : "vless";
+            var form = new ManualForm(readOnly);
+            form.Load(protocol, ManualProfile.FromEndpoint(ep));
+            var error = new TextBlock { Foreground = B("RedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+            var stack = new StackPanel();
+            stack.Children.Add(form.Root);
+            stack.Children.Add(error);
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 500 };
 
             string? result = null;
-            var win = CreateShell(owner, readOnly ? "Profile details" : "Edit profile fields", 560, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            var win = CreateShell(owner, readOnly ? "Profile details" : "Edit profile", 580, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
             if (readOnly)
             {
                 var ok = new Button { Content = "Close", MinWidth = 96, Style = St("NeonButton"), IsDefault = true, IsCancel = true };
@@ -101,47 +268,160 @@ namespace TIREXNET.UI
             else
             {
                 var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
-                var save = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton"), IsDefault = true };
+                var save = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton") };
                 cancel.Click += (_, _) => closeWith(false);
                 save.Click += (_, _) =>
                 {
-                    try
+                    form.ClearErrors();
+                    var r = ManualProfile.Build(protocol, form.Values());
+                    if (!r.Ok)
                     {
-                        if (!int.TryParse(boxes["Port"].Text.Trim(), out var port) || port is < 1 or > 65535)
-                        {
-                            Error(win, "Port must be between 1 and 65535.");
-                            return;
-                        }
-                        ep.Name = boxes["Name"].Text.Trim();
-                        ep.Host = boxes["Host"].Text.Trim();
-                        ep.Port = port;
-                        ep.Id = boxes["Id"].Text.Trim();
-                        ep.Network = boxes["Network"].Text.Trim();
-                        ep.Security = boxes["Security"].Text.Trim();
-                        ep.Sni = boxes["Sni"].Text.Trim();
-                        ep.Fingerprint = boxes["Fingerprint"].Text.Trim();
-                        ep.PublicKey = boxes["PublicKey"].Text.Trim();
-                        ep.ShortId = boxes["ShortId"].Text.Trim();
-                        ep.Path = boxes["Path"].Text.Trim();
-                        ep.HostHeader = boxes["HostHeader"].Text.Trim();
-                        ep.ServiceName = boxes["ServiceName"].Text.Trim();
-                        ep.Alpn = boxes["Alpn"].Text.Trim();
-                        ep.Flow = boxes["Flow"].Text.Trim();
-                        ep.Encryption = boxes["Encryption"].Text.Trim();
-                        ep.Method = boxes["Method"].Text.Trim();
-                        result = ProfileParser.FormatEndpoint(ep);
-                        closeWith(true);
+                        error.Text = r.Error ?? "The values are not valid.";
+                        error.Visibility = Visibility.Visible;
+                        form.MarkError(r.ErrorKey);
+                        return;
                     }
-                    catch (Exception ex)
-                    {
-                        Error(win, "Could not build link: " + ex.Message);
-                    }
+                    result = r.Raw;
+                    closeWith(true);
                 };
                 buttons.Children.Add(cancel);
                 buttons.Children.Add(save);
             }
             win.ShowDialog();
             return result;
+        }
+
+        // ------------------------------------------------------------------ share / export
+
+        /// <summary>Share a profile like the Android app: Normal share, Protected share (locked for the recipient), or the plain config; copy, save or show a QR code.</summary>
+        public static void Share(Window? owner, Profile p)
+        {
+            var rbNormal = new RadioButton { Content = "Normal share — the recipient can edit, duplicate and re-share", IsChecked = true, GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 6) };
+            var rbProtected = new RadioButton { Content = "Protected share — the recipient can only connect, disconnect and delete (app-level lock)", GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 6) };
+            var rbPlain = new RadioButton { Content = "Plain configuration — NOT encrypted, works in other clients", GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 10) };
+            var box = new TextBox
+            {
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                Height = 96,
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 11,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            };
+            var note = Caption("");
+            note.Margin = new Thickness(0, 8, 0, 8);
+            note.FontSize = 11.5;
+            var qrImage = new Image { Width = 260, Height = 260, Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+            var qrHost = new Border { Background = Brushes.White, Padding = new Thickness(8), CornerRadius = new CornerRadius(8), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 10, 0, 0), Child = qrImage };
+
+            void Refresh()
+            {
+                qrHost.Visibility = Visibility.Collapsed;
+                qrImage.Visibility = Visibility.Collapsed;
+                try
+                {
+                    if (rbPlain.IsChecked == true)
+                    {
+                        box.Text = p.Raw;
+                        note.Text = "The configuration is shown and saved exactly as stored. Anyone who gets it can use your server. Keep it private.";
+                    }
+                    else
+                    {
+                        var prot = rbProtected.IsChecked == true;
+                        box.Text = ShareExport.CreateLink(p, prot);
+                        note.Text = prot
+                            ? "Protected: the recipient's TIREXNET locks this profile (no edit, copy or re-share). This is an app-level lock, not strong protection against someone who modifies the app. Older app versions ignore the lock."
+                            : "Sensitive fields are encrypted: casual readers cannot see the host or credentials. Open it in TIREXNET on Android or Windows.";
+                    }
+                }
+                catch (Exception ex) when (ex is ShareException or InvalidOperationException or ArgumentException)
+                {
+                    box.Text = "";
+                    note.Text = ex.Message;
+                }
+            }
+            rbNormal.Checked += (_, _) => Refresh();
+            rbProtected.Checked += (_, _) => Refresh();
+            rbPlain.Checked += (_, _) => Refresh();
+
+            var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
+            var copy = new Button { Content = "Copy", Style = St("NeonButton"), MinWidth = 90 };
+            var save = new Button { Content = "Save as file…", Style = St("GhostButton") };
+            var qr = new Button { Content = "Show QR code", Style = St("GhostButton") };
+            actions.Children.Add(copy);
+            actions.Children.Add(save);
+            actions.Children.Add(qr);
+
+            Window? win = null;
+            copy.Click += (_, _) =>
+            {
+                if (box.Text.Length == 0) return;
+                try { Clipboard.SetText(box.Text); note.Text = "Copied to the clipboard."; }
+                catch (System.Runtime.InteropServices.ExternalException) { Error(win, "The clipboard could not be written. Try again."); }
+            };
+            save.Click += (_, _) =>
+            {
+                if (box.Text.Length == 0) return;
+                var plain = rbPlain.IsChecked == true;
+                if (plain && !Confirm(win, "The saved file is NOT encrypted and contains your connection secrets. Keep it safe.\n\nContinue?")) return;
+                var dlg = new Microsoft.Win32.SaveFileDialog
+                {
+                    Title = "Save profile",
+                    FileName = plain ? ProfileStore.ExportFileName(p) : (ProfileStore.ExportFileName(p).Split('.')[0] + ".tirexnet.txt"),
+                };
+                if (dlg.ShowDialog(win) != true) return;
+                try { File.WriteAllText(dlg.FileName, box.Text); }
+                catch (IOException ex) { Error(win, "Could not write the file: " + ex.Message); }
+                catch (UnauthorizedAccessException ex) { Error(win, "Could not write the file: " + ex.Message); }
+            };
+            qr.Click += (_, _) =>
+            {
+                if (box.Text.Length == 0) return;
+                if (box.Text.Length > ShareExport.QrMaxChars)
+                {
+                    Info(win, "This profile is too large for a reliable QR code. Use Copy or Save as file instead.");
+                    return;
+                }
+                try
+                {
+                    using var generator = new QRCodeGenerator();
+                    using var data = generator.CreateQrCode(box.Text, QRCodeGenerator.ECCLevel.L);
+                    var png = new PngByteQRCode(data).GetGraphic(8);
+                    var bmp = new BitmapImage();
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = new MemoryStream(png);
+                    bmp.EndInit();
+                    bmp.Freeze();
+                    qrImage.Source = bmp;
+                    qrImage.Visibility = Visibility.Visible;
+                    qrHost.Visibility = Visibility.Visible;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    Log.Warn("QR code failed: " + ex.GetType().Name);
+                    Info(win, "The QR code could not be generated. Use Copy or Save as file instead.");
+                }
+            };
+
+            var stack = new StackPanel();
+            stack.Children.Add(Caption("How do you want to share \"" + p.Name + "\"?"));
+            stack.Children.Add(new Border { Height = 8 });
+            stack.Children.Add(rbNormal);
+            stack.Children.Add(rbProtected);
+            stack.Children.Add(rbPlain);
+            stack.Children.Add(box);
+            stack.Children.Add(note);
+            stack.Children.Add(actions);
+            stack.Children.Add(qrHost);
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 560 };
+
+            win = CreateShell(owner, "Share profile", 600, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            var close = new Button { Content = "Close", MinWidth = 96, Style = St("GhostButton"), IsCancel = true, IsDefault = true };
+            close.Click += (_, _) => closeWith(true);
+            buttons.Children.Add(close);
+            Refresh();
+            win.ShowDialog();
         }
 
         /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>

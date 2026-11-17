@@ -47,6 +47,7 @@ namespace TIREXNET.UI
             _ready = true;
             SizeChanged += (_, _) => PlaceStars();
             VersionText.Text = "v" + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
+            AboutVersion.Text = "TIREXNET for Windows " + VersionText.Text + " · https://github.com/Humanham36521455/TIREXNET";
             AdminBadge.Text = Elevation.IsAdministrator() ? "Running as administrator" : "Standard user";
             LoadIcon();
             CreateTray();
@@ -520,6 +521,7 @@ namespace TIREXNET.UI
         /// <summary>Android-style one-line summary: decoded fields instead of the raw link. Secrets (UUID, passwords, keys) are never shown here.</summary>
         private static string FormatProfileDetail(Profile p)
         {
+            if (p.Protected) return $"{p.Name} — {p.Badge}, {p.Protocol.ToUpperInvariant()} · Protected profile: server details are hidden";
             var sb = new System.Text.StringBuilder();
             sb.Append($"{p.Name} — {p.Badge}, {p.Protocol.ToUpperInvariant()} · Source: {p.SourceLabel}");
             if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
@@ -692,13 +694,13 @@ namespace TIREXNET.UI
         {
             var p = PickedProfile();
             if (p == null) return;
-            var locked = p.Protected || p.ReadOnly;
+            if (p.Protected) { ShowProtectedInfo(p); return; }
             // Prefer Android-style field boxes for Xray URI profiles.
             if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
             {
-                if (locked)
+                if (p.ReadOnly)
                 {
-                    Dialogs.EditXrayFields(this, ep, readOnly: true);
+                    Dialogs.EditXrayFields(this, ep, readOnly: true);   // synced from the account: secrets are masked
                     return;
                 }
                 var updated = Dialogs.EditXrayFields(this, ep, readOnly: false);
@@ -737,12 +739,68 @@ namespace TIREXNET.UI
         {
             var p = PickedProfile();
             if (p == null) return;
-            if (p.Protected) { Dialogs.Info(this, "This profile was shared as protected: it can be connected, disconnected and deleted, but not exported or copied."); return; }
-            if (!Dialogs.Confirm(this, "The exported file is NOT encrypted and contains your connection secrets. Keep it safe.\n\nContinue?")) return;
-            var dlg = new Microsoft.Win32.SaveFileDialog { FileName = ProfileStore.ExportFileName(p), Title = "Export profile" };
-            if (dlg.ShowDialog(this) != true) return;
-            try { File.WriteAllText(dlg.FileName, ProfileStore.ExportText(p)); }
-            catch (IOException ex) { Dialogs.Error(this, "Could not write the file: " + ex.Message); }
+            var why = ShareExport.WhyNotShareable(p);
+            if (why != null) { Dialogs.Info(this, why); return; }
+            Dialogs.Share(this, p);
+        }
+
+        private void OnAddManual(object sender, RoutedEventArgs e)
+        {
+            var r = Dialogs.AddManual(this);
+            if (r == null) return;
+            var parsed = ProfileParser.ParseText(r.Raw, string.IsNullOrEmpty(r.FileName) ? null : r.FileName);
+            if (parsed.Profiles.Count == 0)
+            {
+                Dialogs.Error(this, parsed.Errors.FirstOrDefault() ?? "The profile could not be created.");
+                return;
+            }
+            if (r.Country.Length > 0)
+                foreach (var np in parsed.Profiles) np.Country = r.Country;
+            if (AppServices.Profiles.Import(parsed.Profiles) == 0)
+                Dialogs.Info(this, "That profile is already in your list.");
+        }
+
+        private void ShowProtectedInfo(Profile p)
+        {
+            Dialogs.Info(this,
+                $"{p.Name}\n\nProtocol: {p.Badge} · {p.Protocol.ToUpperInvariant()}\nSource: Imported · Protected share\n\n" +
+                "The server address and credentials are intentionally hidden. This profile can be connected, disconnected and deleted, but not edited, renamed, copied or shared. " +
+                "The lock is enforced by the app only; it cannot stop someone who modifies the app or inspects its storage.",
+                "Protected profile");
+        }
+
+        private void OnPrivacy(object sender, RoutedEventArgs e)
+        {
+            Dialogs.Info(this,
+                "What TIREXNET stores on this PC:\n\n" +
+                "• Your profiles and panel sign-in: encrypted for your Windows user (DPAPI).\n" +
+                "• Settings: a small settings file in your data folder (ports, DNS, options; no passwords).\n" +
+                "• Logs: connection activity with secrets removed.\n" +
+                "• Server address cache: the last IP address of each server, stored under a hash of its name, so reconnecting is instant.\n\n" +
+                "What it contacts: the server you connect to; public DNS (1.1.1.1, 8.8.8.8, 9.9.9.9) only to find that server's address; GitHub only to check for updates (switchable in Settings); your panel when you sign in.\n\n" +
+                "Nothing is sent to the developers. Uninstalling removes the program; use \"Open data folder\" to delete saved data.",
+                "Privacy");
+        }
+
+        private void OnOpenDataFolder(object sender, RoutedEventArgs e)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + AppPaths.DataDir + "\"") { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { Dialogs.Error(this, ex.Message); }
+        }
+
+        private void OnClearDnsCache(object sender, RoutedEventArgs e)
+        {
+            ServerResolver.ClearCache();
+            SettingsMessage.Text = "Saved server addresses were cleared. They are looked up again the next time you connect.";
+            SettingsMessage.Foreground = (Brush)FindResource("MintBrush");
+        }
+
+        private void OnOpenLink(object sender, RoutedEventArgs e)
+        {
+            var url = (sender as Button)?.Tag as string;
+            if (string.IsNullOrEmpty(url) || !url.StartsWith("https://", StringComparison.Ordinal)) return;
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { Dialogs.Error(this, ex.Message); }
         }
 
         private void OnDelete(object sender, RoutedEventArgs e)

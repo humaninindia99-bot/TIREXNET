@@ -106,6 +106,10 @@ public sealed class Profile
         }
     }
 
+    /// <summary>What lists show: a protected profile never reveals its server.</summary>
+    [JsonIgnore]
+    public string DisplayEndpoint => Protected ? "Protected profile" : Endpoint;
+
     [JsonIgnore]
     public string Endpoint => string.IsNullOrEmpty(Server) ? "—" : (Port > 0 ? $"{Server}:{Port}" : Server);
 }
@@ -134,7 +138,7 @@ public sealed class AppSettings
     /// <summary>stable or beta.</summary>
     public string UpdateChannel { get; set; } = "stable";
     /// <summary>https manifest (see scripts/make-update-manifest.py). Editable in Settings.</summary>
-    public string UpdateManifestUrl { get; set; } = "https://github.com/HRMPMADEUA/HRMP-AETHER/releases/latest/download/windows-update.json";
+    public string UpdateManifestUrl { get; set; } = "https://github.com/Humanham36521455/TIREXNET/releases/latest/download/windows-update.json";
     public string LastUpdateCheckUtc { get; set; } = "";
 }
 

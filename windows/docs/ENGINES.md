@@ -12,7 +12,7 @@ missing runtime fails immediately with a readable message and touches nothing on
 | Xray | Xray-core v26.10.21 | Wintun via tun2socks v2.5.2 (VPN mode) | VLESS, VMess, Trojan, Shadowsocks, Xray JSON; TCP/WS/gRPC/HTTP2/HTTPUpgrade/xhttp/mKCP; TLS, Reality | SOCKS5 127.0.0.1:10880, HTTP 127.0.0.1:10881 | yes (IPv4) | VPN mode only |
 | WireGuard | wireguard-windows 0.5.3 tunnel service | Wintun (inside wireguard.exe) | WireGuard | no | yes (native; IPv4/IPv6 from `AllowedIPs`) | yes |
 | AmneziaWG | amneziawg-windows-client 3.1.0 tunnel service (`amneziawg.exe`, `awg.exe`, `wintun.dll`) | Wintun | AmneziaWG: Jc, Jmin, Jmax, S1-S4, H1-H4 (numbers or ranges), I1-I5 signature chains | no | yes (native; IPv4/IPv6 from `AllowedIPs`) | yes |
-| OpenVPN | Official OpenVPN Community 2.6.19 (`openvpn.exe`, Authenticode checked at every start) | Wintun (forced with `windows-driver wintun`) installed by the official OpenVPN MSI | UDP/TCP, TLS, `tls-crypt`/`tls-auth`, user/password, pushed routes/DNS | no | yes (native, what the server pushes) | yes |
+| OpenVPN | **Not shipped** (by decision); the code below is kept for recognising profiles and for tests, `IsRuntimeAvailable` is always false | — | — |
 | SlipNet | Upstream `slipnet` Go CLI built from commit `2ed00fd0` | Wintun via tun2socks (VPN mode) | DNSTT, NoizDNS, VayDNS (+ their SSH variants), SSH, SOCKS5, VLESS, DoH | SOCKS5 127.0.0.1:10880 | yes (IPv4) | VPN mode only |
 
 ## Xray

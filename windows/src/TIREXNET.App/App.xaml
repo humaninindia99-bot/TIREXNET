@@ -517,7 +517,7 @@
         <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
           <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
           <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
-          <TextBlock Text="{Binding Endpoint}" Foreground="{StaticResource DimBrush}" FontSize="11" FontFamily="Consolas" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding DisplayEndpoint}" Foreground="{StaticResource DimBrush}" FontSize="11" FontFamily="Consolas" TextTrimming="CharacterEllipsis" />
         </StackPanel>
       </Grid>
     </DataTemplate>

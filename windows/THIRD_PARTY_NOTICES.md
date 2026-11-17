@@ -10,7 +10,7 @@ Full license texts are shipped in the `licenses` folder next to the application.
 | Wintun | 0.14.1 | Prebuilt binary distribution license of the WireGuard project (redistribution permitted, see the license file in the Wintun archive) | https://www.wintun.net |
 | WireGuard for Windows (`wireguard.exe`) | 0.5.3 | MIT | https://www.wireguard.com / https://git.zx2c4.com/wireguard-windows |
 | AmneziaWG for Windows (`amneziawg.exe`, `awg.exe`) | 3.1.0 | MIT | https://github.com/amnezia-vpn/amneziawg-windows-client |
-| OpenVPN Community (official MSI, installed by the installer; includes its Wintun / ovpn-dco drivers) | 2.6.19 | GPL-2.0 (with OpenSSL exception) and the licenses of its bundled components | https://openvpn.net / https://github.com/OpenVPN/openvpn |
+| OpenVPN | not shipped | — |
 | SlipNet CLI (`slipnet.exe`, built unmodified from the pinned commit) | commit 2ed00fd0 | AGPL-3.0 | https://github.com/anonvector/SlipNet |
 | .NET 8 runtime / WPF (self-contained) | 8.0.x | MIT | https://github.com/dotnet/runtime |
 | System.Security.Cryptography.ProtectedData | 8.0.0 | MIT | https://github.com/dotnet/runtime |
@@ -30,8 +30,8 @@ in `scripts/engines.lock.json`): `dnstt` (anonvector/dnstt @ 51bdba39, COPYING f
 contains no license file** - TIREXNET builds it only because the pinned SlipNet commit does, and it should be clarified upstream before the
 installer is distributed publicly). Their sources are fetched at exactly these revisions during the build and are not modified.
 
-OpenVPN is licensed under the GNU General Public License v2. TIREXNET does not modify or link it: the installer runs the
-official signed MSI, and TIREXNET starts the installed `openvpn.exe` as a separate process.
+OpenVPN is not shipped, bundled, installed or started by TIREXNET.
+
 
 
 ## TIREXNET Windows runtime pack v11
@@ -51,3 +51,6 @@ separately when building its runtime.
 
 All third-party copyrights and licenses remain with their respective owners.
 The release pack must retain the upstream notices and license files.
+
+## QRCoder 1.6.0
+MIT License — https://github.com/codebude/QRCoder. Used to draw the QR code of a TIREXNET share link (Share / Export).

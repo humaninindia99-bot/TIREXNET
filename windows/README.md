@@ -13,7 +13,7 @@ backend contract, the profile formats and the visual identity.
 | VPN mode (Xray) | Real: tun2socks + Wintun adapter `TIREXNET`, routes via two `/1` routes, server and bypass routes pinned to the physical gateway. Needs administrator rights |
 | WireGuard | Real: official `wireguard.exe` tunnel service (`/installtunnelservice`). Standard `.conf` files. Needs administrator rights |
 | AmneziaWG | Real: official `amneziawg.exe` tunnel service with Jc/Jmin/Jmax, S1-S4, H1-H4, I1-I5. Needs administrator rights |
-| OpenVPN | Real: official signed `openvpn.exe` supervised through its management interface. Needs administrator rights |
+| OpenVPN | **Not shipped** (by decision): profiles are recognised and explained; no OpenVPN runtime is downloaded, bundled, installed or started |
 | SlipNet | Real: upstream CLI (DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH) as local SOCKS5, optionally full VPN via tun2socks |
 | Profiles | Import from clipboard, link, file (`.conf`, `.json`, `.txt`, subscription bodies); rename, edit, export, delete, select. Stored with Windows DPAPI (current user) |
 | Account | Login / account / subscription / config sync with the existing backend (see below) |
@@ -38,7 +38,7 @@ list cache.
 
 ## Engines
 
-All five Android engines have a Windows runtime: **Xray, WireGuard, AmneziaWG, OpenVPN and SlipNet**. Details (runtime, driver,
+Windows runtimes: **Xray, WireGuard, AmneziaWG and SlipNet** (hidden CLI inside TIREXNET), plus MasterDNS / CottenDNS / StormDNS. OpenVPN is deliberately **not** shipped. Details (runtime, driver,
 protocols, modes, permissions, limits) are in [`docs/ENGINES.md`](docs/ENGINES.md); the Android feature comparison is in
 [`docs/ANDROID_PARITY.md`](docs/ANDROID_PARITY.md).
 
