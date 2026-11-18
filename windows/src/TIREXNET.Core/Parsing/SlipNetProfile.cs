@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Globalization;
 using System.Text;
 
@@ -44,10 +45,16 @@ public sealed class SlipNetProfile
         }
         if (encrypted)
         {
-            profile = new SlipNetProfile { Encrypted = true, Name = "SlipNet (encrypted)" };
-            return true;
+            // Same public app key + envelope as Android SlipNetDecodeFallback (AES-256-GCM).
+            if (!TryDecryptEncToPlainFields(text, out var plainFields, out error))
+                return false;
+            // Store as plain slipnet:// so the Windows runtime and the field editor can use it.
+            text = "slipnet://" + Convert.ToBase64String(Encoding.UTF8.GetBytes(plainFields)).TrimEnd('=');
+            // fall through to plain parser
         }
-        var payload = string.Concat(text["slipnet://".Length..].Where(c => !char.IsWhiteSpace(c)));
+        var payloadStart = text.IndexOf("://", StringComparison.Ordinal);
+        if (payloadStart < 0) { error = "Not a SlipNet link."; return false; }
+        var payload = string.Concat(text[(payloadStart + 3)..].Where(c => !char.IsWhiteSpace(c)));
         string decoded;
         try
         {
@@ -99,7 +106,7 @@ public sealed class SlipNetProfile
     public static string? UnsupportedReason(SlipNetProfile p)
     {
         if (p.Encrypted)
-            return "This is an encrypted slipnet-enc:// profile. The Windows SlipNet runtime is built without the private decryption key, so it cannot open it. Ask for a plain slipnet:// link.";
+            return "This slipnet-enc:// profile could not be decrypted with the public app key. Ask for a plain slipnet:// link or a link encrypted with the app-compatible key.";
         if (!IsSupportedTunnel(p.TunnelType))
             return $"The SlipNet tunnel type \"{p.TunnelType}\" is not available in the upstream SlipNet command-line runtime for Windows " +
                    "(supported: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH, Soar). Slipstream, Soar + SSH, Snowflake and NaiveProxy profiles only run in the Android app.";

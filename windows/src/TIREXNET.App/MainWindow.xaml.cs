@@ -703,6 +703,29 @@ namespace TIREXNET.UI
             var p = PickedProfile();
             if (p == null) return;
             if (p.Protected) { ShowProtectedInfo(p); return; }
+            // SlipNet: decrypt-on-parse already made Raw plain slipnet://; show field boxes.
+            if (p.Engine == EngineKind.SlipNet && SlipNetProfile.TryParse(p.Raw, out var sn, out _) && sn != null && !sn.Encrypted)
+            {
+                if (p.ReadOnly || p.Protected)
+                {
+                    Dialogs.EditSlipNetFields(this, sn, readOnly: true);
+                    return;
+                }
+                var updatedSn = Dialogs.EditSlipNetFields(this, sn, readOnly: false);
+                if (string.IsNullOrWhiteSpace(updatedSn) || updatedSn.Trim() == p.Raw.Trim()) return;
+                var parsedSn = ProfileParser.ParseText(updatedSn, null);
+                if (parsedSn.Profiles.Count != 1 || parsedSn.Profiles[0].Engine != EngineKind.SlipNet)
+                {
+                    Dialogs.Error(this, parsedSn.Errors.FirstOrDefault() ?? "Could not apply SlipNet fields.");
+                    return;
+                }
+                var nps = parsedSn.Profiles[0];
+                var probs = ConfigValidator.Validate(nps);
+                if (probs.Count > 0) { Dialogs.Error(this, probs[0]); return; }
+                p.Raw = nps.Raw; p.Protocol = nps.Protocol; p.Server = nps.Server; p.Name = string.IsNullOrWhiteSpace(nps.Name) ? p.Name : nps.Name;
+                AppServices.Profiles.Update(p);
+                return;
+            }
             // Prefer Android-style field boxes for Xray URI profiles.
             if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
             {

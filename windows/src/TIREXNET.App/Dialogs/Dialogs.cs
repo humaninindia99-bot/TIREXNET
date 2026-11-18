@@ -467,6 +467,81 @@ namespace TIREXNET.UI
         }
 
         /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>
+
+        /// **Summary:**
+Field editor for plain SlipNet profiles (after slipnet-enc:// decrypt).
+        public static string? EditSlipNetFields(Window? owner, SlipNetProfile sn, bool readOnly)
+        {
+            var fields = new (string Label, string Key, string Value)[]
+            {
+                ("Name", "Name", sn.Name ?? ""),
+                ("Tunnel type", "TunnelType", sn.TunnelType ?? ""),
+                ("Domain / zone", "Domain", sn.Domain ?? ""),
+                ("Resolvers (host:port,...)", "Resolvers", sn.Resolvers ?? ""),
+                ("SSH host", "SshHost", sn.SshHost ?? ""),
+                ("DoH URL", "DohUrl", sn.DohUrl ?? ""),
+                ("VLESS CDN IP", "VlessCdnIp", sn.VlessCdnIp ?? ""),
+            };
+            var boxes = new Dictionary<string, TextBox>(StringComparer.Ordinal);
+            var grid = new Grid();
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(170) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            for (var i = 0; i < fields.Length; i++)
+            {
+                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+                var (label, key, value) = fields[i];
+                var lab = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 4, 10, 4), FontSize = 12.5 };
+                try { lab.Foreground = B("MutedBrush"); } catch { }
+                Grid.SetRow(lab, i); Grid.SetColumn(lab, 0); grid.Children.Add(lab);
+                var box = new TextBox { Text = value, IsReadOnly = readOnly, Margin = new Thickness(0, 3, 0, 3), FontSize = 13 };
+                Grid.SetRow(box, i); Grid.SetColumn(box, 1); grid.Children.Add(box);
+                boxes[key] = box;
+            }
+            var scroller = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 420 };
+            string? result = null;
+            var win = CreateShell(owner, readOnly ? "SlipNet details" : "Edit SlipNet fields", 560, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            if (readOnly)
+            {
+                var ok = new Button { Content = "Close", MinWidth = 96, Style = St("NeonButton"), IsDefault = true, IsCancel = true };
+                ok.Click += (_, _) => closeWith(true);
+                buttons.Children.Add(ok);
+            }
+            else
+            {
+                var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
+                var save = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton"), IsDefault = true };
+                cancel.Click += (_, _) => closeWith(false);
+                save.Click += (_, _) =>
+                {
+                    var name = boxes["Name"].Text.Trim();
+                    var tunnel = boxes["TunnelType"].Text.Trim();
+                    var domain = boxes["Domain"].Text.Trim();
+                    var resolvers = boxes["Resolvers"].Text.Trim();
+                    var ssh = boxes["SshHost"].Text.Trim();
+                    var doh = boxes["DohUrl"].Text.Trim();
+                    var cdn = boxes["VlessCdnIp"].Text.Trim();
+                    var f = sn.Fields != null && sn.Fields.Length >= 12 ? (string[])sn.Fields.Clone() : new string[Math.Max(65, 12)];
+                    for (var i = 0; i < f.Length; i++) if (f[i] == null) f[i] = "";
+                    if (f.Length < 12) { var nf = new string[12]; for (var i = 0; i < 12; i++) nf[i] = i < f.Length ? f[i] ?? "" : ""; f = nf; }
+                    f[0] = string.IsNullOrEmpty(sn.Version) ? "18" : sn.Version;
+                    f[1] = tunnel;
+                    f[2] = string.IsNullOrEmpty(name) ? "SlipNet" : name;
+                    f[3] = domain;
+                    f[4] = resolvers;
+                    if (f.Length > 19) f[19] = ssh;
+                    if (f.Length > 21) f[21] = doh;
+                    if (f.Length > 64) f[64] = cdn;
+                    var joined = string.Join("|", f);
+                    result = "slipnet://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(joined)).TrimEnd('=');
+                    closeWith(true);
+                };
+                buttons.Children.Add(cancel);
+                buttons.Children.Add(save);
+            }
+            win.ShowDialog();
+            return result;
+        }
+
         public static string? Prompt(Window? owner, string title, string message, string initial = "", bool multiline = false)
         {
             var box = new TextBox

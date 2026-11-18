@@ -643,15 +643,29 @@ public static class ProfileParser
     public static bool TryParseSlipNet(string link, out Profile? profile, out string error)
     {
         profile = null;
-        if (!SlipNetProfile.TryParse(link, out var sn, out error) || sn == null) return false;
-        var hosts = SlipNetProfile.ServerHosts(link);
+        var raw = (link ?? "").Trim();
+        // Decrypt slipnet-enc:// up-front so stored Raw is always plain slipnet:// (editable + runnable).
+        if (raw.StartsWith("slipnet-enc://", StringComparison.OrdinalIgnoreCase)
+            || raw.StartsWith("slipnet-bundle-enc://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!SlipNetProfile.TryDecryptEncToPlainFields(raw, out var fields, out error))
+                return false;
+            raw = "slipnet://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(fields)).TrimEnd('=');
+        }
+        if (!SlipNetProfile.TryParse(raw, out var sn, out error) || sn == null) return false;
+        if (sn.Encrypted)
+        {
+            error = SlipNetProfile.UnsupportedReason(sn) ?? "Encrypted SlipNet profile is not usable.";
+            return false;
+        }
+        var hosts = SlipNetProfile.ServerHosts(raw);
         profile = new Profile
         {
             Name = sn.Name,
             Engine = EngineKind.SlipNet,
             Protocol = string.IsNullOrEmpty(sn.TunnelType) ? "slipnet" : sn.TunnelType,
             Server = hosts.FirstOrDefault() ?? "",
-            Raw = link.Trim(),
+            Raw = raw,
         };
         return true;
     }
