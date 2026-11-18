@@ -97,7 +97,7 @@ public class EngineTests
         var r = ProfileParser.ParseText(Ovpn, "work.ovpn");
         var p = Assert.Single(r.Profiles);
         Assert.Equal(EngineKind.OpenVpn, p.Engine);
-        Assert.Equal("OV", p.ProtocolCode);
+        Assert.Equal("TX", p.ProtocolCode);
         Assert.Equal("work", p.Name);
         Assert.Equal("vpn.example.com", p.Server);
         Assert.Equal(1194, p.Port);
