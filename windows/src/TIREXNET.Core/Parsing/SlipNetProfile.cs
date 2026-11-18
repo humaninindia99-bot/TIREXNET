@@ -19,7 +19,7 @@ public sealed class SlipNetProfile
     public string DohUrl { get; private init; } = "";
     public string VlessCdnIp { get; private init; } = "";
     public bool Encrypted { get; private init; }
-    internal string[] Fields { get; private init; } = Array.Empty<string>();
+    public string[] Fields { get; private init; } = Array.Empty<string>();
 
     /// <summary>Tunnel types the SlipNet command-line runtime (the only SlipNet runtime that exists for Windows) can run.</summary>
     private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
