@@ -43,11 +43,11 @@ public class ManualExtraTests
     }
 
     [Fact]
-    public void Slipstream_IsMarkedAsAndroidOnly()
+    public void Slipstream_BuildsAPlainSlipNetLink()
     {
         var r = ManualProfile.Build("slipnet-ss", Values("slipnet-ss", ("domain", "t.example.com")));
         Assert.True(r.Ok, r.Error);
-        Assert.Equal("link", r.Kind);
+        Assert.Equal("", r.Kind);
         Assert.StartsWith("slipnet://", r.Raw);
     }
 

@@ -380,47 +380,44 @@ try {
       Remove-Item Env:\GOOS, Env:\GOARCH, Env:\CGO_ENABLED, Env:\GOTOOLCHAIN -ErrorAction SilentlyContinue
     }
     $report.Add('- Soar: built from the pinned SlipNet source (tirex-soar.exe).')
+  }
+  catch {
+    $global:LASTEXITCODE = 0
+    Write-Warning "Soar was NOT built: $_"
+    $report.Add("- Soar: NOT built ($($_.Exception.Message)).")
+  }
 
-  # ------------------------------------------------------------------ Slipstream (Rust client for Windows — first desktop bring-up)
+  # Slipstream (Rust client, best effort: the build needs cmake, OpenSSL and the slipstream-rust submodule).
   try {
     $ssSrc = Join-Path $src 'app\src\main\rust\slipstream-rust'
-    if (-not (Test-Path $ssSrc)) {
+    if (-not (Test-Path (Join-Path $ssSrc 'Cargo.toml'))) {
       git -C $src submodule update --init --recursive -- 'app/src/main/rust/slipstream-rust' 2>$null
+      $global:LASTEXITCODE = 0
     }
     if (Test-Path (Join-Path $ssSrc 'Cargo.toml')) {
-      Write-Host "Building slipstream-client.exe (Rust) for Windows..."
       $env:CARGO_TERM_COLOR = 'never'
       Push-Location $ssSrc
       try {
-        # Prefer vendored OpenSSL so CI images without system OpenSSL still build.
-        cargo build -p slipstream-client --release --features openssl-vendored
-        if ($LASTEXITCODE -ne 0) { throw "cargo build slipstream-client failed" }
+        cargo build -p slipstream-client --release
+        if ($LASTEXITCODE -ne 0) { throw 'cargo build slipstream-client failed' }
         $built = Get-ChildItem -Path target -Recurse -Filter slipstream-client.exe -ErrorAction SilentlyContinue |
           Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
-        if (-not $built) { throw "slipstream-client.exe not found after cargo build" }
+        if (-not $built) { throw 'slipstream-client.exe not found after cargo build' }
         Copy-Item $built.FullName (Join-Path $snDir 'slipstream-client.exe') -Force
-        $report.Add("- Slipstream: built slipstream-client.exe from pinned slipstream-rust submodule.")
+        $report.Add('- Slipstream: built slipstream-client.exe from the slipstream-rust submodule.')
       }
       finally {
         Pop-Location
       }
     }
     else {
-      $report.Add("- Slipstream: source submodule missing; slipstream tunnel types need slipstream-client.exe.")
+      $report.Add('- Slipstream: source submodule missing; Slipstream profiles need slipstream-client.exe.')
     }
   }
   catch {
     $global:LASTEXITCODE = 0
     Write-Warning "Slipstream was NOT built: $_"
-    \( report.Add("- Slipstream: NOT built ( \)($_.Exception.Message)).")
-  }
-
-
-  }
-  catch {
-    $global:LASTEXITCODE = 0
-    Write-Warning "Soar was NOT built: $_"
-    $report.Add("- Soar: NOT built ($($_.Exception.Message)).")
+    $report.Add("- Slipstream: NOT built ($($_.Exception.Message)).")
   }
 }
 catch {

@@ -53,8 +53,14 @@ public sealed class SlipNetEngine : IEngine
         return a.ToArray();
     }
 
-    /// **Summary:**
-Build a temporary plain SSH slipnet link so slipnet.exe can open the SSH hop as SOCKS5.
+    internal static string[] BuildSlipstreamArgs(string domain, IReadOnlyList<string> resolvers, int port)
+    {
+        var a = new List<string> { "--tcp-listen-host", "127.0.0.1", "--tcp-listen-port", port.ToString(System.Globalization.CultureInfo.InvariantCulture), "--domain", domain };
+        foreach (var r in resolvers) { a.Add("--resolver"); a.Add(r); }
+        return a.ToArray();
+    }
+
+    /// <summary>Build a temporary plain SSH slipnet link so slipnet.exe can open the SSH hop as SOCKS5.</summary>
     internal static string BuildSshHopLink(SlipNetProfile.SshHop hop, string name = "ssh-hop")
     {
         // Minimal v18-style record: type=ssh, name, domain/host, empty resolvers, user/pass/host/port in known slots.
@@ -94,6 +100,9 @@ Build a temporary plain SSH slipnet link so slipnet.exe can open the SSH hop as 
             if (!File.Exists(AppPaths.SlipstreamExe))
                 throw new EngineException("Slipstream runtime (slipstream-client.exe) is missing from this installation. Reinstall TIREXNET / wait for engine fetch.");
         }
+        var slipstream = SlipNetProfile.TryGetSlipstream(profile.Raw);
+        if (slipstream != null && (slipstream.Value.Domain.Length == 0 || slipstream.Value.Resolvers.Count == 0))
+            throw new EngineException("A Slipstream profile needs a domain and at least one resolver.");
         var soar = SlipNetProfile.TryGetSoar(profile.Raw);
         if (soar != null && !File.Exists(AppPaths.SoarExe)) throw new EngineException("The Soar runtime is missing from this installation. Reinstall TIREXNET.");
         if (soar != null && soar.Discovery && settings.Mode == ConnectionMode.Vpn) throw new EngineException("Soar resolver discovery needs Proxy mode on Windows (discovered resolvers cannot be kept outside the VPN).");
@@ -123,10 +132,20 @@ Build a temporary plain SSH slipnet link so slipnet.exe can open the SSH hop as 
 
         Log.Info($"Starting SlipNet ({(_vpn ? "VPN" : "proxy")} mode).");
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var proc = soar != null
+        var proc = slipstream != null
+            ? ManagedProcess.Start("Slipstream", AppPaths.SlipstreamExe, BuildSlipstreamArgs(slipstream.Value.Domain, slipstream.Value.Resolvers, settings.SocksPort), AppPaths.SlipNetDir)
+            : soar != null
             ? ManagedProcess.Start("Soar", AppPaths.SoarExe, BuildSoarArgs(soar, settings.SocksPort, upstreamSocks), AppPaths.SlipNetDir)
             : ManagedProcess.Start("SlipNet", AppPaths.SlipNetExe, ExtraArgs(settings).Concat(BuildArgs(profile.Raw.Trim(), settings.SocksPort)).ToArray(), AppPaths.SlipNetDir);
         _proc = proc;
+        if (slipstream != null)
+        {
+            var listenPort = settings.SocksPort;
+            _ = Task.Run(async () =>
+            {
+                if (await NetUtil.WaitForPortAsync(listenPort, TimeSpan.FromSeconds(30), () => proc.IsRunning, ct).ConfigureAwait(false)) ready.TrySetResult(true);
+            }, CancellationToken.None);
+        }
         proc.OutputLine += l =>
         {
             Log.Info("[slipnet] " + l);

@@ -466,10 +466,7 @@ namespace TIREXNET.UI
             win.ShowDialog();
         }
 
-        /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>
-
-        /// **Summary:**
-Field editor for plain SlipNet profiles (after slipnet-enc:// decrypt).
+        /// <summary>Field editor for plain SlipNet profiles (after slipnet-enc:// decrypt).</summary>
         public static string? EditSlipNetFields(Window? owner, SlipNetProfile sn, bool readOnly)
         {
             var fields = new (string Label, string Key, string Value)[]
@@ -542,6 +539,7 @@ Field editor for plain SlipNet profiles (after slipnet-enc:// decrypt).
             return result;
         }
 
+        /// <summary>Shows a text prompt (Add link / Edit profile / Rename). Returns null when cancelled.</summary>
         public static string? Prompt(Window? owner, string title, string message, string initial = "", bool multiline = false)
         {
             var box = new TextBox

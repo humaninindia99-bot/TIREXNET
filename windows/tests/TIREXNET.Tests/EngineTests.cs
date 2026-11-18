@@ -236,8 +236,9 @@ public class EngineTests
     [InlineData("vless", true)]
     [InlineData("doh", true)]
     [InlineData("soar", true)]
-    [InlineData("soar_ssh", false)]
-    [InlineData("ss", false)]
+    [InlineData("soar_ssh", true)]
+    [InlineData("ss", true)]
+    [InlineData("slipstream", true)]
     [InlineData("slipstream_ssh", false)]
     [InlineData("snowflake", false)]
     [InlineData("naive", false)]
@@ -293,10 +294,51 @@ public class EngineTests
     }
 
     [Fact]
-    public void SlipNet_EncryptedLink_IsImportedButNotRunnable()
+    public void SlipNet_EncryptedLink_IsDecryptedWithThePublicAppKey()
     {
-        var p = Assert.Single(ProfileParser.ParseText("slipnet-enc://AAAA").Profiles);
-        Assert.Contains(ConfigValidator.Validate(p), e => e.Contains("encrypted"));
+        var f = new string[40];
+        for (var i = 0; i < f.Length; i++) f[i] = "";
+        f[0] = "30"; f[1] = "dnstt"; f[2] = "Locked one"; f[3] = "t.example.com"; f[11] = "KEYKEYKEY"; f[31] = "1"; f[32] = "HASH"; f[36] = "1"; f[37] = "8.8.8.8:53:0";
+        var plain = Encoding.UTF8.GetBytes(string.Join("|", f));
+        var nonce = new byte[12];
+        var ct = new byte[plain.Length];
+        var tag = new byte[16];
+        using (var gcm = new System.Security.Cryptography.AesGcm(Convert.FromHexString("214F052025B2F949605A5429EC3D5FA80C2022C168AD946E68852D447214DBD3"), 16))
+            gcm.Encrypt(nonce, plain, ct, tag);
+        var env = new byte[1 + 12 + ct.Length + 16];
+        env[0] = 1;
+        Buffer.BlockCopy(nonce, 0, env, 1, 12);
+        Buffer.BlockCopy(ct, 0, env, 13, ct.Length);
+        Buffer.BlockCopy(tag, 0, env, 13 + ct.Length, 16);
+        var link = "slipnet-enc://" + Convert.ToBase64String(env);
+        var p = Assert.Single(ProfileParser.ParseText(link).Profiles);
+        Assert.StartsWith("slipnet://", p.Raw);
+        Assert.Empty(ConfigValidator.Validate(p));
+        Assert.True(SlipNetProfile.TryParse(p.Raw, out var sn, out _));
+        Assert.Equal("8.8.8.8:53:0", sn!.Resolvers);
+        Assert.Equal("0", sn.Fields[31]);
+        Assert.Empty(sn.Fields[32]);
+    }
+
+    [Fact]
+    public void SlipNet_EncryptedLink_WithAWrongKeyIsRejected()
+    {
+        var r = ProfileParser.ParseText("slipnet-enc://AAAA");
+        Assert.Empty(r.Profiles);
+        Assert.NotEmpty(r.Errors);
+    }
+
+    [Fact]
+    public void Slipstream_RecordIsMappedToRuntimeArguments()
+    {
+        var link = Link("slipstream");
+        var d = SlipNetProfile.TryGetSlipstream(link);
+        Assert.NotNull(d);
+        Assert.Equal("t.example.com", d!.Value.Domain);
+        Assert.Equal(new[] { "8.8.8.8:53", "1.1.1.1:53" }, d.Value.Resolvers);
+        var args = SlipNetEngine.BuildSlipstreamArgs(d.Value.Domain, d.Value.Resolvers, 10880);
+        Assert.Equal(new[] { "--tcp-listen-host", "127.0.0.1", "--tcp-listen-port", "10880", "--domain", "t.example.com", "--resolver", "8.8.8.8:53", "--resolver", "1.1.1.1:53" }, args);
+        Assert.Null(SlipNetProfile.TryGetSlipstream(Link("dnstt")));
     }
 
     [Fact]
