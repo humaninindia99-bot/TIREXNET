@@ -24,7 +24,11 @@ public sealed class SlipNetProfile
     /// <summary>Tunnel types the SlipNet command-line runtime (the only SlipNet runtime that exists for Windows) can run.</summary>
     private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
     {
-        "", "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "vaydns", "vaydns_ssh", "ssh", "direct_ssh", "socks5", "direct_socks", "vless", "doh", "soar",
+        "", "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "vaydns", "vaydns_ssh",
+        "ssh", "direct_ssh", "socks5", "direct_socks", "vless", "doh",
+        "soar", "soar_ssh",
+        // First Windows bring-up of Slipstream (external slipstream-client.exe built in CI).
+        "slipstream", "ss", "slipstream_ssh",
     };
 
     public static bool IsSupportedTunnel(string type) => Supported.Contains(type ?? "");
@@ -109,7 +113,7 @@ public sealed class SlipNetProfile
             return "This slipnet-enc:// profile could not be decrypted with the public app key. Ask for a plain slipnet:// link or a link encrypted with the app-compatible key.";
         if (!IsSupportedTunnel(p.TunnelType))
             return $"The SlipNet tunnel type \"{p.TunnelType}\" is not available in the upstream SlipNet command-line runtime for Windows " +
-                   "(supported: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH, Soar). Slipstream, Soar + SSH, Snowflake and NaiveProxy profiles only run in the Android app.";
+                   "(supported: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH, Soar). Snowflake and NaiveProxy still need the Android app; Slipstream and Soar+SSH are enabled on Windows when their runtimes are present.";
         return null;
     }
 
@@ -147,4 +151,31 @@ public sealed class SlipNetProfile
         foreach (var i in new[] { 13, 16, 62 })
             if (i < p.Fields.Length && p.Fields[i].Length >= 4) yield return p.Fields[i];
     }
+
+    public static bool IsSoarSsh(string tunnelType) =>
+        (tunnelType ?? "").Equals("soar_ssh", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsSlipstream(string tunnelType)
+    {
+        var t = (tunnelType ?? "").Trim().ToLowerInvariant();
+        return t is "slipstream" or "ss" or "slipstream_ssh";
+    }
+
+    /// **Summary:**
+SSH hop settings from a slipnet record (for Soar+SSH / slipstream_ssh).
+    public sealed record SshHop(string Host, int Port, string User, string Password, string PrivateKey);
+
+    public static SshHop? TryGetSshHop(SlipNetProfile p)
+    {
+        if (p?.Fields == null || p.Fields.Length < 20) return null;
+        string At(int i) => i < p.Fields.Length ? (p.Fields[i] ?? "").Trim() : "";
+        var host = At(19);
+        if (string.IsNullOrEmpty(host)) host = At(3);
+        if (string.IsNullOrEmpty(host)) return null;
+        var port = 22;
+        _ = int.TryParse(At(20), out port);
+        if (port is < 1 or > 65535) port = 22;
+        return new SshHop(host, port, At(13), At(16), At(62));
+    }
+
 }

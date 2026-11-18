@@ -12,6 +12,7 @@ namespace TIREXNET.Core.Engines;
 public sealed class SlipNetEngine : IEngine
 {
     private ManagedProcess? _proc;
+    private ManagedProcess? _sshHop;
     private VpnTunnel? _tunnel;
     private bool _stopping;
     private bool _vpn;
@@ -28,13 +29,50 @@ public sealed class SlipNetEngine : IEngine
     // The process runs hidden under TIREXNET (CreateNoWindow); the app UI is the only front-end.
     internal static string[] BuildArgs(string link, int port) => new[] { "--host", "127.0.0.1", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture), link };
 
-    internal static string[] BuildSoarArgs(SlipNetProfile.SoarData d, int port)
+    internal static string[] BuildSoarArgs(SlipNetProfile.SoarData d, int port, string? upstreamSocks = null)
     {
-        var a = new List<string> { "-zone", d.Zone, "-key", d.PublicKey, "-listen", "127.0.0.1:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture), "-tcp", d.TcpMode };
+        var a = new List<string>
+        {
+            "-zone", d.Zone,
+            "-key", d.PublicKey,
+            "-listen", "127.0.0.1:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            "-tcp", d.TcpMode,
+        };
         if (d.Resolvers.Length > 0) { a.Add("-resolvers"); a.Add(d.Resolvers); }
-        if (d.Discovery) { a.Add("-discovery=true"); if (d.Country.Length > 0) { a.Add("-country"); a.Add(d.Country); } if (d.Candidates.Length > 0) { a.Add("-candidates"); a.Add(d.Candidates); } }
+        if (d.Discovery)
+        {
+            a.Add("-discovery=true");
+            if (d.Country.Length > 0) { a.Add("-country"); a.Add(d.Country); }
+            if (d.Candidates.Length > 0) { a.Add("-candidates"); a.Add(d.Candidates); }
+        }
+        if (!string.IsNullOrEmpty(upstreamSocks))
+        {
+            a.Add("-upstream-socks");
+            a.Add(upstreamSocks);
+        }
         return a.ToArray();
     }
+
+    /// **Summary:**
+Build a temporary plain SSH slipnet link so slipnet.exe can open the SSH hop as SOCKS5.
+    internal static string BuildSshHopLink(SlipNetProfile.SshHop hop, string name = "ssh-hop")
+    {
+        // Minimal v18-style record: type=ssh, name, domain/host, empty resolvers, user/pass/host/port in known slots.
+        var f = new string[65];
+        for (var i = 0; i < f.Length; i++) f[i] = "";
+        f[0] = "18";
+        f[1] = "ssh";
+        f[2] = name;
+        f[3] = hop.Host;
+        f[13] = hop.User;
+        f[16] = hop.Password;
+        f[19] = hop.Host;
+        f[20] = hop.Port.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        if (!string.IsNullOrEmpty(hop.PrivateKey)) f[62] = hop.PrivateKey;
+        var joined = string.Join("|", f);
+        return "slipnet://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(joined)).TrimEnd('=');
+    }
+
 
     internal static string[] ExtraArgs(AppSettings s)
     {
@@ -51,10 +89,25 @@ public sealed class SlipNetEngine : IEngine
         var settingProblems = ConfigValidator.ValidateSettings(settings);
         if (settingProblems.Count > 0) throw new EngineException("Settings are not valid: " + settingProblems[0]);
         if (!IsRuntimeAvailable) throw new EngineException("The SlipNet runtime is missing from this installation. Reinstall TIREXNET.");
+        if (SlipNetProfile.TryParse(profile.Raw, out var snEarly, out _) && snEarly != null && SlipNetProfile.IsSlipstream(snEarly.TunnelType))
+        {
+            if (!File.Exists(AppPaths.SlipstreamExe))
+                throw new EngineException("Slipstream runtime (slipstream-client.exe) is missing from this installation. Reinstall TIREXNET / wait for engine fetch.");
+        }
         var soar = SlipNetProfile.TryGetSoar(profile.Raw);
         if (soar != null && !File.Exists(AppPaths.SoarExe)) throw new EngineException("The Soar runtime is missing from this installation. Reinstall TIREXNET.");
         if (soar != null && soar.Discovery && settings.Mode == ConnectionMode.Vpn) throw new EngineException("Soar resolver discovery needs Proxy mode on Windows (discovered resolvers cannot be kept outside the VPN).");
         if (soar != null && soar.Resolvers.Length == 0 && !soar.Discovery) throw new EngineException("Add a resolver or enable resolver discovery in this Soar profile.");
+        string? upstreamSocks = null;
+        if (SlipNetProfile.TryParse(profile.Raw, out var snProf, out _) && snProf != null && SlipNetProfile.IsSoarSsh(snProf.TunnelType))
+        {
+            var hop = SlipNetProfile.TryGetSshHop(snProf)
+                ?? throw new EngineException("Soar+SSH profile is missing SSH host/user fields.");
+            var hopPort = await StartSshHopAsync(hop, ct).ConfigureAwait(false);
+            upstreamSocks = "127.0.0.1:" + hopPort.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            Log.Info("Soar+SSH: SSH hop SOCKS on " + upstreamSocks);
+        }
+
         _vpn = settings.Mode == ConnectionMode.Vpn;
         if (_vpn)
         {
@@ -71,7 +124,7 @@ public sealed class SlipNetEngine : IEngine
         Log.Info($"Starting SlipNet ({(_vpn ? "VPN" : "proxy")} mode).");
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         var proc = soar != null
-            ? ManagedProcess.Start("Soar", AppPaths.SoarExe, BuildSoarArgs(soar, settings.SocksPort), AppPaths.SlipNetDir)
+            ? ManagedProcess.Start("Soar", AppPaths.SoarExe, BuildSoarArgs(soar, settings.SocksPort, upstreamSocks), AppPaths.SlipNetDir)
             : ManagedProcess.Start("SlipNet", AppPaths.SlipNetExe, ExtraArgs(settings).Concat(BuildArgs(profile.Raw.Trim(), settings.SocksPort)).ToArray(), AppPaths.SlipNetDir);
         _proc = proc;
         proc.OutputLine += l =>
@@ -129,6 +182,27 @@ public sealed class SlipNetEngine : IEngine
         return ips.Distinct().ToList();
     }
 
+
+    private async Task<int> StartSshHopAsync(SlipNetProfile.SshHop hop, CancellationToken ct)
+    {
+        var hopPort = NetUtil.FindFreePort();
+        var link = BuildSshHopLink(hop);
+        var args = BuildArgs(link, hopPort).Concat(Array.Empty<string>()).ToArray();
+        var proc = ManagedProcess.Start("SlipNet-SSH-Hop", AppPaths.SlipNetExe, args, AppPaths.SlipNetDir);
+        proc.OutputLine += l => Log.Info("[ssh-hop] " + l);
+        proc.UnexpectedExit += code => RaiseFailed($"SSH hop stopped unexpectedly (exit code {code}). {proc.LastLines()}");
+        _sshHop = proc;
+        var ready = await NetUtil.WaitForPortAsync(hopPort, TimeSpan.FromSeconds(20), () => proc.IsRunning, ct).ConfigureAwait(false);
+        if (!ready)
+        {
+            await proc.StopAsync().ConfigureAwait(false);
+            proc.Dispose();
+            _sshHop = null;
+            throw new EngineException("SSH hop did not open a local SOCKS port in time. " + proc.LastLines());
+        }
+        return hopPort;
+    }
+
     private void RaiseFailed(string message)
     {
         if (_stopping) return;
@@ -148,6 +222,12 @@ public sealed class SlipNetEngine : IEngine
         }
         finally
         {
+            if (_sshHop != null)
+            {
+                await _sshHop.StopAsync().ConfigureAwait(false);
+                _sshHop.Dispose();
+                _sshHop = null;
+            }
             if (_proc != null)
             {
                 await _proc.StopAsync().ConfigureAwait(false);
