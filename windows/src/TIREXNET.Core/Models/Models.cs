@@ -142,6 +142,13 @@ public sealed class AppSettings
     public bool CloseToTray { get; set; } = true;
     public bool StartMinimized { get; set; } = false;
     public string LastProfileId { get; set; } = "";
+    /// <summary>URL fetched for the website latency test (Android: ping test URL).</summary>
+    public string PingTestUrl { get; set; } = "https://www.gstatic.com/generate_204";
+    public bool SortByPing { get; set; } = false;
+    /// <summary>default, fast or reliable (SlipNet resolver mode).</summary>
+    public string SlipResolverMode { get; set; } = "default";
+    /// <summary>Seconds SlipNet / Soar get to establish the tunnel.</summary>
+    public int SlipTimeoutSec { get; set; } = 60;
 
     // OTA updates
     public bool UpdateAutoCheck { get; set; } = true;

@@ -226,6 +226,9 @@ public static class ConfigValidator
             if (!NetUtil.TryParseIp(d, out _)) errors.Add($"Invalid DNS server: {d}");
         foreach (var b in SplitList(s.BypassNetworks))
             if (!NetUtil.TryParseCidrV4(b, out _, out _)) errors.Add($"Invalid bypass network (use IPv4 CIDR): {b}");
+        if (!Uri.TryCreate(s.PingTestUrl, UriKind.Absolute, out var pu) || (pu.Scheme != Uri.UriSchemeHttp && pu.Scheme != Uri.UriSchemeHttps)) errors.Add("The ping test URL must start with http:// or https://.");
+        if (s.SlipResolverMode is not ("default" or "fast" or "reliable")) errors.Add("SlipNet resolver mode must be Default, Fast or Reliable.");
+        if (s.SlipTimeoutSec is < 10 or > 180) errors.Add("The tunnel timeout must be between 10 and 180 seconds.");
         if (s.UpdateIntervalHours is < 1 or > 720) errors.Add("The update check interval must be between 1 and 720 hours.");
         if (!s.UpdateChannel.Equals("stable", StringComparison.OrdinalIgnoreCase) && !s.UpdateChannel.Equals("beta", StringComparison.OrdinalIgnoreCase))
             errors.Add("The update channel must be Stable or Beta.");

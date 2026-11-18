@@ -497,6 +497,8 @@ namespace TIREXNET.UI
             try
             {
                 var all = AppServices.Profiles.All().ToList();
+                if (AppServices.Settings.Current.SortByPing)
+                    all = all.OrderBy(x => x.PingMs > 0 ? x.PingMs : int.MaxValue).ToList();
                 var selected = AppServices.Profiles.Selected;
                 DashProfileList.ItemsSource = all;
                 ProfilesList.ItemsSource = all;
@@ -981,6 +983,10 @@ namespace TIREXNET.UI
             SetBypass.Text = s.BypassNetworks;
             SetCloseToTray.IsChecked = s.CloseToTray;
             SetStartMin.IsChecked = s.StartMinimized;
+            SetPingUrl.Text = s.PingTestUrl;
+            SetSortPing.IsChecked = s.SortByPing;
+            SetSlipMode.SelectedIndex = s.SlipResolverMode == "fast" ? 1 : s.SlipResolverMode == "reliable" ? 2 : 0;
+            SetSlipTimeout.Text = s.SlipTimeoutSec.ToString(System.Globalization.CultureInfo.InvariantCulture);
             LoadUpdateSettings(s);
             var vpn = s.Mode == ConnectionMode.Vpn && XrayEngine.IsVpnRuntimeAvailable;
             ModeVpn.IsChecked = vpn;
@@ -996,6 +1002,29 @@ namespace TIREXNET.UI
         private void OnDnsPreset(object sender, RoutedEventArgs e)
         {
             SetDns.Text = (sender as Button)?.Tag as string ?? "";
+        }
+
+        private async void OnTestPingUrl(object sender, RoutedEventArgs e)
+        {
+            var url = SetPingUrl.Text.Trim();
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u) || (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps))
+            {
+                PingUrlResult.Text = "Invalid URL.";
+                return;
+            }
+            PingUrlResult.Text = "Testing…";
+            try
+            {
+                using var http = new System.Net.Http.HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                using var resp = await http.GetAsync(u, System.Net.Http.HttpCompletionOption.ResponseHeadersRead);
+                sw.Stop();
+                PingUrlResult.Text = $"{(int)resp.StatusCode} · {sw.ElapsedMilliseconds} ms";
+            }
+            catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or TaskCanceledException)
+            {
+                PingUrlResult.Text = "Failed: " + ex.Message;
+            }
         }
 
         private void OnSaveSettings(object sender, RoutedEventArgs e)
@@ -1026,6 +1055,10 @@ namespace TIREXNET.UI
                 CloseToTray = SetCloseToTray.IsChecked == true,
                 StartMinimized = SetStartMin.IsChecked == true,
                 LastProfileId = cur.LastProfileId,
+                PingTestUrl = SetPingUrl.Text.Trim(),
+                SortByPing = SetSortPing.IsChecked == true,
+                SlipResolverMode = SetSlipMode.SelectedIndex == 1 ? "fast" : SetSlipMode.SelectedIndex == 2 ? "reliable" : "default",
+                SlipTimeoutSec = int.TryParse(SetSlipTimeout.Text.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var slipT) ? slipT : 0,
                 LastUpdateCheckUtc = cur.LastUpdateCheckUtc,
             };
             if (!ReadUpdateSettings(next, out var updateError))

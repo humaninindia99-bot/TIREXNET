@@ -343,6 +343,33 @@
 
             <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
               <StackPanel>
+                <TextBlock Text="Latency" Style="{StaticResource CardTitle}" />
+                <TextBlock Text="Ping test URL" Style="{StaticResource Caption}" Margin="0,8,0,0" />
+                <TextBox x:Name="SetPingUrl" Margin="0,5,0,8" />
+                <CheckBox x:Name="SetSortPing" Content="Sort profiles by ping (fastest first)" />
+                <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                  <Button Content="Test URL now" Click="OnTestPingUrl" Style="{StaticResource GhostButton}" />
+                  <TextBlock x:Name="PingUrlResult" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                </StackPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+              <StackPanel>
+                <TextBlock Text="SlipNet / Soar" Style="{StaticResource CardTitle}" />
+                <TextBlock Text="Resolver mode" Style="{StaticResource Caption}" Margin="0,8,0,0" />
+                <ComboBox x:Name="SetSlipMode" Margin="0,5,0,10" Width="200" HorizontalAlignment="Left">
+                  <ComboBoxItem Content="default" />
+                  <ComboBoxItem Content="fast" />
+                  <ComboBoxItem Content="reliable" />
+                </ComboBox>
+                <TextBlock Text="Tunnel timeout (seconds, 10-180)" Style="{StaticResource Caption}" />
+                <TextBox x:Name="SetSlipTimeout" Margin="0,5,0,0" Width="130" HorizontalAlignment="Left" />
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+              <StackPanel>
                 <TextBlock Text="Application" Style="{StaticResource CardTitle}" />
                 <CheckBox x:Name="SetCloseToTray" Content="Keep running in the system tray when the window is closed" Margin="0,10,0,0" />
                 <CheckBox x:Name="SetStartMin" Content="Start minimized to the tray" />

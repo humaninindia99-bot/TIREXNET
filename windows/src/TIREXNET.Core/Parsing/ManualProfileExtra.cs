@@ -408,6 +408,6 @@ public static partial class ManualProfile
         var link = "slipnet://" + Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join("|", f)));
         if (SlipNetProfile.TryParse(link, out var p, out _) && p != null && SlipNetProfile.UnsupportedReason(p) == null)
             return new ManualResult { Raw = link };
-        return new ManualResult { Raw = link, Kind = "link", Note = "This SlipNet type (Slipstream / Soar) only runs in the Android app; the Windows SlipNet runtime cannot open it. The link is valid: copy it into Android." };
+        return new ManualResult { Raw = link, Kind = "link", Note = "This SlipNet type (Slipstream / Soar + SSH) only runs in the Android app; the Windows SlipNet runtime cannot open it. The link is valid: copy it into Android." };
     }
 }

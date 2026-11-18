@@ -16,6 +16,7 @@ public static class AppPaths
     public static string AwgCliExe => Path.Combine(AmneziaWgDir, "awg.exe");
     public static string SlipNetDir => Path.Combine(EnginesDir, "slipnet");
     public static string SlipNetExe => Path.Combine(SlipNetDir, "slipnet.exe");
+    public static string SoarExe => Path.Combine(SlipNetDir, "tirex-soar.exe");
     public static string SnispfDir => Path.Combine(EnginesDir, "snispf");
     public static string SnispfExe => Path.Combine(SnispfDir, "snispf.exe");
     public static string MhrvDir => Path.Combine(EnginesDir, "mhrv");

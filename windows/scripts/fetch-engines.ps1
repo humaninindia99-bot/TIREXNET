@@ -360,6 +360,32 @@ try {
   }
 
   $report.Add("- SlipNet: built from pinned commit $($sn.commit), recursive submodules initialized.")
+
+  # Soar client (Go library inside the pinned SlipNet source), wrapped as a hidden command-line runtime.
+  try {
+    $soarDir = Join-Path $src 'soar-mobile'
+    $soarCmd = Join-Path $soarDir 'cmd\tirex-soar'
+    New-Item -ItemType Directory -Force -Path $soarCmd | Out-Null
+    Copy-Item (Join-Path $PSScriptRoot 'soar-cli\main.go') (Join-Path $soarCmd 'main.go') -Force
+    Push-Location $soarDir
+    try {
+      $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:GOTOOLCHAIN = 'auto'
+      go mod download
+      if ($LASTEXITCODE -ne 0) { throw 'Soar go mod download failed.' }
+      go build -trimpath -ldflags '-s -w' -o (Join-Path $snDir 'tirex-soar.exe') ./cmd/tirex-soar
+      if ($LASTEXITCODE -ne 0) { throw 'Soar Windows build failed.' }
+    }
+    finally {
+      Pop-Location
+      Remove-Item Env:\GOOS, Env:\GOARCH, Env:\CGO_ENABLED, Env:\GOTOOLCHAIN -ErrorAction SilentlyContinue
+    }
+    $report.Add('- Soar: built from the pinned SlipNet source (tirex-soar.exe).')
+  }
+  catch {
+    $global:LASTEXITCODE = 0
+    Write-Warning "Soar was NOT built: $_"
+    $report.Add("- Soar: NOT built ($($_.Exception.Message)).")
+  }
 }
 catch {
   if (Test-Path $snDir) {

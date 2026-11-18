@@ -235,6 +235,8 @@ public class EngineTests
     [InlineData("sayedns", true)]
     [InlineData("vless", true)]
     [InlineData("doh", true)]
+    [InlineData("soar", true)]
+    [InlineData("soar_ssh", false)]
     [InlineData("ss", false)]
     [InlineData("slipstream_ssh", false)]
     [InlineData("snowflake", false)]
@@ -246,6 +248,40 @@ public class EngineTests
         var errors = ConfigValidator.Validate(p);
         Assert.Equal(supported, errors.Count == 0);
         if (!supported) Assert.Contains("not available", errors[0]);
+    }
+
+    [Fact]
+    public void Soar_RecordIsReadAndMappedToRuntimeArguments()
+    {
+        var f = new string[84];
+        for (var i = 0; i < f.Length; i++) f[i] = "";
+        f[0] = "30"; f[1] = "soar"; f[2] = "My Soar"; f[3] = "z.example.com"; f[4] = "8.8.8.8:53:0,1.1.1.1:53:0"; f[11] = "KEYKEYKEY";
+        f[79] = "1"; f[80] = "ir"; f[81] = "only"; f[82] = "custom"; f[83] = "9.9.9.9";
+        var link = "slipnet://" + Convert.ToBase64String(Encoding.UTF8.GetBytes(string.Join("|", f)));
+        var d = SlipNetProfile.TryGetSoar(link);
+        Assert.NotNull(d);
+        Assert.Equal("z.example.com", d!.Zone);
+        Assert.Equal("8.8.8.8:53,1.1.1.1:53", d.Resolvers);
+        Assert.Equal("IR", d.Country);
+        Assert.Equal("only", d.TcpMode);
+        var args = SlipNetEngine.BuildSoarArgs(d, 10880);
+        Assert.Contains("-zone", args);
+        Assert.Contains("127.0.0.1:10880", args);
+        Assert.Contains("-discovery=true", args);
+        Assert.Contains("9.9.9.9", args);
+        Assert.Empty(SlipNetProfile.Validate(link));
+        Assert.Null(SlipNetProfile.TryGetSoar(Link("dnstt")));
+    }
+
+    [Fact]
+    public void Settings_NewFields_AreValidated()
+    {
+        Assert.Empty(ConfigValidator.ValidateSettings(new AppSettings()));
+        Assert.NotEmpty(ConfigValidator.ValidateSettings(new AppSettings { PingTestUrl = "ftp://x" }));
+        Assert.NotEmpty(ConfigValidator.ValidateSettings(new AppSettings { SlipResolverMode = "x" }));
+        Assert.NotEmpty(ConfigValidator.ValidateSettings(new AppSettings { SlipTimeoutSec = 5 }));
+        Assert.Equal(new[] { "--resolver-mode", "fast" }, SlipNetEngine.ExtraArgs(new AppSettings { SlipResolverMode = "fast" }));
+        Assert.Empty(SlipNetEngine.ExtraArgs(new AppSettings()));
     }
 
     [Fact]

@@ -23,7 +23,7 @@ public sealed class SlipNetProfile
     /// <summary>Tunnel types the SlipNet command-line runtime (the only SlipNet runtime that exists for Windows) can run.</summary>
     private static readonly HashSet<string> Supported = new(StringComparer.OrdinalIgnoreCase)
     {
-        "", "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "vaydns", "vaydns_ssh", "ssh", "direct_ssh", "socks5", "direct_socks", "vless", "doh",
+        "", "dnstt", "dnstt_ssh", "sayedns", "sayedns_ssh", "vaydns", "vaydns_ssh", "ssh", "direct_ssh", "socks5", "direct_socks", "vless", "doh", "soar",
     };
 
     public static bool IsSupportedTunnel(string type) => Supported.Contains(type ?? "");
@@ -81,13 +81,28 @@ public sealed class SlipNetProfile
         return true;
     }
 
+    /// <summary>Soar settings from a plain "soar" record (null for every other tunnel type).</summary>
+    public sealed record SoarData(string Zone, string PublicKey, string Resolvers, bool Discovery, string Country, string TcpMode, string Candidates);
+
+    public static SoarData? TryGetSoar(string raw)
+    {
+        if (!TryParse(raw, out var p, out _) || p == null || p.Encrypted || !p.TunnelType.Equals("soar", StringComparison.OrdinalIgnoreCase)) return null;
+        string At(int i) => i < p.Fields.Length ? p.Fields[i].Trim() : "";
+        var resolvers = string.Join(",", At(4).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(r => r.Split(':')).Where(x => x.Length >= 2 && x[0].Length > 0).Select(x => x[0] + ":" + x[1]));
+        var tcp = At(81).ToLowerInvariant();
+        if (tcp is not ("auto" or "on" or "only" or "off")) tcp = "auto";
+        var custom = At(82).Equals("custom", StringComparison.OrdinalIgnoreCase) ? At(83) : "";
+        return new SoarData(p.Domain.Trim(), At(11), resolvers, At(79) == "1", At(80).ToUpperInvariant(), tcp, custom);
+    }
+
     public static string? UnsupportedReason(SlipNetProfile p)
     {
         if (p.Encrypted)
             return "This is an encrypted slipnet-enc:// profile. The Windows SlipNet runtime is built without the private decryption key, so it cannot open it. Ask for a plain slipnet:// link.";
         if (!IsSupportedTunnel(p.TunnelType))
             return $"The SlipNet tunnel type \"{p.TunnelType}\" is not available in the upstream SlipNet command-line runtime for Windows " +
-                   "(supported: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH). Slipstream, Snowflake and NaiveProxy profiles only run in the Android app.";
+                   "(supported: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH, Soar). Slipstream, Soar + SSH, Snowflake and NaiveProxy profiles only run in the Android app.";
         return null;
     }
 

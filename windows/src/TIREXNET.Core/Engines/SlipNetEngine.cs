@@ -28,6 +28,21 @@ public sealed class SlipNetEngine : IEngine
     // The process runs hidden under TIREXNET (CreateNoWindow); the app UI is the only front-end.
     internal static string[] BuildArgs(string link, int port) => new[] { "--host", "127.0.0.1", "--port", port.ToString(System.Globalization.CultureInfo.InvariantCulture), link };
 
+    internal static string[] BuildSoarArgs(SlipNetProfile.SoarData d, int port)
+    {
+        var a = new List<string> { "-zone", d.Zone, "-key", d.PublicKey, "-listen", "127.0.0.1:" + port.ToString(System.Globalization.CultureInfo.InvariantCulture), "-tcp", d.TcpMode };
+        if (d.Resolvers.Length > 0) { a.Add("-resolvers"); a.Add(d.Resolvers); }
+        if (d.Discovery) { a.Add("-discovery=true"); if (d.Country.Length > 0) { a.Add("-country"); a.Add(d.Country); } if (d.Candidates.Length > 0) { a.Add("-candidates"); a.Add(d.Candidates); } }
+        return a.ToArray();
+    }
+
+    internal static string[] ExtraArgs(AppSettings s)
+    {
+        var a = new List<string>();
+        if (s.SlipResolverMode is "fast" or "reliable") { a.Add("--resolver-mode"); a.Add(s.SlipResolverMode); }
+        return a.ToArray();
+    }
+
     public async Task StartAsync(Profile profile, AppSettings settings, CancellationToken ct)
     {
         _stopping = false;
@@ -36,6 +51,10 @@ public sealed class SlipNetEngine : IEngine
         var settingProblems = ConfigValidator.ValidateSettings(settings);
         if (settingProblems.Count > 0) throw new EngineException("Settings are not valid: " + settingProblems[0]);
         if (!IsRuntimeAvailable) throw new EngineException("The SlipNet runtime is missing from this installation. Reinstall TIREXNET.");
+        var soar = SlipNetProfile.TryGetSoar(profile.Raw);
+        if (soar != null && !File.Exists(AppPaths.SoarExe)) throw new EngineException("The Soar runtime is missing from this installation. Reinstall TIREXNET.");
+        if (soar != null && soar.Discovery && settings.Mode == ConnectionMode.Vpn) throw new EngineException("Soar resolver discovery needs Proxy mode on Windows (discovered resolvers cannot be kept outside the VPN).");
+        if (soar != null && soar.Resolvers.Length == 0 && !soar.Discovery) throw new EngineException("Add a resolver or enable resolver discovery in this Soar profile.");
         _vpn = settings.Mode == ConnectionMode.Vpn;
         if (_vpn)
         {
@@ -51,7 +70,9 @@ public sealed class SlipNetEngine : IEngine
 
         Log.Info($"Starting SlipNet ({(_vpn ? "VPN" : "proxy")} mode).");
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var proc = ManagedProcess.Start("SlipNet", AppPaths.SlipNetExe, BuildArgs(profile.Raw.Trim(), settings.SocksPort), AppPaths.SlipNetDir);
+        var proc = soar != null
+            ? ManagedProcess.Start("Soar", AppPaths.SoarExe, BuildSoarArgs(soar, settings.SocksPort), AppPaths.SlipNetDir)
+            : ManagedProcess.Start("SlipNet", AppPaths.SlipNetExe, ExtraArgs(settings).Concat(BuildArgs(profile.Raw.Trim(), settings.SocksPort)).ToArray(), AppPaths.SlipNetDir);
         _proc = proc;
         proc.OutputLine += l =>
         {
@@ -65,9 +86,9 @@ public sealed class SlipNetEngine : IEngine
         };
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(Math.Clamp(settings.SlipTimeoutSec, 10, 180)));
             using var r1 = ct.Register(() => ready.TrySetCanceled());
-            using var r2 = timeout.Token.Register(() => ready.TrySetException(new EngineException("SlipNet did not establish its tunnel within 60 seconds. " + proc.LastLines())));
+            using var r2 = timeout.Token.Register(() => ready.TrySetException(new EngineException($"SlipNet did not establish its tunnel within {Math.Clamp(settings.SlipTimeoutSec, 10, 180)} seconds. " + proc.LastLines())));
             await ready.Task.ConfigureAwait(false);
             Log.Info($"SlipNet is listening on 127.0.0.1:{settings.SocksPort} (SOCKS5).");
             if (_vpn)
