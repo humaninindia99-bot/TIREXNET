@@ -27,7 +27,7 @@ public sealed class OpenVpnEngine : IEngine
     private (string User, string Pass)? _cred;
     private TaskCompletionSource<bool>? _tcs;
 
-    public string Name => "OpenVPN";
+    public string Name => "TIREXNET Secure";
     public event Action<string>? Failed;
 
     private static string RunConfDir => Path.Combine(AppPaths.MachineDir, "run");
@@ -55,14 +55,14 @@ public sealed class OpenVpnEngine : IEngine
         _connected = false;
         _in = _out = 0;
         var problems = ConfigValidator.Validate(profile);
-        if (problems.Count > 0) throw new EngineException("The OpenVPN profile is not valid: " + problems[0]);
+        if (problems.Count > 0) throw new EngineException("The secure profile is not valid: " + problems[0]);
         var settingProblems = ConfigValidator.ValidateSettings(settings);
         if (settingProblems.Count > 0) throw new EngineException("Settings are not valid: " + settingProblems[0]);
-        var exe = FindExe() ?? throw new EngineException("OpenVPN is not installed. Install the official OpenVPN Community build (the TIREXNET installer offers it) and try again.");
+        var exe = FindExe() ?? throw new EngineException("The TIREXNET secure tunnel runtime is missing. Reinstall TIREXNET.");
         if (!Elevation.IsAdministrator())
-            throw new ElevationRequiredException("OpenVPN needs administrator rights to create its network adapter and routes.");
+            throw new ElevationRequiredException("The secure tunnel needs administrator rights to create its network adapter and routes.");
         if (!Authenticode.IsTrusted(exe, out var signer) || signer.IndexOf(RequiredSigner, StringComparison.OrdinalIgnoreCase) < 0)
-            throw new EngineException("openvpn.exe does not carry a valid OpenVPN signature, so TIREXNET refuses to run it. Reinstall the official OpenVPN Community build.");
+            throw new EngineException("The tunnel runtime does not carry a valid signature, so TIREXNET refuses to run it. Reinstall TIREXNET.");
         foreach (var s in OpenVpnConfig.Secrets(profile.Raw)) Redactor.AddSecret(s);
         _cred = OpenVpnConfig.ExtractCredentials(profile.Raw);
 
@@ -80,13 +80,13 @@ public sealed class OpenVpnEngine : IEngine
         {
             AdminDir.Prepare(RunConfDir);
             File.WriteAllText(RunConfPath, text);
-            Log.Info($"Starting OpenVPN ({Path.GetFileName(exe)}, signer verified).");
-            var proc = ManagedProcess.Start("OpenVPN", exe, new[] { "--config", RunConfPath }, Path.GetDirectoryName(exe), password + "\n");
+            Log.Info($"Starting secure tunnel ({Path.GetFileName(exe)}, signer verified).");
+            var proc = ManagedProcess.Start("TIREXNET Secure", exe, new[] { "--config", RunConfPath }, Path.GetDirectoryName(exe), password + "\n");
             _proc = proc;
             proc.OutputLine += l => Log.Info("[openvpn] " + l);
             proc.UnexpectedExit += code =>
             {
-                var msg = $"OpenVPN stopped unexpectedly (exit code {code}). {proc.LastLines()}";
+                var msg = $"The secure tunnel stopped unexpectedly (exit code {code}). {proc.LastLines()}";
                 if (!_tcs.TrySetException(new EngineException(msg))) RaiseFailed(msg);
             };
             try
@@ -102,10 +102,10 @@ public sealed class OpenVpnEngine : IEngine
             _ = Task.Run(() => RunManagementAsync(port, password, _cts.Token));
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             using var reg = ct.Register(() => _tcs.TrySetCanceled());
-            using var treg = timeout.Token.Register(() => _tcs.TrySetException(new EngineException("OpenVPN did not connect within 60 seconds. Check the server address, port and protocol.")));
+            using var treg = timeout.Token.Register(() => _tcs.TrySetException(new EngineException("The secure tunnel did not connect within 60 seconds. Check the server address, port and protocol.")));
             await _tcs.Task.ConfigureAwait(false);
             _connected = true;
-            Log.Info($"OpenVPN tunnel \"{profile.Name}\" is up.");
+            Log.Info($"Secure tunnel \"{profile.Name}\" is up.");
         }
         catch
         {
@@ -163,7 +163,7 @@ public sealed class OpenVpnEngine : IEngine
         catch (OperationCanceledException) { }
         catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException or InvalidOperationException)
         {
-            if (!_stopping) _tcs?.TrySetException(new EngineException("Lost the connection to the OpenVPN management channel: " + ex.Message));
+            if (!_stopping) _tcs?.TrySetException(new EngineException("Lost the connection to the tunnel control channel: " + ex.Message));
         }
     }
 
@@ -193,7 +193,7 @@ public sealed class OpenVpnEngine : IEngine
         {
             var parts = line[7..].Split(',');
             var state = parts.Length > 1 ? parts[1] : "";
-            Log.Info("OpenVPN state: " + state + (parts.Length > 2 && parts[2].Length > 0 ? " (" + parts[2] + ")" : ""));
+            Log.Info("Secure tunnel state: " + state + (parts.Length > 2 && parts[2].Length > 0 ? " (" + parts[2] + ")" : ""));
             if (state == "CONNECTED") _tcs?.TrySetResult(true);
         }
         else if (line.StartsWith(">BYTECOUNT:", StringComparison.Ordinal))
@@ -203,7 +203,7 @@ public sealed class OpenVpnEngine : IEngine
         }
         else if (line.StartsWith(">FATAL:", StringComparison.Ordinal))
         {
-            var msg = "OpenVPN reported a fatal error: " + line[7..];
+            var msg = "The secure tunnel reported a fatal error: " + line[7..];
             if (!_tcs!.TrySetException(new EngineException(msg))) RaiseFailed(msg);
         }
     }

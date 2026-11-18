@@ -6,7 +6,7 @@ using TIREXNET.Core.Models;
 
 namespace TIREXNET.Core.Parsing;
 
-/// <summary>Manual entry for the families Android has besides Xray / WireGuard: SlipNet, DNS tunnels, Patterniha, MHRV.</summary>
+/// <summary>Manual entry for the families Android has besides Xray / WireGuard: SlipNet, DNS tunnels, Patterniha, MHRV (all have Windows runtimes except Slipstream and Soar).</summary>
 public static partial class ManualProfile
 {
     private static readonly string[] SlipNetModes = { "ss", "ss_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "soar", "soar_ssh" };
@@ -280,7 +280,7 @@ public static partial class ManualProfile
         if (snis.Count > 0) cfg["sni_hosts"] = snis.ToArray();
         var name = Get(v, "name") is { Length: > 0 } n ? n : "MHRV";
         var link = "mhrv-rs://" + B64Url(JsonSerializer.Serialize(new Dictionary<string, object> { ["name"] = name, ["config"] = cfg }));
-        return new ManualResult { Raw = link, Kind = "link", Note = "MHRV has no runtime in this Windows build yet. The link is valid: copy it into the Android app." };
+        return new ManualResult { Raw = link };
     }
 
     private static ManualResult BuildPatterniha(IReadOnlyDictionary<string, string> v)
@@ -305,7 +305,7 @@ public static partial class ManualProfile
         {
             ["name"] = name, ["base_profile"] = withSni, ["connect_ip"] = ip, ["connect_port"] = port, ["fake_sni"] = site, ["listen_port"] = lport,
         });
-        return new ManualResult { Raw = "snispoof://" + B64Url(json), Kind = "link", Note = "Patterniha has no runtime in this Windows build yet. The profile is valid: copy it into the Android app." };
+        return new ManualResult { Raw = "snispoof://" + B64Url(json) };
     }
 
     // SlipNet v30 share record (same layout as the Android builder).

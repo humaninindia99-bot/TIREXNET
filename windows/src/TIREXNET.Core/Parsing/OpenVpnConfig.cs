@@ -205,6 +205,31 @@ public static class OpenVpnConfig
         return true;
     }
 
+    /// <summary>True when the profile wants a username/password and carries none yet (the add flow then asks for them).</summary>
+    public static bool NeedsCredentials(string raw)
+    {
+        var p = Parse(raw);
+        var wants = p.Blocks.ContainsKey("auth-user-pass") || p.Directives.Any(d => d.Name.Equals("auth-user-pass", StringComparison.OrdinalIgnoreCase));
+        return wants && !TryGetCredentials(p, out _, out _);
+    }
+
+    /// <summary>Returns the profile with exactly one inline &lt;auth-user-pass&gt; block holding the given credentials.</summary>
+    public static string WithCredentials(string raw, string user, string pass)
+    {
+        var sb = new StringBuilder();
+        string? skip = null;
+        foreach (var line in raw.Replace("\r", "").Split('\n'))
+        {
+            var t = line.Trim();
+            if (skip != null) { if (t.Equals("</auth-user-pass>", StringComparison.OrdinalIgnoreCase)) skip = null; continue; }
+            if (t.Equals("<auth-user-pass>", StringComparison.OrdinalIgnoreCase)) { skip = "x"; continue; }
+            if (Tokenize(t).FirstOrDefault()?.TrimStart('-').Equals("auth-user-pass", StringComparison.OrdinalIgnoreCase) == true) continue;
+            sb.Append(line.TrimEnd()).Append('\n');
+        }
+        sb.Append("auth-user-pass\n<auth-user-pass>\n").Append(user.Trim()).Append('\n').Append(pass).Append("\n</auth-user-pass>\n");
+        return sb.ToString();
+    }
+
     /// <summary>Username and password from an inline &lt;auth-user-pass&gt; block, or null.</summary>
     public static (string User, string Pass)? ExtractCredentials(string raw)
     {

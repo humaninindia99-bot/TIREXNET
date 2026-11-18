@@ -202,8 +202,32 @@ foreach ($f in 'amneziawg.exe', 'awg.exe', 'wintun.dll') {
 }
 Get-License "https://raw.githubusercontent.com/amnezia-vpn/amneziawg-windows-client/$($a.version)/COPYING" 'AmneziaWG-windows-MIT.txt'
 
-# ------------------------------------------------------------------ OpenVPN: deliberately NOT downloaded, staged or installed
-$report.Add("- OpenVPN: not shipped (by decision). OpenVPN profiles are recognised and explained; no OpenVPN runtime is downloaded, bundled or installed.")
+# ------------------------------------------------------------------ Secure tunnel runtime (OpenVPN Community build, signature checked)
+$o = $lock.openvpn
+$oDir = Join-Path $engines 'openvpn'
+$oBin = Join-Path $oDir 'bin'
+New-Item -ItemType Directory -Force -Path $oBin | Out-Null
+$oMsi = Join-Path $work $o.asset
+Get-Remote "https://swupdate.openvpn.org/community/releases/$($o.asset)" $oMsi
+Confirm-Hash "OpenVPN $($o.version)" $oMsi $o.sha256 '' -SignatureOnly
+$osig = Get-AuthenticodeSignature $oMsi
+if ($osig.Status -ne 'Valid' -or $osig.SignerCertificate.Subject -notmatch 'OpenVPN') {
+  throw "The OpenVPN installer signature is not valid (status: $($osig.Status), signer: $($osig.SignerCertificate.Subject))."
+}
+$report.Add("- OpenVPN MSI: Authenticode signature valid ($($osig.SignerCertificate.Subject))")
+$oTmp = Join-Path $work 'openvpn'
+if (Test-Path $oTmp) { Remove-Item $oTmp -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $oTmp | Out-Null
+$op = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$oMsi`"", '/qn', "TARGETDIR=`"$oTmp`"") -Wait -PassThru
+if ($op.ExitCode -ne 0) { throw "Extracting the OpenVPN MSI failed (msiexec exit code $($op.ExitCode))." }
+$ovExe = Get-ChildItem $oTmp -Recurse -Filter 'openvpn.exe' | Where-Object { $_.FullName -match '\\bin\\' } | Select-Object -First 1
+if (-not $ovExe) { throw 'openvpn.exe was not found in the OpenVPN MSI.' }
+$ovSig = Get-AuthenticodeSignature $ovExe.FullName
+if ($ovSig.Status -ne 'Valid') { throw "openvpn.exe has no valid signature (status: $($ovSig.Status))." }
+Get-ChildItem $ovExe.Directory.FullName -File | Where-Object { $_.Extension -in '.exe', '.dll' -and $_.Name -notmatch '^(openvpnserv|openvpnmsica|openvpn-gui|ovpn-gui)' } |
+  ForEach-Object { Copy-Item $_.FullName (Join-Path $oBin $_.Name) -Force }
+if (-not (Test-Path (Join-Path $oBin 'wintun.dll'))) { Copy-Item (Join-Path $tDir 'wintun.dll') (Join-Path $oBin 'wintun.dll') -Force }
+Get-License "https://raw.githubusercontent.com/OpenVPN/openvpn/v$($o.version)/COPYING" 'OpenVPN-GPL2.txt'
 
 # ------------------------------------------------------------------ SlipNet (recursive submodules + pinned source)
 $sn = $lock.slipnet

@@ -503,6 +503,40 @@ namespace TIREXNET.UI
             return result;
         }
 
+        /// <summary>Username/password page shown when a secure-tunnel profile is added. Returns null when cancelled.</summary>
+        public static (string User, string Pass)? Credentials(Window? owner, string profileName)
+        {
+            var user = new TextBox { MinHeight = 40, FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center };
+            var pass = new PasswordBox { MinHeight = 40, FontSize = 14, VerticalContentAlignment = VerticalAlignment.Center };
+            var body = new StackPanel();
+            var head = Caption("Sign in for \"" + profileName + "\"");
+            head.Margin = new Thickness(0, 0, 0, 12);
+            body.Children.Add(head);
+            body.Children.Add(Caption("Username"));
+            user.Margin = new Thickness(0, 4, 0, 10);
+            body.Children.Add(user);
+            body.Children.Add(Caption("Password"));
+            pass.Margin = new Thickness(0, 4, 0, 0);
+            body.Children.Add(pass);
+
+            (string, string)? result = null;
+            var win = CreateShell(owner, "TIREXNET · Account", 480, double.NaN, Kind.Info, body, out var buttons, out var closeWith);
+            var ok = new Button { Content = "Save", MinWidth = 96, Style = St("NeonButton"), IsDefault = true };
+            var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
+            ok.Click += (_, _) =>
+            {
+                if (string.IsNullOrWhiteSpace(user.Text) || pass.Password.Length == 0) return;
+                result = (user.Text.Trim(), pass.Password);
+                closeWith(true);
+            };
+            cancel.Click += (_, _) => closeWith(false);
+            buttons.Children.Add(cancel);
+            buttons.Children.Add(ok);
+            win.Loaded += (_, _) => user.Focus();
+            win.ShowDialog();
+            return result;
+        }
+
         // ------------------------------------------------------------------ internals
 
         private static bool ShowMessage(Window? owner, string title, string message, Kind kind, bool confirm)

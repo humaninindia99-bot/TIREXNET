@@ -16,6 +16,21 @@ public static class AppPaths
     public static string AwgCliExe => Path.Combine(AmneziaWgDir, "awg.exe");
     public static string SlipNetDir => Path.Combine(EnginesDir, "slipnet");
     public static string SlipNetExe => Path.Combine(SlipNetDir, "slipnet.exe");
+    public static string SnispfDir => Path.Combine(EnginesDir, "snispf");
+    public static string SnispfExe => Path.Combine(SnispfDir, "snispf.exe");
+    public static string MhrvDir => Path.Combine(EnginesDir, "mhrv");
+    /// <summary>The release archive may keep the console client in a sub-folder, so it is searched for once.</summary>
+    public static string MhrvExe
+    {
+        get
+        {
+            var direct = Path.Combine(MhrvDir, "mhrv-rs.exe");
+            if (File.Exists(direct) || !Directory.Exists(MhrvDir)) return direct;
+            try { return Directory.EnumerateFiles(MhrvDir, "mhrv-rs.exe", SearchOption.AllDirectories).FirstOrDefault() ?? direct; }
+            catch (IOException) { return direct; }
+            catch (UnauthorizedAccessException) { return direct; }
+        }
+    }
     public static string MasterDnsDir => Path.Combine(EnginesDir, "masterdns");
     public static string MasterDnsExe => Path.Combine(MasterDnsDir, "masterdnsvpn-client.exe");
     public static string CottenDnsDir => Path.Combine(EnginesDir, "cottendns");

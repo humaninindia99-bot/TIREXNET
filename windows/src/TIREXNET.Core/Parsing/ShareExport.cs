@@ -32,7 +32,8 @@ public static class ShareExport
             EngineKind.MasterDns => "MASTERDNS",
             EngineKind.CottenDns => "COTTENDNS",
             EngineKind.StormDns => "STORMDNS",
-            _ => "XRAY",
+            EngineKind.Mhrv => "MHRV",
+            _ => p.Protocol == SniSpoofProfile.ProtocolName ? "SNI_SPOOF" : "XRAY",
         };
     }
 

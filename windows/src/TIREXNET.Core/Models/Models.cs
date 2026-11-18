@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace TIREXNET.Core.Models;
 
 /// <summary>Values are persisted as numbers: only ever append.</summary>
-public enum EngineKind { Xray = 0, WireGuard = 1, AmneziaWG = 2, OpenVpn = 3, SlipNet = 4, MasterDns = 5, CottenDns = 6, StormDns = 7 }
+public enum EngineKind { Xray = 0, WireGuard = 1, AmneziaWG = 2, OpenVpn = 3, SlipNet = 4, MasterDns = 5, CottenDns = 6, StormDns = 7, Mhrv = 8 }
 
 public enum ConnectionMode { Proxy, Vpn }
 
@@ -47,6 +47,7 @@ public sealed class Profile
         EngineKind.AmneziaWG => "amneziawg",
         EngineKind.OpenVpn => "openvpn",
         EngineKind.SlipNet => "slipnet",
+        EngineKind.Mhrv => "mhrv",
         _ => Protocol,
     }) switch
     {
@@ -57,11 +58,13 @@ public sealed class Profile
         "xray-json" => "XJ",
         "wireguard" => "WG",
         "amneziawg" => "AW",
-        "openvpn" => "OV",
+        "openvpn" => "TX",
         "slipnet" => "SN",
         "masterdns" => "MD",
         "cottendns" => "CD",
         "stormdns" => "SD",
+        "mhrv" => "MH",
+        "snispoof" => "PT",
         _ => "TX",
     };
 
@@ -70,12 +73,13 @@ public sealed class Profile
     {
         EngineKind.WireGuard => "WireGuard",
         EngineKind.AmneziaWG => "AmneziaWG",
-        EngineKind.OpenVpn => "OpenVPN",
+        EngineKind.OpenVpn => "TIREXNET",
         EngineKind.SlipNet => "SlipNet",
         EngineKind.MasterDns => "MasterDNS",
         EngineKind.CottenDns => "CottenDNS",
         EngineKind.StormDns => "StormDNS",
-        _ => "Xray",
+        EngineKind.Mhrv => "MHRV",
+        _ => Protocol == "snispoof" ? "Patterniha" : "Xray",
     };
 
     /// <summary>Last latency measurement (not persisted): -1 unknown, -2 timeout, -3 failed, otherwise milliseconds.</summary>

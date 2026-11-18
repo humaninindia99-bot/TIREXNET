@@ -163,6 +163,10 @@ public static class ProfileParser
     public static bool TryParseUri(string uri, out Profile? profile, out string error)
     {
         profile = null;
+        // Patterniha (SNISPF relay + Xray) and MHRV have Windows runtimes; a payload that does not decode falls through to the Android-only notice below.
+        if (SniSpoofProfile.IsScheme(uri) && SniSpoofProfile.TryCreate(uri, out profile, out _)) { error = ""; return true; }
+        if (MhrvProfile.IsScheme(uri) && MhrvProfile.TryCreate(uri, out profile, out _)) { error = ""; return true; }
+        profile = null;
         // Android-only schemes must not be imported as another type (see AndroidOnlyLinks + tests).
         if (AndroidOnlyLinks.TryIdentify(uri, out _, out var androidOnlyMsg))
         {
@@ -680,6 +684,16 @@ public static class ProfileParser
     /// <summary>Secret strings of a profile that must never reach the logs.</summary>
     public static IEnumerable<string> CollectSecrets(Profile p)
     {
+        if (p.Engine == EngineKind.Mhrv)
+        {
+            foreach (var x in MhrvProfile.Secrets(p.Raw)) yield return x;
+            yield break;
+        }
+        if (p.Engine == EngineKind.Xray && p.Protocol == SniSpoofProfile.ProtocolName)
+        {
+            foreach (var x in SniSpoofProfile.Secrets(p.Raw)) yield return x;
+            yield break;
+        }
         if (p.Engine == EngineKind.OpenVpn)
         {
             foreach (var x in OpenVpnConfig.Secrets(p.Raw)) yield return x;

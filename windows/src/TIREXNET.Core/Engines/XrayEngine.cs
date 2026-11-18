@@ -9,6 +9,8 @@ namespace TIREXNET.Core.Engines;
 public sealed class XrayEngine : IEngine
 {
     private ManagedProcess? _xray;
+    private ManagedProcess? _relay;
+    private string? _relayConfig;
     private VpnTunnel? _tunnel;
     private bool _systemProxySet;
     private bool _stopping;
@@ -45,12 +47,23 @@ public sealed class XrayEngine : IEngine
         foreach (var s in ProfileParser.CollectSecrets(profile)) Redactor.AddSecret(s);
         _apiPort = NetUtil.FindFreePort();
 
+        // Patterniha: Xray talks to a local SNISPF relay, which fragments the TLS hello towards the real upstream address.
+        SniSpoofData? sni = null;
+        var xrayProfile = profile;
+        if (profile.Protocol == SniSpoofProfile.ProtocolName)
+        {
+            if (!SniSpoofProfile.TryDecode(profile.Raw, out sni, out var sniError) || sni == null) throw new EngineException(sniError);
+            if (!File.Exists(AppPaths.SnispfExe)) throw new EngineException("The Patterniha relay (SNISPF) is missing from this installation. Reinstall TIREXNET.");
+            if (!NetUtil.IsPortFree(sni.ListenPort)) throw new EngineException($"Port {sni.ListenPort} is already in use. Change the local port of this Patterniha profile.");
+            xrayProfile = SniSpoofProfile.ToXrayProfile(sni, profile.Name);
+        }
+
         // Resolve server addresses BEFORE any route changes (needed for the VPN bypass routes).
         List<IPAddress> serverIps = new();
         Dictionary<string, string>? hostMap = null;
         if (vpn)
         {
-            var hosts = XrayConfigBuilder.CollectServerHosts(profile).Distinct().ToList();
+            var hosts = (sni != null ? new List<string> { sni.ConnectIp } : XrayConfigBuilder.CollectServerHosts(xrayProfile)).Distinct().ToList();
             var results = await Task.WhenAll(hosts.Select(async h => (Host: h, Ips: await NetUtil.ResolveIpv4AddressesAsync(h, ct).ConfigureAwait(false)))).ConfigureAwait(false);
             serverIps = results.SelectMany(r => r.Ips).Distinct().ToList();
             hostMap = new Dictionary<string, string>();
@@ -59,10 +72,19 @@ public sealed class XrayEngine : IEngine
             var failed = results.Where(r => r.Ips.Count == 0).Select(r => r.Host).ToList();
             if (serverIps.Count == 0) throw new EngineException(DnsFailureMessage(failed));
         }
-        var json = XrayConfigBuilder.Build(profile, settings, _apiPort, hostMap);
+        var json = XrayConfigBuilder.Build(xrayProfile, settings, _apiPort, hostMap);
 
-        Log.Info($"Starting Xray ({(vpn ? "VPN" : "proxy")} mode).");
-        await StartXrayAsync(json, settings, ct).ConfigureAwait(false);
+        try
+        {
+            if (sni != null) await StartRelayAsync(sni, ct).ConfigureAwait(false);
+            Log.Info($"Starting Xray ({(vpn ? "VPN" : "proxy")} mode).");
+            await StartXrayAsync(json, settings, ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            await StopAsync().ConfigureAwait(false);
+            throw;
+        }
 
         if (vpn)
         {
@@ -75,6 +97,24 @@ public sealed class XrayEngine : IEngine
             SystemProxy.Enable(settings.HttpPort);
             _systemProxySet = true;
         }
+    }
+
+    private async Task StartRelayAsync(SniSpoofData sni, CancellationToken ct)
+    {
+        var dir = Path.Combine(AppPaths.RunDir, "snispf");
+        Directory.CreateDirectory(dir);
+        _relayConfig = Path.Combine(dir, "patterniha-snispf.json");
+        await File.WriteAllTextAsync(_relayConfig, SniSpoofProfile.BuildRelayConfig(sni), new System.Text.UTF8Encoding(false), ct).ConfigureAwait(false);
+        var relay = ManagedProcess.Start("SNISPF", AppPaths.SnispfExe, new[] { "--config", _relayConfig }, AppPaths.SnispfDir);
+        relay.OutputLine += l => Log.Info("[snispf] " + l);
+        relay.UnexpectedExit += code => RaiseFailed($"The Patterniha relay stopped unexpectedly (exit code {code}). {relay.LastLines()}");
+        _relay = relay;
+        if (!await NetUtil.WaitForPortAsync(sni.ListenPort, TimeSpan.FromSeconds(10), () => relay.IsRunning, ct).ConfigureAwait(false))
+        {
+            var detail = relay.LastLines(6);
+            throw new EngineException("The Patterniha relay did not start" + (string.IsNullOrEmpty(detail) ? "." : ": " + detail));
+        }
+        Log.Info($"Patterniha relay is listening on 127.0.0.1:{sni.ListenPort}.");
     }
 
     private async Task StartXrayAsync(string json, AppSettings settings, CancellationToken ct)
@@ -135,6 +175,12 @@ public sealed class XrayEngine : IEngine
                 await _xray.StopAsync().ConfigureAwait(false);
                 _xray.Dispose();
                 _xray = null;
+            }
+            if (_relay != null)
+            {
+                await _relay.StopAsync().ConfigureAwait(false);
+                _relay.Dispose();
+                _relay = null;
             }
         }
     }

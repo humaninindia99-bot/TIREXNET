@@ -604,6 +604,12 @@ namespace TIREXNET.UI
             var problems = new List<string>(result.Errors);
             foreach (var p in result.Profiles)
             {
+                if (p.Engine == EngineKind.OpenVpn && OpenVpnConfig.NeedsCredentials(p.Raw))
+                {
+                    var cred = Dialogs.Credentials(this, p.Name);
+                    if (cred == null) { problems.Add($"{p.Name}: username and password were not entered."); continue; }
+                    p.Raw = OpenVpnConfig.WithCredentials(p.Raw, cred.Value.User, cred.Value.Pass);
+                }
                 var v = ConfigValidator.Validate(p);
                 if (v.Count == 0) good.Add(p); else problems.Add($"{p.Name}: {v[0]}");
             }

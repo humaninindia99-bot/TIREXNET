@@ -77,6 +77,36 @@ public class ManualExtraTests
         var ok = ManualProfile.Build("mhrv", Values("mhrv", ("scriptUrl", "https://script.google.com/macros/s/AKfycbxABCDEFGHIJ/exec"), ("authKey", "0123456789abcdef0123")));
         Assert.True(ok.Ok, ok.Error);
         Assert.StartsWith("mhrv-rs://", ok.Raw);
+        Assert.Equal("", ok.Kind);
+        Assert.True(MhrvProfile.TryCreate(ok.Raw!, out var profile, out var err), err);
+        Assert.Equal(EngineKind.Mhrv, profile!.Engine);
+        Assert.True(MhrvProfile.TryDecode(ok.Raw!, out var data, out _));
+        var toml = MhrvProfile.BuildToml(data!, "127.0.0.1", 8085, 10880);
+        Assert.Contains("mode = \"apps_script\"", toml);
+        Assert.Contains("socks5_port = 10880", toml);
+        Assert.Contains("script_id = \"AKfycbxABCDEFGHIJ\"", toml);
+        Assert.True(ProfileParser.TryParseUri(ok.Raw!, out var viaParser, out _));
+        Assert.Equal(EngineKind.Mhrv, viaParser!.Engine);
+    }
+
+    [Fact]
+    public void Patterniha_BuildsAProfileXrayCanRunThroughTheRelay()
+    {
+        var baseLink = "vless://11111111-1111-1111-1111-111111111111@example.com:443?security=tls&type=tcp&sni=example.com#base";
+        var r = ManualProfile.Build("patterniha", Values("patterniha", ("baseLink", baseLink), ("connectIp", "104.16.0.1"), ("fakeSni", "cdn.example.org")));
+        Assert.True(r.Ok, r.Error);
+        Assert.StartsWith("snispoof://", r.Raw);
+        Assert.True(ProfileParser.TryParseUri(r.Raw!, out var p, out var err), err);
+        Assert.Equal(EngineKind.Xray, p!.Engine);
+        Assert.Equal("snispoof", p.Protocol);
+        Assert.True(SniSpoofProfile.TryDecode(p.Raw, out var data, out _));
+        var xray = SniSpoofProfile.ToXrayProfile(data!, p.Name);
+        Assert.True(ProfileParser.TryParseEndpoint(xray.Raw, out var ep, out _));
+        Assert.Equal("127.0.0.1", ep!.Host);
+        Assert.Equal(40443, ep.Port);
+        Assert.Equal("cdn.example.org", ep.Sni);
+        Assert.Contains("\"FAKE_SNI\": \"cdn.example.org\"", SniSpoofProfile.BuildRelayConfig(data!));
+        Assert.Empty(ConfigValidator.Validate(p));
     }
 
     [Fact]

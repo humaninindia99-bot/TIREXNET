@@ -183,6 +183,21 @@ public class EngineTests
     }
 
     [Fact]
+    public void OpenVpn_AddFlow_CredentialsAreAskedAndEmbedded()
+    {
+        var bare = Ovpn + "auth-user-pass\n";
+        Assert.True(OpenVpnConfig.NeedsCredentials(bare));
+        var full = OpenVpnConfig.WithCredentials(bare, "alice", "pw-1");
+        Assert.False(OpenVpnConfig.NeedsCredentials(full));
+        Assert.Equal(("alice", "pw-1"), OpenVpnConfig.ExtractCredentials(full));
+        Assert.Empty(OpenVpnConfig.Validate(full));
+        var again = OpenVpnConfig.WithCredentials(full, "bob", "pw-2");
+        Assert.Equal(("bob", "pw-2"), OpenVpnConfig.ExtractCredentials(again));
+        Assert.DoesNotContain("alice", again);
+        Assert.False(OpenVpnConfig.NeedsCredentials(Ovpn));
+    }
+
+    [Fact]
     public void OpenVpn_BareAuthWithoutBlock_GetsNoDuplicateDirective()
     {
         var raw = Ovpn + "<auth-user-pass>\nu\np\n</auth-user-pass>\n";

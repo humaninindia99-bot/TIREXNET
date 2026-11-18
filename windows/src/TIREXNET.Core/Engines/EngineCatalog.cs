@@ -1,4 +1,5 @@
 using TIREXNET.Core.Models;
+using TIREXNET.Core.Parsing;
 
 namespace TIREXNET.Core.Engines;
 
@@ -15,10 +16,12 @@ public static class EngineCatalog
         new EngineInfo(EngineKind.WireGuard, "WireGuard", "WireGuard", false, true, "wireguard-windows tunnel service", "Wintun (inside wireguard.exe)"),
         new EngineInfo(EngineKind.AmneziaWG, "AmneziaWG", "AmneziaWG (WireGuard + Jc/Jmin/Jmax, S1-S4, H1-H4, I1-I5)", false, true,
             "amneziawg-windows-client tunnel service", "Wintun (wintun.dll next to amneziawg.exe)"),
-        new EngineInfo(EngineKind.OpenVpn, "OpenVPN", "OpenVPN (not shipped in this build)", false, true,
-            "Not included", "—"),
+        new EngineInfo(EngineKind.OpenVpn, "TIREXNET Secure", "TIREXNET Secure tunnel (.ovpn profiles)", false, true,
+            "TIREXNET secure tunnel runtime (signed, hidden)", "Wintun (inside the tunnel runtime)"),
         new EngineInfo(EngineKind.SlipNet, "SlipNet", "SlipNet: DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH", true, true,
             "SlipNet command-line client (upstream, built from a pinned commit)", "Wintun via tun2socks (VPN mode)"),
+        new EngineInfo(EngineKind.Mhrv, "MHRV", "MHRV (Google Apps Script relay)", true, true,
+            "MasterHttpRelayVPN (Rust) client", "Wintun via tun2socks (VPN mode)"),
         new EngineInfo(EngineKind.MasterDns, "MasterDNS", "Encrypted DNS tunnel", true, false,
             "MasterDnsVPN Windows client", "Local SOCKS5 proxy"),
         new EngineInfo(EngineKind.CottenDns, "CottenDNS", "Encrypted DNS tunnel · CottenMax", true, false,
@@ -36,8 +39,9 @@ public static class EngineCatalog
         EngineKind.Xray => XrayEngine.IsRuntimeAvailable,
         EngineKind.WireGuard => WireGuardEngine.IsRuntimeAvailable,
         EngineKind.AmneziaWG => AmneziaWgEngine.IsRuntimeAvailable,
-        EngineKind.OpenVpn => false, // OpenVPN deliberately not shipped in this build
+        EngineKind.OpenVpn => OpenVpnEngine.IsRuntimeAvailable,
         EngineKind.SlipNet => SlipNetEngine.IsRuntimeAvailable,
+        EngineKind.Mhrv => MhrvEngine.IsRuntimeAvailable,
         EngineKind.MasterDns => File.Exists(AppPaths.MasterDnsExe),
         EngineKind.CottenDns => File.Exists(AppPaths.CottenDnsExe),
         EngineKind.StormDns => File.Exists(AppPaths.StormDnsExe),
@@ -50,7 +54,7 @@ public static class EngineCatalog
     public static ConnectionMode EffectiveMode(Profile p, AppSettings s) =>
         p.Engine is EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns
             ? ConnectionMode.Proxy
-            : p.Engine is EngineKind.Xray or EngineKind.SlipNet ? s.Mode : ConnectionMode.Vpn;
+            : p.Engine is EngineKind.Xray or EngineKind.SlipNet or EngineKind.Mhrv ? s.Mode : ConnectionMode.Vpn;
 
     public static bool NeedsAdmin(Profile p, AppSettings s) => EffectiveMode(p, s) == ConnectionMode.Vpn;
 
@@ -59,10 +63,10 @@ public static class EngineCatalog
     {
         var info = Get(p.Engine);
         if (!IsRuntimeAvailable(p.Engine))
-            return p.Engine == EngineKind.OpenVpn
-                ? "OpenVPN is not included in this TIREXNET build. Use Xray, WireGuard, AmneziaWG or SlipNet instead."
-                : $"{info.Name} runtime is missing from this installation. Reinstall TIREXNET.";
-        if (p.Engine is EngineKind.Xray or EngineKind.SlipNet && s.Mode == ConnectionMode.Vpn && !IsTun2SocksAvailable)
+            return $"{info.Name} runtime is missing from this installation. Reinstall TIREXNET.";
+        if (p.Engine == EngineKind.Xray && p.Protocol == SniSpoofProfile.ProtocolName && !File.Exists(AppPaths.SnispfExe))
+            return "The Patterniha relay (SNISPF) is missing from this installation. Reinstall TIREXNET.";
+        if (p.Engine is EngineKind.Xray or EngineKind.SlipNet or EngineKind.Mhrv && s.Mode == ConnectionMode.Vpn && !IsTun2SocksAvailable)
             return "VPN mode runtime is missing: tun2socks and Wintun are not installed in this build.";
         return null;
     }
@@ -78,8 +82,9 @@ public static class EngineCatalog
     {
         EngineKind.WireGuard => new WireGuardEngine(),
         EngineKind.AmneziaWG => new AmneziaWgEngine(),
-        EngineKind.OpenVpn => new OpenVpnEngine(), // catalog/tests only; IsRuntimeAvailable is always false (not shipped)
+        EngineKind.OpenVpn => new OpenVpnEngine(),
         EngineKind.SlipNet => new SlipNetEngine(),
+        EngineKind.Mhrv => new MhrvEngine(),
         EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns => new DnsTunnelEngine(kind),
         _ => new XrayEngine(),
     };
@@ -91,8 +96,8 @@ public static class EngineCatalog
         {
             var ok = IsRuntimeAvailable(e.Kind);
             var modes = e.SupportsProxy ? (e.SupportsVpn ? "Proxy + VPN" : "Proxy") : "VPN";
-            yield return $"• {e.Name} ({e.Protocols}) · {modes}: {(ok ? "available" : (e.Kind == EngineKind.OpenVpn ? "OpenVPN not installed" : "not installed"))}";
+            yield return $"• {e.Name} ({e.Protocols}) · {modes}: {(ok ? "available" : "not installed")}";
         }
-        yield return $"• VPN mode for Xray and SlipNet (tun2socks + Wintun): {(IsTun2SocksAvailable ? "available" : "not installed")}";
+        yield return $"• VPN mode for Xray, SlipNet and MHRV (tun2socks + Wintun): {(IsTun2SocksAvailable ? "available" : "not installed")}";
     }
 }
