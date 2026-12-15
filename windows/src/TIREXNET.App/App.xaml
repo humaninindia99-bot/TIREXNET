@@ -591,23 +591,23 @@
 
     <!-- Profile row: round protocol badge (like the Android FlagBadge), name, summary, endpoint -->
     <DataTemplate x:Key="ProfileTemplate">
-      <Grid>
+      <Grid Margin="2,2">
         <Grid.ColumnDefinitions>
           <ColumnDefinition Width="Auto" />
           <ColumnDefinition Width="*" />
           <ColumnDefinition Width="Auto" />
         </Grid.ColumnDefinitions>
-        <Grid Width="40" Height="40" VerticalAlignment="Center">
+        <Grid Width="44" Height="44" VerticalAlignment="Center">
           <Ellipse Fill="#22FFFFFF" Stroke="{StaticResource BadgeRingBrush}" StrokeThickness="2" />
           <TextBlock Text="{Binding ProtocolCode}" Foreground="{StaticResource IceBrush}" FontSize="12" FontWeight="Bold"
                      HorizontalAlignment="Center" VerticalAlignment="Center" />
         </Grid>
         <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
-          <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="14" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-          <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" FontSize="12" TextTrimming="CharacterEllipsis" />
-          <TextBlock Text="{Binding DisplayEndpoint}" Foreground="{StaticResource DimBrush}" FontSize="11" FontFamily="Consolas" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding Name}" Foreground="{StaticResource TextBrush}" FontSize="15" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding Summary}" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
+          <TextBlock Text="{Binding DisplayEndpoint}" Foreground="{StaticResource DimBrush}" FontSize="11" FontFamily="Consolas" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" />
         </StackPanel>
-        <Border Grid.Column="2" Margin="10,0,0,0" MinWidth="64" Padding="8,5" CornerRadius="9" VerticalAlignment="Center"
+        <Border Grid.Column="2" Margin="10,0,0,0" MinWidth="68" Padding="10,6" CornerRadius="11" VerticalAlignment="Center"
                 Background="#22FFFFFF" BorderBrush="{Binding PingColor}" BorderThickness="1.5">
           <TextBlock Text="{Binding PingText}" Foreground="{Binding PingColor}" FontSize="11.5" FontWeight="SemiBold"
                      HorizontalAlignment="Center" />
