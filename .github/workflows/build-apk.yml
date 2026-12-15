@@ -67,6 +67,16 @@ jobs:
 
           PLATFORM_ROOT="$ANDROID_HOME/platforms"
 
+          # Ensure Android 37 platform is installed via sdkmanager
+          if [ ! -d "$PLATFORM_ROOT/android-37.0" ] && [ ! -d "$PLATFORM_ROOT/android-37" ]; then
+            # Try to install using the sdkmanager from setup-android
+            if [ -f "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+              "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" 2>/dev/null || true
+            elif [ -f "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" ]; then
+              "$ANDROID_HOME/cmdline-tools/16.0/bin/sdkmanager" "platforms;android-37.0" 2>/dev/null || true
+            fi
+          fi
+
           # Find the Android 37 platform directory (may be android-37.0 or android-37)
           ANDROID_37_DIR=""
 
