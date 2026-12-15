@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 
 /**

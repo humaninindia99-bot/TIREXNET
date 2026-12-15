@@ -108,7 +108,7 @@ object Palette {
     val glassBottom get() = pick(Color.argb(24, 10, 20, 40), Color.argb(20, 30, 30, 35))
 
     /** Stroke: #7896BE @30% dark, #A0A0A0 light. */
-    val stroke get() = pick(Color.argb(76, 120, 150, 190), Color.argb(160, 160, 160))
+    val stroke get() = pick(Color.argb(76, 120, 150, 190), Color.argb(255, 160, 160, 160))
 
     /** Stroke active (focus): #DC0090FF dark, #0090FF light. */
     val strokeActive get() = pick(Color.argb(220, 0, 144, 255), Color.argb(225, 0, 112, 243))

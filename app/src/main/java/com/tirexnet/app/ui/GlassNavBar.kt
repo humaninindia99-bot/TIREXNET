@@ -157,7 +157,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
             // Card background: glass with accent glow when active
             cell.background = if (active) {
                 Palette.glass(
-                    ctx,
+                    context,
                     20f,
                     Palette.strokeActive,
                     Palette.withAlpha(Palette.cyan, 34),
@@ -165,7 +165,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
                 )
             } else {
                 Palette.glass(
-                    ctx,
+                    context,
                     16f,
                     Palette.stroke,
                     Palette.withAlpha(Palette.muted, 14),

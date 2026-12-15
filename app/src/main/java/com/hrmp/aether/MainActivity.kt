@@ -980,6 +980,9 @@ private fun savePanelSession(
         })
         ensureServersLoaded()
         return frame
+    }
+
+    private fun homeHeadline(): String = when (state) {
         OrbState.CONNECTED -> "Connection secured"
         OrbState.CONNECTING -> "Connecting…"
         OrbState.DISCONNECTING -> "Disconnecting…"
@@ -1212,7 +1215,6 @@ private fun savePanelSession(
         return sv
     }
 
-    private fun ensureServersLoaded() {
     private fun ensureServersLoaded() {
         if (serversState == ServersState.IDLE && (token.isNotBlank() || clientMode)) loadServers()
     }
@@ -1514,7 +1516,34 @@ private fun savePanelSession(
     }
 
     /** null = not connected. Everything shown comes from TrafficMonitor counters, never from estimates. */
+    /** null = not connected. Everything shown comes from TrafficMonitor counters, never from estimates. */
     private fun bindSpeed(sample: TrafficMonitor.Sample?) {
+        if (sample == null) {
+            speedDown?.text = "↓ —"; speedUp?.text = "↑ —"
+            speedTotals?.text = ""
+            speedNote?.text = "Connect to measure live speed."
+            return
+        }
+        if (!sample.available) {
+            speedDown?.text = "↓ —"; speedUp?.text = "↑ —"
+            speedTotals?.text = ""
+            speedNote?.text = "Traffic counters are not supported on this device, so speed cannot be shown."
+            return
+        }
+        speedDown?.text = "↓ " + TrafficMonitor.formatSpeed(sample.downBytesPerSec)
+        speedUp?.text = "↑ " + TrafficMonitor.formatSpeed(sample.upBytesPerSec)
+        speedTotals?.text = "Downloaded " + TrafficMonitor.formatBytes(sample.totalDown) + "  •  Uploaded " + TrafficMonitor.formatBytes(sample.totalUp)
+        speedNote?.text = "Measured from this app's network counters this session (encrypted traffic, includes protocol overhead)."
+    }
+
+    private fun metricTile(label: String, value: TextView): View {
+        val c = GlassCard(this, 18f, pad = 13)
+        c.addView(tv(label, 8.5f, Palette.muted, 1).apply { letterSpacing = 0.18f })
+        c.addView(value, lp(MATCH, WRAP, 8))
+        return c
+    }
+
+    // ------------------------------------------------------------- Profile
     private fun buildProfileTab(): View {
         val (sv, col) = tabScroll()
         profileScroll = sv
@@ -1622,89 +1651,6 @@ private fun savePanelSession(
             clientBody.addView(Kit.noteCard(this, "Add your own configs with Paste, File or Manual entry. Account, subscription and panel features need a panel login."), lp(MATCH, WRAP, 6))
             clientBody.addView(ghostButton("Sign in to a panel") { openPanelLogin(selectedLoginPanelId) }, lp(MATCH, dpi(44), 8))
             col.addView(clientCard, lp(MATCH, WRAP, 12))
-        }
-
-        return sv
-    }
-
-    private fun infoRow(subBody: LinearLayout, label: String): View {
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dpi(6), 0, dpi(6)) }
-        row.addView(tv(label, 11f, Palette.muted, 1).apply { letterSpacing = 0.14f }, lp(WRAP, WRAP, 6))
-        row.addView(tv("—", 12f, Palette.text, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(0, WRAP, 1f))
-        return row
-    }
-
-addPanelStatus(name: String, username: String, connected: Boolean) {
-    val row = LinearLayout(this).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER_VERTICAL
-        setPadding(0, dpi(10), 0, dpi(10))
-    }
-
-    val info = LinearLayout(this).apply {
-        orientation = LinearLayout.VERTICAL
-    }
-
-    info.addView(
-        tv(name, 13f, Palette.text, 2)
-    )
-
-    info.addView(
-        tv(
-            if (connected) "Connected · $username" else "Not connected",
-            10.5f,
-            if (connected) Palette.mint else Palette.muted,
-            0
-        )
-    )
-
-    row.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f))
-
-    row.addView(Kit.pill(this, if (connected) "CONNECTED" else "OFFLINE", if (connected) Palette.mint else Palette.muted))
-
-    panelBody.addView(row, lp(MATCH, WRAP))
-}
-
-addPanelStatus(
-    "PasarGuard · Xray",
-    pasarguardUsername,
-    pasarguardToken.isNotBlank()
-)
-
-addPanelStatus(
-    "AliPanel · WireGuard",
-    alipanelUsername,
-    alipanelToken.isNotBlank()
-)
-
-if (pasarguardToken.isBlank()) {
-    panelBody.addView(
-        primaryButton("Add Xray Profile") {
-            openPanelLogin("pasarguard")
-        },
-        lp(MATCH, dpi(48), 8)
-    )
-}
-
-if (alipanelToken.isBlank()) {
-    panelBody.addView(
-        primaryButton("Add WireGuard Profile") {
-            openPanelLogin("alipanel")
-        },
-        lp(MATCH, dpi(48), 8)
-    )
-}
-
-col.addView(panelCard, lp(MATCH, WRAP, 14))
-        if (clientMode && token.isBlank()) {
-            // No panel account: hide the account/subscription cards instead of showing empty placeholders.
-            sub.visibility = View.GONE
-            actions.visibility = View.GONE
-            panelCard.visibility = View.GONE
-            val (clientCard, clientBody) = Kit.card(this, "Client mode", Icon.PROFILE, subtitle = "Using TIREXNET without a panel account")
-            clientBody.addView(Kit.noteCard(this, "Add your own configs with Paste, File or Manual entry. Account, subscription and panel features need a panel login."), lp(MATCH, WRAP, 8))
-            clientBody.addView(primaryButton("Sign in to a panel") { openPanelLogin(selectedLoginPanelId) }, lp(MATCH, dpi(50), 12))
-            col.addView(clientCard, lp(MATCH, WRAP, 14))
         }
 
         val anchor = tv("SETTINGS", 10f, Palette.cyan, 2).apply { letterSpacing = 0.22f }
