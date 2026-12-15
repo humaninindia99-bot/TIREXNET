@@ -59,7 +59,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
         clipToPadding = false
         clipChildren = false
 
-        tabs.forEachIndexed { index, tab -
+        tabs.forEachIndexed { index, tab ->
 
             val cell = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -149,7 +149,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
 
         selectedIndex = target
 
-        tabs.forEachIndexed { i, tab -
+        tabs.forEachIndexed { i, tab ->
 
             val active = i == target
             val cell = cells[i]
@@ -183,10 +183,11 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
             labels[i].setTextColor(
                 if (active) Palette.onPrimary else Palette.text
             )
-            labels[i].setTypeface(
-                if (active) android.graphics.Typeface.SANS_SERIF,
-                android.graphics.Typeface.NORMAL
-            )
+            labels[i].typeface = if (active) {
+                android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+            } else {
+                android.graphics.Typeface.create("sans-serif", android.graphics.Typeface.NORMAL)
+            }
             // Make active label slightly bolder
             labels[i].setPadding(
                 0, 0, 0, 0
@@ -196,12 +197,12 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
             if (animate && changed) {
                 cell.animate()
                     .scaleX(if (active) 1f else 0.96f)
-                    .scaleY(if (active) 0.96f)
+                    .scaleY(if (active) 1f else 0.96f)
                     .setDuration(150)
                     .start()
             } else {
                 cell.scaleX = if (active) 1f else 0.96f
-                cell.scaleY = 0.96f
+                cell.scaleY = if (active) 1f else 0.96f
             }
         }
     }

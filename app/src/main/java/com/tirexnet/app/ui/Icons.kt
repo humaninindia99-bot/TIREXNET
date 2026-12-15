@@ -22,14 +22,12 @@ import kotlin.math.sin
  */
 object Icons {
     /** Paint for all icons: 2dp stroke, round caps, miter join. */
-    companion object {
-        const val strokeWidth = 2f
-        const val cap = Paint.Cap.ROUND
-        const val join = Paint.Join.MITER
-        const val miter = 4f
-    }
+    const val strokeWidth = 2f
+    val cap: Paint.Cap = Paint.Cap.ROUND
+    val join: Paint.Join = Paint.Join.MITER
+    const val miter = 4f
 
-    private val p = Paint().apply {
+    private val defaultPaint = Paint().apply {
         style = Paint.Style.STROKE
         strokeWidth = strokeWidth
         setStrokeCap(cap)
@@ -41,7 +39,7 @@ object Icons {
     private val rect = RectF()
 
     /** Draw any icon at size s with the given paint. */
-    fun draw(c: Canvas, icon: Icon, s: Float, p: Paint = p) {
+    fun draw(c: Canvas, icon: Icon, s: Float, p: Paint = defaultPaint) {
         val old = p.style
         when (icon) {
             Icon.HOME -> {
@@ -313,10 +311,9 @@ object Icons {
     /** Convenience: draw a named icon at size 48dp with a tint color. */
     fun drawIcon(c: Canvas, icon: Int, tint: Int = Palette.cyan): Unit {
         // Assume icon parameter is the ordinal index into the Icon enum
-        // This is a simplified overload; use draw(canvas, icon, 48f) directly
         val values = Icon.values()
         if (icon >= 0 && icon < values.size) {
-            draw(c, values[icon], 48f)
+            draw(c, values[icon], 48f, Paint(defaultPaint).apply { color = tint })
         }
     }
 }

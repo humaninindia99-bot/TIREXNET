@@ -26,8 +26,8 @@ object Palette {
     /** Switch between dark and light theme (Android only). */
     @Volatile var dark: Boolean = true
 
-    /** Light theme Android values (complementary to dark). */
-    private fun light(dark: Int, light: Int) = if (!dark) light else dark
+    /** Picks the dark or light value according to [dark]. */
+    private fun pick(d: Int, l: Int) = if (dark) d else l
 
     /** ===== Canvas / Surface ===== */
 
@@ -60,6 +60,13 @@ object Palette {
 
     /** Violet accent: #7928CA — secondary actions, links, error/warning. */
     val violet get() = pick(Color.rgb(121, 40, 202), Color.rgb(167, 139, 250))
+
+    // Compatibility aliases: pre-redesign names still referenced across Kit/Widgets/screens.
+    val cyan get() = pick(Color.rgb(56, 189, 248), Color.rgb(0, 112, 243))
+    val blue get() = pick(Color.rgb(0, 112, 243), Color.rgb(0, 112, 243))
+    val mint get() = pick(Color.rgb(52, 202, 151), Color.rgb(22, 158, 111))
+    val amber get() = pick(Color.rgb(245, 166, 35), Color.rgb(171, 87, 10))
+    val red get() = pick(Color.rgb(238, 90, 106), Color.rgb(197, 0, 0))
 
     /** ===== Status / Action Colors ===== */
 

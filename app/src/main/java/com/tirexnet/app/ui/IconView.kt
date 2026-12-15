@@ -3,9 +3,11 @@ package com.tirexnet.app.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
-import android.util.AttributeSet
+import android.graphics.Path
+import android.graphics.RectF
 import android.view.View
-import kotlin.math.floor
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * An Android View that renders a [Icon] enum value as a vector drawing.
@@ -19,12 +21,13 @@ class IconView(
     ctx: Context,
     private var icon: Icon,
     private var tint: Int = Palette.cyan,
-    attrs: AttributeSet? = null
-) : View(ctx, attrs) {
+    private val glow: Boolean = false
+) : View(ctx) {
 
     // Ensure minimum size so the icon is visible
     init {
-        setMinimumSize(24, 24)
+        minimumWidth = 24
+        minimumHeight = 24
         setWillNotDraw(false)
     }
 
@@ -32,7 +35,7 @@ class IconView(
      * Sets the icon to display. The [icon] parameter is an [Icon] enum value.
      * When changed, the view is invalidated to trigger redrawing.
      */
-    setIcon(icon: Icon) {
+    fun setIcon(icon: Icon) {
         this.icon = icon
         invalidate()
     }
@@ -41,16 +44,16 @@ class IconView(
      * Sets the tint color for the icon stroke.
      * When changed, the view is invalidated to trigger redrawing.
      */
-    setTint(color: Int) {
+    fun setTint(color: Int) {
         this.tint = color
         invalidate()
     }
 
     /** Returns the currently displayed [Icon] enum value. */
-    getIcon(): Icon = icon
+    fun getIcon(): Icon = icon
 
     /** Returns the currently applied tint color. */
-    getTint(): Int = tint
+    fun getTint(): Int = tint
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -66,6 +69,10 @@ class IconView(
 
         val s = min(width.toFloat(), height.toFloat()) * 0.9f
 
+        val glowPasses = if (glow) intArrayOf(50, 255) else intArrayOf(255)
+        for (alpha in glowPasses) {
+            p.alpha = alpha
+            p.strokeWidth = if (alpha == 255) 2f else 5f
         when (icon) {
             Icon.HOME -> {
                 path.reset()
@@ -309,6 +316,7 @@ class IconView(
                 path.lineTo(0.5f * s + s / 2f, s / 2f)
                 canvas.drawPath(path, p)
             }
+        }
         }
     }
 

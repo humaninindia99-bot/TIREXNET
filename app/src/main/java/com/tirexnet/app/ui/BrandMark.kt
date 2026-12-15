@@ -2,6 +2,7 @@ package com.tirexnet.app.ui
 
 import android.content.Context
 import android.util.AttributeSet
+import android.view.Gravity
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -18,7 +19,7 @@ class BrandMark(ctx: Context, attrs: AttributeSet? = null) : LinearLayout(ctx, a
 
     init {
         orientation = HORIZONTAL
-        gravity = CENTER_VERTICAL
+        gravity = Gravity.CENTER_VERTICAL
         setPadding(0, 0, ctx.dpi(8), 0)
 
         val iv = ImageView(ctx).apply {
