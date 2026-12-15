@@ -23,13 +23,8 @@ class IconView(
 ) : View(ctx, attrs) {
 
     // Ensure minimum size so the icon is visible
-    private var effectiveSize: Float = floor(context.dpi(24f))
-
     init {
-        setMinimumSize(
-            context.dpi(24f),
-            context.dpi(24f)
-        )
+        setMinimumSize(24, 24)
         setWillNotDraw(false)
     }
 
@@ -69,7 +64,7 @@ class IconView(
             strokeMiter = 4f
         }
 
-        val s = effectiveSize
+        val s = min(width.toFloat(), height.toFloat()) * 0.9f
 
         when (icon) {
             Icon.HOME -> {
@@ -319,10 +314,4 @@ class IconView(
 
     // Private path field for drawing
     private val path = Path()
-
-    override sizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.sizeChanged(w, h, oldw, oldh)
-        effectiveSize = floor(min(width.toFloat(), height.toFloat()) * 0.9f)
-        invalidate()
-    }
 }
