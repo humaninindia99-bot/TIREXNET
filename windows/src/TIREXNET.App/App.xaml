@@ -4,18 +4,18 @@
              xmlns:local="clr-namespace:TIREXNET.UI"
              ShutdownMode="OnExplicitShutdown">
   <Application.Resources>
-    <!-- ============================================================ palette
-         Values are taken from the Android app (app/src/main/java/com/tirexnet/app/ui/Palette.kt, dark theme). -->
-    <Color x:Key="Bg0Color">#071120</Color>
-    <Color x:Key="Bg1Color">#0A1D34</Color>
-    <Color x:Key="Bg2Color">#112B48</Color>
-    <Color x:Key="CyanColor">#3797F4</Color>
-    <Color x:Key="BlueColor">#277BE1</Color>
-    <Color x:Key="IceColor">#9DCFFA</Color>
-    <Color x:Key="VioletColor">#697ECD</Color>
+    <!-- ============================================================ palette (DS v2, see design/DESIGN.md)
+         Mirrors Android Palette.kt token-for-token (dark values). -->
+    <Color x:Key="Bg0Color">#05070D</Color>
+    <Color x:Key="Bg1Color">#0A0F1A</Color>
+    <Color x:Key="Bg2Color">#111827</Color>
+    <Color x:Key="CyanColor">#38BDF8</Color>
+    <Color x:Key="BlueColor">#0070F3</Color>
+    <Color x:Key="IceColor">#7DD3FC</Color>
+    <Color x:Key="VioletColor">#7928CA</Color>
     <Color x:Key="MintColor">#34CA97</Color>
-    <Color x:Key="AmberColor">#FFA44C</Color>
-    <Color x:Key="RedColor">#F46977</Color>
+    <Color x:Key="AmberColor">#F5A623</Color>
+    <Color x:Key="RedColor">#EE5A6A</Color>
 
     <SolidColorBrush x:Key="Bg0" Color="{StaticResource Bg0Color}" />
     <SolidColorBrush x:Key="Bg1" Color="{StaticResource Bg1Color}" />
@@ -27,14 +27,14 @@
     <SolidColorBrush x:Key="MintBrush" Color="{StaticResource MintColor}" />
     <SolidColorBrush x:Key="AmberBrush" Color="{StaticResource AmberColor}" />
     <SolidColorBrush x:Key="RedBrush" Color="{StaticResource RedColor}" />
-    <SolidColorBrush x:Key="TextBrush" Color="#F4F8FF" />
-    <SolidColorBrush x:Key="MutedBrush" Color="#A9BCD2" />
-    <SolidColorBrush x:Key="DimBrush" Color="#6F89A6" />
+    <SolidColorBrush x:Key="TextBrush" Color="#F2F5FA" />
+    <SolidColorBrush x:Key="MutedBrush" Color="#A8B3C7" />
+    <SolidColorBrush x:Key="DimBrush" Color="#8A99B5" />
     <SolidColorBrush x:Key="OnPrimaryBrush" Color="#FFFFFF" />
-    <SolidColorBrush x:Key="OrbInkBrush" Color="#15273B" />
-    <SolidColorBrush x:Key="StrokeBrush" Color="#4C71A5D8" />
-    <SolidColorBrush x:Key="StrokeActiveBrush" Color="#DC3A97F2" />
-    <SolidColorBrush x:Key="FieldBrush" Color="#8C040F1D" />
+    <SolidColorBrush x:Key="OrbInkBrush" Color="#0B1220" />
+    <SolidColorBrush x:Key="StrokeBrush" Color="#4C7896BE" />
+    <SolidColorBrush x:Key="StrokeActiveBrush" Color="#DC0090FF" />
+    <SolidColorBrush x:Key="FieldBrush" Color="#5C03060C" />
     <SolidColorBrush x:Key="GhostFillBrush" Color="#14FFFFFF" />
     <SolidColorBrush x:Key="DangerFillBrush" Color="#26F46977" />
     <SolidColorBrush x:Key="DangerStrokeBrush" Color="#80F46977" />
@@ -43,17 +43,18 @@
 
     <!-- Glass: top-left to bottom-right, like Palette.glass() -->
     <LinearGradientBrush x:Key="GlassBrush" StartPoint="0,0" EndPoint="1,1">
-      <GradientStop Color="#305697D7" Offset="0" />
-      <GradientStop Color="#181C487A" Offset="1" />
+      <GradientStop Color="#300090FF" Offset="0" />
+      <GradientStop Color="#140A1428" Offset="1" />
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="GlassStrongBrush" StartPoint="0,0" EndPoint="1,1">
-      <GradientStop Color="#F5143A66" Offset="0" />
-      <GradientStop Color="#F50A1D34" Offset="1" />
+      <GradientStop Color="#F50B1526" Offset="0" />
+      <GradientStop Color="#F505070D" Offset="1" />
     </LinearGradientBrush>
-    <!-- Primary action gradient (blue -> cyan, left to right) -->
+    <!-- Primary action gradient: #0070F3 -> #0090FF (white text stays AA);
+         bright mesh cyan is reserved for decorative orb/badge glows. -->
     <LinearGradientBrush x:Key="PrimaryGradient" StartPoint="0,0" EndPoint="1,0">
       <GradientStop Color="{StaticResource BlueColor}" Offset="0" />
-      <GradientStop Color="{StaticResource CyanColor}" Offset="1" />
+      <GradientStop Color="#0090FF" Offset="1" />
     </LinearGradientBrush>
     <LinearGradientBrush x:Key="BadgeRingBrush" StartPoint="0,0" EndPoint="1,1">
       <GradientStop Color="{StaticResource CyanColor}" Offset="0" />
@@ -63,31 +64,36 @@
     <!-- ============================================================ text -->
     <Style x:Key="PageTitle" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
       <Setter Property="FontSize" Value="26" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style x:Key="CardTitle" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
       <Setter Property="FontSize" Value="15" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style x:Key="Caption" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
       <Setter Property="FontSize" Value="12" />
     </Style>
     <Style x:Key="Overline" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource DimBrush}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
       <Setter Property="FontSize" Value="11" />
       <Setter Property="FontWeight" Value="SemiBold" />
     </Style>
     <Style x:Key="Body" TargetType="TextBlock">
       <Setter Property="Foreground" Value="{StaticResource TextBrush}" />
+      <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
       <Setter Property="FontSize" Value="13" />
     </Style>
 
     <!-- ============================================================ surfaces -->
     <Style x:Key="GlassCard" TargetType="Border">
-      <Setter Property="CornerRadius" Value="18" />
+      <Setter Property="CornerRadius" Value="16" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="BorderBrush" Value="{StaticResource StrokeBrush}" />
       <Setter Property="Background" Value="{StaticResource GlassBrush}" />
@@ -96,14 +102,14 @@
 
     <!-- ============================================================ buttons -->
     <ControlTemplate x:Key="GlassButtonTemplate" TargetType="Button">
-      <Border x:Name="root" CornerRadius="14" Background="{TemplateBinding Background}"
+      <Border x:Name="root" CornerRadius="12" Background="{TemplateBinding Background}"
               BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
               RenderTransformOrigin="0.5,0.5">
         <Border.RenderTransform>
           <ScaleTransform x:Name="scale" ScaleX="1" ScaleY="1" />
         </Border.RenderTransform>
         <Grid>
-          <Border x:Name="hl" CornerRadius="13" Background="White" Opacity="0" />
+          <Border x:Name="hl" CornerRadius="11" Background="White" Opacity="0" />
           <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
                             TextElement.Foreground="{TemplateBinding Foreground}" />
         </Grid>
@@ -529,7 +535,7 @@
       <Setter Property="Template">
         <Setter.Value>
           <ControlTemplate TargetType="ListBoxItem">
-            <Border x:Name="bd" CornerRadius="14" Padding="12,10" Margin="0,3" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
+            <Border x:Name="bd" CornerRadius="12" Padding="12,10" Margin="0,3" Background="Transparent" BorderThickness="1" BorderBrush="Transparent">
               <Grid>
                 <Grid.ColumnDefinitions>
                   <ColumnDefinition Width="*" />
