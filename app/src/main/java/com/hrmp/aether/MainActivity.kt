@@ -3190,6 +3190,7 @@ private fun buildLogin(): View {
                 lp(MATCH, WRAP, 8, 0, 8, 8)
             )
             col.addView(clientCard, lp(MATCH, WRAP, 16))
+        }
         return sv
     }
 
