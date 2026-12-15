@@ -67,17 +67,38 @@ jobs:
 
           PLATFORM_ROOT="$ANDROID_HOME/platforms"
 
+          # Find the Android 37 platform directory (may be android-37.0 or android-37)
+          ANDROID_37_DIR=""
+
           if [ -d "$PLATFORM_ROOT/android-37.0" ]; then
+            ANDROID_37_DIR="$PLATFORM_ROOT/android-37.0"
             if [ ! -e "$PLATFORM_ROOT/android-37" ]; then
               ln -s android-37.0 "$PLATFORM_ROOT/android-37"
             fi
+          elif [ -d "$PLATFORM_ROOT/android-37" ]; then
+            ANDROID_37_DIR="$PLATFORM_ROOT/android-37"
           else
+            # Search for any android-37* directory
+            for d in "$PLATFORM_ROOT"/android-37*; do
+              if [ -d "$d" ]; then
+                ANDROID_37_DIR="$d"
+                base=$(basename "$d")
+                # Create symlink android-37 -> android-37.0 if needed
+                if [ "$base" != "android-37" ] && [ ! -e "$PLATFORM_ROOT/android-37" ]; then
+                  ln -s "$base" "$PLATFORM_ROOT/android-37"
+                fi
+                break
+              fi
+            done
+          fi
+
+          if [ -z "$ANDROID_37_DIR" ]; then
             echo "::error::Android 37.0 SDK platform was not installed."
             ls -la "$PLATFORM_ROOT"
             exit 1
           fi
 
-          test -f "$PLATFORM_ROOT/android-37/android.jar"
+          test -f "$ANDROID_37_DIR/android.jar" || test -f "$PLATFORM_ROOT/android-37/android.jar"
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
