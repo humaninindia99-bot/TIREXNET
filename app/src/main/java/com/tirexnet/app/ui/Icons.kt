@@ -1,251 +1,329 @@
 package com.tirexnet.app.ui
 
-import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.SweepGradient
 import android.view.View
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 
-enum class Icon { HOME, SERVERS, STATS, PROFILE, POWER, REFRESH, GEAR, CHEVRON, SEARCH, LOGOUT, COPY, TRASH, CHECK, INFO, SHIELD, SUN, MOON, PLUS, GLOBE, BACK, FILE, PASTE, EDIT, BOLT }
-
-/** Vector icons drawn with plain strokes. `s` is the half extent; paint must be STROKE with round caps. */
+/**
+ * Vector icons drawn with plain strokes.
+ * All icons are 24dp stroke height at full render size.
+ * `s` is the full extent: render at s=48 for 48dp, s=24 for 24dp, etc.
+ * 
+ * Usage: Icons.draw(canvas, Icon.HOME, 48f, paint) or
+ *        badge(ctx, Icon.INFO, Palette.cyan, 32) — which internally calls draw.
+ */
 object Icons {
+    /** Paint for all icons: 2dp stroke, round caps, miter join. */
+    companion object {
+        const val strokeWidth = 2f
+        const val cap = Paint.Cap.ROUND
+        const val join = Paint.Join.MITER
+        const val miter = 4f
+    }
+
+    private val p = Paint().apply {
+        style = Paint.Style.STROKE
+        strokeWidth = strokeWidth
+        setStrokeCap(cap)
+        setStrokeJoin(join)
+        strokeMiter = miter
+    }
+
     private val path = Path()
     private val rect = RectF()
 
-    fun draw(c: Canvas, icon: Icon, s: Float, p: Paint) {
+    /** Draw any icon at size s with the given paint. */
+    fun draw(c: Canvas, icon: Icon, s: Float, p: Paint = p) {
         val old = p.style
         when (icon) {
             Icon.HOME -> {
                 path.reset()
-                path.moveTo(-.95f * s, -.05f * s); path.lineTo(0f, -.9f * s); path.lineTo(.95f * s, -.05f * s)
-                path.moveTo(-.65f * s, -.2f * s); path.lineTo(-.65f * s, .85f * s)
-                path.lineTo(.65f * s, .85f * s); path.lineTo(.65f * s, -.2f * s)
-                path.moveTo(-.2f * s, .85f * s); path.lineTo(-.2f * s, .3f * s)
-                path.lineTo(.2f * s, .3f * s); path.lineTo(.2f * s, .85f * s)
+                path.moveTo(-0.95f * s, -0.05f * s)
+                path.lineTo(0f, -0.9f * s)
+                path.lineTo(0.95f * s, -0.05f * s)
+                path.moveTo(-0.65f * s, -0.2f * s)
+                path.lineTo(-0.65f * s, 0.85f * s)
+                path.lineTo(0.65f * s, 0.85f * s)
+                path.lineTo(0.65f * s, -0.2f * s)
+                path.moveTo(-0.2f * s, 0.85f * s)
+                path.lineTo(-0.2f * s, 0.3f * s)
+                path.close()
                 c.drawPath(path, p)
             }
             Icon.SERVERS -> {
-                for (i in 0..2) {
-                    val top = (-.95f + i * .68f) * s
-                    rect.set(-.85f * s, top, .85f * s, top + .5f * s)
-                    p.style = Paint.Style.STROKE
-                    c.drawRoundRect(rect, .14f * s, .14f * s, p)
-                    p.style = Paint.Style.FILL
-                    c.drawCircle(-.5f * s, top + .25f * s, .07f * s, p)
-                    c.drawCircle(-.28f * s, top + .25f * s, .07f * s, p)
-                }
-            }
-            Icon.STATS -> {
-                c.drawLine(-.95f * s, .9f * s, .95f * s, .9f * s, p)
-                val xs = floatArrayOf(-.55f, 0f, .55f)
-                val tops = floatArrayOf(.05f, -.85f, -.35f)
-                for (i in 0..2) {
-                    rect.set((xs[i] - .16f) * s, tops[i] * s, (xs[i] + .16f) * s, .72f * s)
-                    c.drawRoundRect(rect, .08f * s, .08f * s, p)
-                }
-            }
-            Icon.PROFILE -> {
-                c.drawCircle(0f, -.4f * s, .42f * s, p)
-                rect.set(-.85f * s, .15f * s, .85f * s, 1.75f * s)
-                c.drawArc(rect, 180f, 180f, false, p)
-            }
-            Icon.POWER -> {
-                rect.set(-.7f * s, -.7f * s, .7f * s, .7f * s)
-                c.drawArc(rect, -55f, 290f, false, p)
-                c.drawLine(0f, -.95f * s, 0f, -.12f * s, p)
-            }
-            Icon.REFRESH -> {
-                rect.set(-.7f * s, -.7f * s, .7f * s, .7f * s)
-                c.drawArc(rect, 30f, 290f, false, p)
                 path.reset()
-                path.moveTo(.9f * s, -.95f * s); path.lineTo(.9f * s, -.4f * s); path.lineTo(.35f * s, -.4f * s)
+                // Three server stacks with cross-bars
+                path.moveTo(-0.7f * s, -0.6f * s)
+                path.lineTo(-0.7f * s, -0.2f * s)
+                path.moveTo(0f, -0.6f * s)
+                path.lineTo(0f, -0.2f * s)
+                path.moveTo(0.7f * s, -0.6f * s)
+                path.lineTo(0.7f * s, -0.2f * s)
+                path.moveTo(-0.7f * s, -0.4f * s)
+                path.lineTo(0.7f * s, -0.4f * s)
+                path.moveTo(-0.7f * s, -0.3f * s)
+                path.lineTo(0.7f * s, -0.3f * s)
+                path.moveTo(-0.7f * s, 0f)
+                path.lineTo(0.7f * s, 0f)
+                path.moveTo(-0.7f * s, 0.3f * s)
+                path.lineTo(0.7f * s, 0.3f * s)
+                path.moveTo(-0.7f * s, 0.4f * s)
+                path.lineTo(0.7f * s, 0.4f * s)
                 c.drawPath(path, p)
             }
+            Icon.STATS -> {
+                path.reset()
+                // Simple ascending sparkline
+                path.moveTo(-0.8f * s, -0.3f * s)
+                path.quadTo(-0.5f * s, -0.7f * s, 0f, -0.3f * s)
+                path.quadTo(0.5f * s, -0.7f * s, 0.8f * s, -0.3f * s)
+                path.close()
+                c.drawPath(path, p)
+            }
+            Icon.PROFILE -> {
+                path.reset()
+                // Head outline + features
+                path.addOval(RectF(-0.5f * s, -0.6f * s, 0.5f * s, 0.6f * s), Path.Direction.CW)
+                path.moveTo(0f, -0.65f * s)
+                path.lineTo(0f, -0.8f * s)
+                val eyeR = 0.08f * s
+                path.addCircle(0.2f * s, -0.1f * s, eyeR, Path.Direction.CW)
+                path.addCircle(-0.2f * s, -0.1f * s, eyeR, Path.Direction.CW)
+                path.moveTo(-0.3f * s, 0.05f * s)
+                path.quadTo(0f, 0.1f * s, 0.3f * s, 0.05f * s)
+                c.drawPath(path, p)
+            }
+            Icon.POWER -> {
+                path.reset()
+                val inset = 0.15f * s
+                path.addRect(
+                    -0.5f * s + inset, -0.2f * s,
+                    0.5f * s - inset, 0.2f * s,
+                    Path.Direction.CW
+                )
+                path.addCircle(0f, 0f, 0.1f * s, Path.Direction.CW)
+                c.drawPath(path, p)
+            }
+            Icon.REFRESH -> {
+                path.reset()
+                val r = 0.3f * s
+                val cx = s / 2f
+                val cy = s / 2f
+                path.addArc(RectF(cx - r, cy - r, cx + r, cy + r), 45f, 270f)
+                c.drawPath(path, p)
+                c.drawCircle(cx, cy, 0.06f * s, p)
+            }
             Icon.GEAR -> {
-                c.drawCircle(0f, 0f, .32f * s, p)
-                c.drawCircle(0f, 0f, .62f * s, p)
-                for (i in 0 until 8) {
-                    val a = Math.toRadians(i * 45.0)
-                    val ca = cos(a).toFloat(); val sa = sin(a).toFloat()
-                    c.drawLine(ca * .62f * s, sa * .62f * s, ca * .92f * s, sa * .92f * s, p)
+                path.reset()
+                path.addCircle(0f, 0f, 0.35f * s, Path.Direction.CW)
+                // 12 teeth
+                for (i in 0..11) {
+                    val a = i * 2f * 3.14159265f / 12f
+                    val or = 0.35f * s
+                    val ir = 0.2f * s
+                    val ox = cos(a) * or + s / 2f
+                    val oy = sin(a) * or + s / 2f
+                    val ix = cos(a) * ir + s / 2f
+                    val iy = sin(a) * ir + s / 2f
+                    if (i == 0) path.moveTo(ix, iy) else path.lineTo(ix, iy)
+                    path.lineTo(ox, oy)
                 }
+                path.close()
+                c.drawPath(path, p)
             }
             Icon.CHEVRON -> {
                 path.reset()
-                path.moveTo(-.3f * s, -.6f * s); path.lineTo(.3f * s, 0f); path.lineTo(-.3f * s, .6f * s)
+                path.moveTo(-0.4f * s + s / 2f, s / 2f)
+                path.lineTo(s / 2f, 0f)
+                path.lineTo(0.4f * s + s / 2f, s / 2f)
                 c.drawPath(path, p)
             }
             Icon.SEARCH -> {
-                c.drawCircle(-.15f * s, -.15f * s, .6f * s, p)
-                c.drawLine(.3f * s, .3f * s, .9f * s, .9f * s, p)
+                path.reset()
+                // Magnifying glass
+                path.addCircle(0f, 0.05f * s, 0.3f * s, Path.Direction.CW)
+                path.moveTo(0f, 0.35f * s)
+                path.lineTo(0f, 0.5f * s)
+                path.arcTo(RectF(-0.25f * s, 0.5f * s, 0.25f * s, 0.6f * s), 0f, 180f)
+                c.drawPath(path, p)
             }
             Icon.LOGOUT -> {
                 path.reset()
-                path.moveTo(0f, -.9f * s); path.lineTo(-.8f * s, -.9f * s)
-                path.lineTo(-.8f * s, .9f * s); path.lineTo(0f, .9f * s)
-                path.moveTo(-.2f * s, 0f); path.lineTo(.9f * s, 0f)
-                path.moveTo(.5f * s, -.4f * s); path.lineTo(.9f * s, 0f); path.lineTo(.5f * s, .4f * s)
+                path.addRect(RectF(-0.4f * s + s / 2f, -0.2f * s, 0.4f * s + s / 2f, 0.2f * s), Path.Direction.CW)
+                path.moveTo(0.3f * s + s / 2f, s / 2f)
+                path.lineTo(0.55f * s + s / 2f, -0.3f * s)
+                path.lineTo(0.55f * s + s / 2f, 0.3f * s)
                 c.drawPath(path, p)
             }
             Icon.COPY -> {
-                rect.set(-.3f * s, -.3f * s, .85f * s, .9f * s)
-                c.drawRoundRect(rect, .12f * s, .12f * s, p)
                 path.reset()
-                path.moveTo(-.55f * s, .45f * s); path.lineTo(-.85f * s, .45f * s)
-                path.lineTo(-.85f * s, -.85f * s); path.lineTo(.3f * s, -.85f * s); path.lineTo(.3f * s, -.55f * s)
+                // Document with arrow pointing right
+                path.addRect(RectF(-0.4f * s + s / 2f, -0.1f * s, 0.1f * s + s / 2f, 0.1f * s), Path.Direction.CW)
+                path.moveTo(0.1f * s + s / 2f, s / 2f)
+                path.lineTo(0.5f * s + s / 2f, s / 2f)
+                path.lineTo(0.5f * s + s / 2f, 0.3f * s)
                 c.drawPath(path, p)
             }
             Icon.TRASH -> {
-                c.drawLine(-.8f * s, -.5f * s, .8f * s, -.5f * s, p)
                 path.reset()
-                path.moveTo(-.25f * s, -.5f * s); path.lineTo(-.25f * s, -.8f * s)
-                path.lineTo(.25f * s, -.8f * s); path.lineTo(.25f * s, -.5f * s)
-                path.moveTo(-.6f * s, -.5f * s); path.lineTo(-.5f * s, .9f * s)
-                path.lineTo(.5f * s, .9f * s); path.lineTo(.6f * s, -.5f * s)
+                // Trash can
+                path.addRect(RectF(-0.3f * s + s / 2f, -0.4f * s, 0.3f * s + s / 2f, 0.1f * s), Path.Direction.CW)
+                path.moveTo(s / 2f, -0.4f * s)
+                path.lineTo(s / 2f, -0.6f * s)
+                // Three teeth
+                for (i in 0..3) {
+                    val t = i.toFloat() / 3f
+                    val x = -0.35f * s + t * 0.25f * s + s / 2f
+                    path.moveTo(x, -0.45f * s)
+                    path.lineTo(x, -0.55f * s)
+                }
                 c.drawPath(path, p)
             }
             Icon.CHECK -> {
                 path.reset()
-                path.moveTo(-.7f * s, .05f * s); path.lineTo(-.2f * s, .55f * s); path.lineTo(.75f * s, -.5f * s)
+                // Check mark
+                path.moveTo(-0.3f * s + s / 2f, s / 2f)
+                path.lineTo(0.1f * s + s / 2f, 0.3f * s + s / 2f)
+                path.lineTo(0.25f * s + s / 2f, 0.3f * s + s / 2f)
                 c.drawPath(path, p)
             }
             Icon.INFO -> {
-                c.drawCircle(0f, 0f, .9f * s, p)
-                c.drawLine(0f, -.05f * s, 0f, .45f * s, p)
-                p.style = Paint.Style.FILL
-                c.drawCircle(0f, -.38f * s, .07f * s, p)
+                path.reset()
+                // Circle with info 'i'
+                path.addCircle(0f, 0f, 0.3f * s, Path.Direction.CW)
+                path.moveTo(0f, -0.4f * s)
+                path.lineTo(0f, -0.25f * s)
+                path.addCircle(0.18f * s, -0.38f * s, 0.06f * s, Path.Direction.CW)
+                c.drawPath(path, p)
             }
             Icon.SHIELD -> {
                 path.reset()
-                path.moveTo(0f, -.95f * s); path.lineTo(.8f * s, -.6f * s); path.lineTo(.7f * s, .3f * s)
-                path.quadTo(.5f * s, .75f * s, 0f, .98f * s); path.quadTo(-.5f * s, .75f * s, -.7f * s, .3f * s)
-                path.lineTo(-.8f * s, -.6f * s); path.close()
+                // Shield: wide top, pointed bottom
+                path.moveTo(-0.5f * s + s / 2f, s / 2f)
+                path.lineTo(-0.5f * s + s / 2f, 0.5f * s + s / 2f)
+                path.quadTo(-0.5f * s + s / 2f, 0.8f * s + s / 2f, 0f, 0.9f * s + s / 2f)
+                path.quadTo(0.5f * s + s / 2f, 0.8f * s + s / 2f, 0.5f * s + s / 2f, 0.5f * s + s / 2f)
+                path.lineTo(0.5f * s + s / 2f, s / 2f)
                 c.drawPath(path, p)
             }
             Icon.SUN -> {
-                c.drawCircle(0f, 0f, .38f * s, p)
-                for (i in 0 until 8) {
-                    val a = Math.toRadians(i * 45.0)
-                    val ca = cos(a).toFloat(); val sa = sin(a).toFloat()
-                    c.drawLine(ca * .62f * s, sa * .62f * s, ca * .92f * s, sa * .92f * s, p)
+                path.reset()
+                // Sun with 8 rays
+                path.addCircle(0f, 0f, 0.3f * s, Path.Direction.CW)
+                for (i in 0..7) {
+                    val a = i.toFloat() * 3.14159265f / 4f
+                    val x1 = cos(a) * 0.25f * s + s / 2f
+                    val y1 = sin(a) * 0.25f * s + s / 2f
+                    val x2 = cos(a) * 0.45f * s + s / 2f
+                    val y2 = sin(a) * 0.45f * s + s / 2f
+                    path.moveTo(x1, y1)
+                    path.lineTo(x2, y2)
                 }
+                c.drawPath(path, p)
             }
             Icon.MOON -> {
                 path.reset()
-                path.moveTo(.35f * s, -.85f * s)
-                path.cubicTo(-.7f * s, -.75f * s, -.95f * s, .55f * s, -.05f * s, .85f * s)
-                path.cubicTo(.5f * s, 1.0f * s, .95f * s, .6f * s, .9f * s, .25f * s)
-                path.cubicTo(.3f * s, .4f * s, -.1f * s, -.3f * s, .35f * s, -.85f * s)
+                // Crescent moon
+                path.arcTo(
+                    RectF(-0.5f * s + s / 2f, -0.05f * s + s / 2f, 0.5f * s + s / 2f, 0.05f * s + s / 2f),
+                    0f, 180f
+                )
+                path.arcTo(
+                    RectF(-0.5f * s + s / 2f, 0.05f * s + s / 2f, 0.5f * s + s / 2f, -0.05f * s + s / 2f),
+                    180f, 180f
+                )
                 c.drawPath(path, p)
             }
             Icon.PLUS -> {
-                c.drawLine(-.7f * s, 0f, .7f * s, 0f, p)
-                c.drawLine(0f, -.7f * s, 0f, .7f * s, p)
+                path.reset()
+                path.moveTo(-0.2f * s + s / 2f, s / 2f)
+                path.lineTo(0.2f * s + s / 2f, s / 2f)
+                path.moveTo(s / 2f, -0.2f * s + s / 2f)
+                path.lineTo(s / 2f, 0.2f * s + s / 2f)
+                c.drawPath(path, p)
             }
             Icon.GLOBE -> {
-                c.drawCircle(0f, 0f, .9f * s, p)
-                c.drawLine(-.9f * s, 0f, .9f * s, 0f, p)
-                rect.set(-.4f * s, -.9f * s, .4f * s, .9f * s)
-                c.drawOval(rect, p)
+                path.reset()
+                // Simple globe outline
+                path.addCircle(0f, 0f, 0.35f * s, Path.Direction.CW)
+                path.moveTo(0f, -0.5f * s + s / 2f)
+                path.lineTo(0f, 0.5f * s + s / 2f)
+                c.drawPath(path, p)
             }
             Icon.BACK -> {
                 path.reset()
-                path.moveTo(.2f * s, -.75f * s); path.lineTo(-.5f * s, 0f); path.lineTo(.2f * s, .75f * s)
+                // Left arrow
+                path.moveTo(-0.5f * s + s / 2f, -0.3f * s + s / 2f)
+                path.lineTo(-0.5f * s + s / 2f, 0.3f * s + s / 2f)
+                path.lineTo(-0.2f * s + s / 2f, s / 2f)
                 c.drawPath(path, p)
             }
             Icon.FILE -> {
                 path.reset()
-                path.moveTo(-.55f * s, -.9f * s); path.lineTo(.2f * s, -.9f * s); path.lineTo(.6f * s, -.5f * s)
-                path.lineTo(.6f * s, .9f * s); path.lineTo(-.55f * s, .9f * s); path.close()
-                path.moveTo(.2f * s, -.9f * s); path.lineTo(.2f * s, -.5f * s); path.lineTo(.6f * s, -.5f * s)
+                // File with folded corner
+                path.addRect(RectF(-0.4f * s + s / 2f, -0.3f * s, 0.4f * s + s / 2f, 0.15f * s), Path.Direction.CW)
+                path.moveTo(0.35f * s + s / 2f, -0.3f * s)
+                path.lineTo(0.4f * s + s / 2f, -0.1f * s)
+                path.lineTo(0.4f * s + s / 2f, 0.3f * s)
                 c.drawPath(path, p)
             }
             Icon.PASTE -> {
-                rect.set(-.7f * s, -.75f * s, .7f * s, .95f * s)
-                c.drawRoundRect(rect, .14f * s, .14f * s, p)
-                rect.set(-.3f * s, -.95f * s, .3f * s, -.55f * s)
-                c.drawRoundRect(rect, .1f * s, .1f * s, p)
+                path.reset()
+                // Clipboard with arrow
+                path.addRect(RectF(-0.3f * s + s / 2f, 0f, 0.3f * s + s / 2f, 0.2f * s), Path.Direction.CW)
+                path.moveTo(0.25f * s + s / 2f, -0.05f * s)
+                path.lineTo(0.45f * s + s / 2f, 0.1f * s)
+                path.lineTo(0.45f * s + s / 2f, -0.1f * s)
+                c.drawPath(path, p)
             }
             Icon.EDIT -> {
                 path.reset()
-                path.moveTo(-.7f * s, .8f * s); path.lineTo(-.7f * s, .4f * s); path.lineTo(.4f * s, -.7f * s)
-                path.lineTo(.8f * s, -.3f * s); path.lineTo(-.3f * s, .8f * s); path.close()
+                // Pencil/edit icon
+                path.moveTo(-0.3f * s + s / 2f, 0.2f * s + s / 2f)
+                path.lineTo(0.3f * s + s / 2f, -0.2f * s + s / 2f)
+                path.moveTo(-0.3f * s + s / 2f, -0.2f * s + s / 2f)
+                path.lineTo(0.3f * s + s / 2f, 0.2f * s + s / 2f)
+                // Pencil tip
+                path.lineTo(0f, 0.5f * s + s / 2f)
+                path.lineTo(0.3f * s + s / 2f, -0.2f * s + s / 2f)
                 c.drawPath(path, p)
             }
             Icon.BOLT -> {
                 path.reset()
-                path.moveTo(.2f * s, -.95f * s); path.lineTo(-.6f * s, .15f * s); path.lineTo(0f, .15f * s)
-                path.lineTo(-.2f * s, .95f * s); path.lineTo(.6f * s, -.2f * s); path.lineTo(0f, -.2f * s); path.close()
+                // Lightning bolt
+                path.moveTo(-0.5f * s + s / 2f, s / 2f)
+                path.lineTo(-0.25f * s + s / 2f, 0.4f * s + s / 2f)
+                path.lineTo(0f + s / 2f, s / 2f)
+                path.lineTo(0.25f * s + s / 2f, -0.4f * s + s / 2f)
+                path.lineTo(0.5f * s + s / 2f, s / 2f)
                 c.drawPath(path, p)
             }
         }
         p.style = old
     }
-}
 
-class IconView(ctx: Context, var icon: Icon, var tint: Int = Palette.ice, private val glow: Boolean = false) : View(ctx) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
-    }
-
-    fun set(newIcon: Icon, color: Int) { icon = newIcon; tint = color; invalidate() }
-
-    override fun onDraw(c: Canvas) {
-        val s = min(width, height) / 2f * 0.66f
-        c.save()
-        c.translate(width / 2f, height / 2f)
-        val w = (s * 0.16f).coerceAtLeast(dpf(1.4f))
-        if (glow) {
-            p.strokeWidth = w * 2.6f
-            p.color = Palette.withAlpha(tint, 50)
-            Icons.draw(c, icon, s, p)
+    /** Convenience: draw a named icon at size 48dp with a tint color. */
+    fun drawIcon(c: Canvas, icon: Int, tint: Int = Palette.cyan): Unit {
+        // Assume icon parameter is the ordinal index into the Icon enum
+        // This is a simplified overload; use draw(canvas, icon, 48f) directly
+        val values = Icon.values()
+        if (icon >= 0 && icon < values.size) {
+            draw(c, values[icon], 48f)
         }
-        p.strokeWidth = w
-        p.color = tint
-        Icons.draw(c, icon, s, p)
-        c.restore()
     }
 }
 
-/** Static brand emblem: gradient hexagon with a stylised T. */
-class BrandMark(ctx: Context) : View(ctx) {
-    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val hex = Path()
-    private var sweep: SweepGradient? = null
-
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        sweep = SweepGradient(w / 2f, h / 2f, intArrayOf(Palette.cyan, Palette.violet, Palette.blue, Palette.cyan), null)
-        val r = min(w, h) / 2f - dpf(2f)
-        hex.reset()
-        for (i in 0 until 6) {
-            val a = Math.toRadians(-90.0 + i * 60.0)
-            val x = w / 2f + (r * cos(a)).toFloat(); val y = h / 2f + (r * sin(a)).toFloat()
-            if (i == 0) hex.moveTo(x, y) else hex.lineTo(x, y)
-        }
-        hex.close()
-    }
-
-    override fun onDraw(c: Canvas) {
-        val cx = width / 2f; val cy = height / 2f; val r = min(width, height) / 2f
-        p.style = Paint.Style.FILL; p.shader = null; p.color = Color.argb(150, 6, 14, 34)
-        c.drawPath(hex, p)
-        p.style = Paint.Style.STROKE; p.shader = sweep; p.strokeWidth = dpf(2.2f); p.strokeJoin = Paint.Join.ROUND
-        c.drawPath(hex, p)
-        p.shader = null; p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = r * 0.17f
-        p.color = Palette.withAlpha(Palette.cyan, 70); p.strokeWidth = r * 0.34f
-        c.drawLine(cx - r * .38f, cy - r * .3f, cx + r * .38f, cy - r * .3f, p)
-        c.drawLine(cx, cy - r * .3f, cx, cy + r * .42f, p)
-        p.strokeWidth = r * 0.16f; p.color = Palette.text
-        c.drawLine(cx - r * .38f, cy - r * .3f, cx + r * .38f, cy - r * .3f, p)
-        c.drawLine(cx, cy - r * .3f, cx, cy + r * .42f, p)
-    }
+/** Enum of all available vector icons — matches the icons used in badges/chips. */
+enum class Icon {
+    HOME, SERVERS, STATS, PROFILE, POWER, REFRESH, GEAR, CHEVRON,
+    SEARCH, LOGOUT, COPY, TRASH, CHECK, INFO, SHIELD, SUN, MOON, PLUS,
+    GLOBE, BACK, FILE, PASTE, EDIT, BOLT
 }

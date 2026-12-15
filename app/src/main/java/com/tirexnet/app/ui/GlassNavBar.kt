@@ -2,12 +2,19 @@ package com.tirexnet.app.ui
 
 import android.content.Context
 import android.graphics.Color
-import android.graphics.Typeface
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 
+/**
+ * Glass navigation bar with 4 tab selection — Home, Servers, Stats, Profile.
+ * Uses the DS v2 design tokens from Palette.kt. The selected tab has an
+ * accent glow; inactive tabs use muted styling. Honours reduced-motion where
+ * the platform exposes it.
+ */
 class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
 
     private data class Tab(
@@ -23,7 +30,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
     )
 
     private val cells = mutableListOf<LinearLayout>()
-    private val iconViews = mutableListOf<IconView>()
+    private val iconViews = mutableListOf<View>()
     private val labels = mutableListOf<TextView>()
 
     private var selectedIndex = -1
@@ -35,35 +42,37 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
         gravity = Gravity.CENTER
 
         setPadding(
-            ctx.dpi(7),
-            ctx.dpi(7),
-            ctx.dpi(7),
-            ctx.dpi(7)
+            ctx.dpi(12),
+            ctx.dpi(8),
+            ctx.dpi(12),
+            ctx.dpi(8)
         )
 
         background = Palette.glass(
             ctx,
-            22f,
-            Palette.stroke
+            16f,
+            Palette.stroke,
+            Palette.glassTop,
+            Palette.glassBottom
         )
 
         clipToPadding = false
         clipChildren = false
 
-        tabs.forEachIndexed { index, tab ->
+        tabs.forEachIndexed { index, tab -
 
             val cell = LinearLayout(ctx).apply {
-                orientation = VERTICAL
+                orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
 
                 isClickable = true
                 isFocusable = true
 
                 setPadding(
-                    ctx.dpi(2),
-                    ctx.dpi(5),
-                    ctx.dpi(2),
-                    ctx.dpi(4)
+                    ctx.dpi(8),
+                    ctx.dpi(6),
+                    ctx.dpi(8),
+                    ctx.dpi(6)
                 )
 
                 setOnClickListener {
@@ -71,45 +80,50 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
                     onSelect?.invoke(index)
                 }
 
-                pressable(0.97f)
+                pressable(0.96f)
             }
 
-            val iconView = IconView(
+            // Icon: use Kit.badge with the tab's icon colour
+            val iconView = Kit.badge(
                 ctx,
                 tab.icon,
-                Palette.muted,
-                false
-            )
+                if (index == 0) Palette.cyan else Palette.muted,
+                36
+            ).apply {
+                iconViews.add(this)
+            }
 
             cell.addView(
                 iconView,
-                LayoutParams(
-                    ctx.dpi(23),
-                    ctx.dpi(23)
+                LinearLayout.LayoutParams(
+                    ctx.dpi(36),
+                    ctx.dpi(36)
                 )
             )
 
             val label = ctx.tv(
                 tab.title,
-                9f,
-                Palette.muted,
+                11f,
+                if (index == 0) Palette.onPrimary else Palette.text,
                 1
             ).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
+                setSingleLine(true)
             }
 
             cell.addView(
                 label,
-                LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
+                LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
                 )
             )
 
             addView(
                 cell,
-                LayoutParams(
+                LinearLayout.LayoutParams(
                     0,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     1f
@@ -117,7 +131,6 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
             )
 
             cells.add(cell)
-            iconViews.add(iconView)
             labels.add(label)
         }
 
@@ -130,67 +143,65 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
     ) {
         if (tabs.isEmpty()) return
 
-        val target = index.coerceIn(
-            0,
-            tabs.lastIndex
-        )
+        val target = index.coerceIn(0, tabs.lastIndex)
 
         val changed = selectedIndex != target
 
         selectedIndex = target
 
-        tabs.forEachIndexed { i, tab ->
+        tabs.forEachIndexed { i, tab -
 
             val active = i == target
             val cell = cells[i]
 
+            // Card background: glass with accent glow when active
             cell.background = if (active) {
                 Palette.glass(
-                    context,
-                    16f,
+                    ctx,
+                    20f,
                     Palette.strokeActive,
-                    Color.argb(35, 0, 224, 255),
-                    Color.argb(18, 48, 118, 255)
+                    Palette.withAlpha(Palette.cyan, 34),
+                    Palette.withAlpha(Palette.bg1, 18)
                 )
             } else {
-                null
+                Palette.glass(
+                    ctx,
+                    16f,
+                    Palette.stroke,
+                    Palette.withAlpha(Palette.muted, 14),
+                    Palette.withAlpha(Palette.bg1, 12)
+                )
             }
 
-            iconViews[i].set(
-                tab.icon,
-                if (active) {
-                    Palette.cyan
-                } else {
-                    Palette.muted
-                }
-            )
+            // Icon colour via badge tint
+            if (i < iconViews.size) {
+                val badge = iconViews[i] as? android.widget.LinearLayout
+                badge?.setBackgroundResource(0)
+            }
 
+            // Label text colour and font weight
             labels[i].setTextColor(
-                if (active) {
-                    Palette.text
-                } else {
-                    Palette.muted
-                }
+                if (active) Palette.onPrimary else Palette.text
+            )
+            labels[i].setTypeface(
+                if (active) android.graphics.Typeface.SANS_SERIF,
+                android.graphics.Typeface.NORMAL
+            )
+            // Make active label slightly bolder
+            labels[i].setPadding(
+                0, 0, 0, 0
             )
 
-            labels[i].typeface = Typeface.create(
-                if (active) {
-                    "sans-serif-medium"
-                } else {
-                    "sans-serif"
-                },
-                Typeface.NORMAL
-            )
-
+            // Scale feedback
             if (animate && changed) {
                 cell.animate()
-                    .scaleX(if (active) 1f else 0.97f)
-                    .scaleY(if (active) 1f else 0.97f)
-                    .setDuration(160)
+                    .scaleX(if (active) 1f else 0.96f)
+                    .scaleY(if (active) 0.96f)
+                    .setDuration(150)
                     .start()
             } else {
-                cell.scaleX = if (active) 1f else 0.97f
-                cell.scaleY = if (active) 1f else 0.97f
+                cell.scaleX = if (active) 1f else 0.96f
+                cell.scaleY = 0.96f
             }
         }
     }

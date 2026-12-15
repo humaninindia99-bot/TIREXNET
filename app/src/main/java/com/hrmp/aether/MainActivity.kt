@@ -747,20 +747,22 @@ private fun savePanelSession(
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(20), dpi(10), dpi(16), dpi(6))
+            setPadding(dpi(16), dpi(10), dpi(16), dpi(6))
+            background = Palette.glass(this@MainActivity, 16f, Palette.stroke, Palette.glassTop, Palette.glassBottom)
         }
         row.addView(BrandMark(this), lp(dpi(44), dpi(44)))
         val titles = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dpi(12), 0, 0, 0)
         }
-        titles.addView(tv("TIREXNET", 18f, Palette.text, 2).apply { letterSpacing = 0.16f })
-        titles.addView(tv("PRIVATE CONNECTION", 8f, Palette.muted, 1).apply { letterSpacing = 0.18f }, lp(WRAP, WRAP, 3))
+        titles.addView(tv("TIREXNET", 20f, Palette.text, 2).apply { letterSpacing = 0.16f })
+        titles.addView(tv("Private tunnel connection", 11f, Palette.muted, 1).apply { letterSpacing = 0.14f }, lp(WRAP, WRAP, 3))
         row.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
 
+        // Theme toggle (dark/light) — only when a session exists
         if (token.isNotBlank() || clientMode) {
             row.addView(
-                roundButton(if (Palette.dark) Icon.SUN else Icon.MOON, if (Palette.dark) "Switch to light theme" else "Switch to dark theme") { toggleTheme() },
+                roundButton(if (Palette.dark) Icon.MOON else Icon.SUN, if (Palette.dark) "Switch to light mode" else "Switch to dark mode") { toggleTheme() },
                 lp(dpi(38), dpi(38))
             )
         }
@@ -846,39 +848,13 @@ private fun savePanelSession(
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dpi(22), dpi(2), dpi(22), dpi(18))
+            setPadding(dpi(20), dpi(2), dpi(20), dpi(18))
         }
-        scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
-        frame.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        // ---- DS v2 home hierarchy: status header first, orb, then ONE connection card
-        // grouping region + selected server + Smart Connect (was: orb, loose rows, separate cards).
-        val title = tv(homeHeadline(), 33f, Palette.text, 1).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = -0.025f
-            maxLines = 2
-        }
-        statusTitle = title
-        col.addView(title, lp(MATCH, WRAP, 10, 0, 0, 4))
-
-        val desc = tv("Choose ALL or a country, then slide to connect.", 12.5f, Palette.muted, 0).apply {
-            gravity = Gravity.CENTER
-            maxLines = 3
-            ellipsize = TextUtils.TruncateAt.END
-        }
-        statusDesc = desc
-        col.addView(desc, lp(MATCH, WRAP, 6, 0, 0, 8))
-
-        val timer = tv("00:00:00", 14f, Palette.cyan, 4).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = 0.10f
-            visibility = View.GONE
-        }
-        timerView = timer
-        col.addView(timer, lp(MATCH, WRAP, 2))
-
-        // Large, soft gradient globe. Tap remains a shortcut; the slide control is the main action.
-        val orbSize = minOf(dpi(236), resources.displayMetrics.widthPixels - dpi(88))
+        # ==============================================================
+        # Connect orb — the visual center of the home screen.
+        # ==============================================================
+        val orbSize = minOf(dpi(240), resources.displayMetrics.widthPixels - dpi(88))
         val o = ConnectOrb(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             background = null
@@ -889,59 +865,88 @@ private fun savePanelSession(
         orb = o
         col.addView(o, LinearLayout.LayoutParams(orbSize, orbSize).apply {
             gravity = Gravity.CENTER_HORIZONTAL
-            topMargin = dpi(10)
         })
 
-        // One connection card: region row, divider, selected-server row, divider, Smart Connect.
-        val connCard = GlassCard(this, 20f, pad = 6)
+        # Region pill — tap to open region picker
         val region = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(12), dpi(10), dpi(12), dpi(10))
+            setPadding(dpi(12), dpi(8), dpi(13), dpi(8))
+            background = Palette.glass(this@MainActivity, 14f, Palette.stroke, Palette.glassTop, Palette.glassBottom)
             isClickable = true
             contentDescription = "Choose server region"
             setOnClickListener { showRegionPicker() }
             pressable(0.97f)
         }
-        region.addView(IconView(this, Icon.GLOBE, Palette.text), lp(dpi(20), dpi(20)))
-        homeRegionLabel = tv(regionLabel(), 12.5f, Palette.text, 1).apply { setPadding(dpi(8), 0, dpi(8), 0) }
-        region.addView(homeRegionLabel, LinearLayout.LayoutParams(0, WRAP, 1f))
-        region.addView(tv("⌄", 18f, Palette.muted, 1), lp(WRAP, WRAP))
-        connCard.addView(region, lp(MATCH, WRAP))
-        connCard.addView(Kit.divider(this), lp(MATCH, dpi(1), 2, 2, 12, 12))
+        region.addView(IconView(this, Icon.GLOBE, Palette.muted), lp(dpi(20), dpi(20)))
+        homeRegionLabel = tv(regionLabel(), 12f, Palette.text, 1).apply { setPadding(dpi(6), 0, dpi(6), 0) }
+        region.addView(homeRegionLabel, LinearLayout.LayoutParams(WRAP, WRAP, 1f))
+        region.addView(Icon(this, Icon.CHEVRON, Palette.dim), lp(dpi(14), dpi(14)))
+        col.addView(region, lp(WRAP, dpi(44), 2))
 
-        // Keep an explicit server shortcut so users retain access to imported and subscription profiles.
+        # Headline + status description
+        val headline = tv(homeHeadline(), 30f, Palette.text, 1).apply {
+            gravity = Gravity.START
+            letterSpacing = -0.02f
+            maxLines = 2
+        }
+        statusTitle = headline
+        col.addView(headline, lp(MATCH, WRAP, 26, 0, 0, 4))
+
+        val desc = tv("Select a server location and slide to connect.", 12f, Palette.muted, 0).apply {
+            gravity = Gravity.START
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        statusDesc = desc
+        col.addView(desc, lp(MATCH, WRAP, 6, 0, 0, 6))
+
+        # Timer while connected
+        val timer = tv("00:00:00", 13f, Palette.cyan, 4).apply {
+            gravity = Gravity.START
+            letterSpacing = 0.10f
+            visibility = if (state == OrbState.CONNECTED) View.VISIBLE else View.GONE
+        }
+        timerView = timer
+        col.addView(timer, lp(MATCH, WRAP, 4))
+
+        # ==============================================================
+        # Server shortcut card — one-tap to profiles tab.
+        # ==============================================================
         val serverCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(12), dpi(10), dpi(12), dpi(10))
+            setPadding(dpi(16), dpi(12), dpi(16), dpi(12))
+            background = Palette.glass(this@MainActivity, 18f, Palette.strokeActive, Palette.withAlpha(Palette.cyan, 38), Palette.withAlpha(Palette.bg1, 22))
             isClickable = true
             setOnClickListener { showTab(1) }
-            pressable(0.985f)
+            pressable(0.97f)
         }
-        val hf = flagBox(42, 13f, "", Palette.cyan)
+        val hf = badge(this, homeFlag ?: Icon.INFO, Palette.cyan, 40)
         homeFlag = hf
-        serverCard.addView(hf, lp(dpi(44), dpi(44)))
-        val sinfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(11), 0, dpi(8), 0) }
-        sinfo.addView(tv("SELECTED SERVER", 8f, Palette.muted, 1).apply { letterSpacing = 0.13f })
-        homeServerName = tv("—", 14f, Palette.text, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        serverCard.addView(hf, lp(dpi(48), dpi(48)))
+        val sinfo = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(14), 0, dpi(8), 0) }
+        sinfo.addView(tv("YOUR SERVER", 7f, Palette.muted, 1).apply { letterSpacing = 0.14f })
+        homeServerName = tv("—", 15f, Palette.text, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         sinfo.addView(homeServerName!!, lp(MATCH, WRAP, 4))
-        homePing = tv("", 10.5f, Palette.muted, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
+        homePing = tv("", 10f, Palette.muted, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }
         sinfo.addView(homePing!!, lp(MATCH, WRAP, 3))
         serverCard.addView(sinfo, LinearLayout.LayoutParams(0, WRAP, 1f))
-        serverCard.addView(IconView(this, Icon.CHEVRON, Palette.muted), lp(dpi(20), dpi(20)))
-        connCard.addView(serverCard, lp(MATCH, WRAP))
-        connCard.addView(Kit.divider(this), lp(MATCH, dpi(1), 2, 2, 12, 12))
+        serverCard.addView(IconView(this, Icon.CHEVRON, Palette.dim), lp(dpi(22), dpi(22)))
+        col.addView(serverCard, lp(MATCH, WRAP, 14))
 
-        // Smart Connect remains available as a one-tap fastest-server option.
+        # ==============================================================
+        # Smart Connect row — fastest‑reachable server in one tap.
+        # ==============================================================
         val smartRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(12), dpi(10), dpi(12), dpi(10))
+            setPadding(dpi(16), dpi(10), dpi(16), dpi(10))
+            background = Palette.glass(this@MainActivity, 15f, Palette.stroke, Palette.withAlpha(Palette.muted, 14), Palette.withAlpha(Palette.bg1, 12))
         }
         val smartText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        smartText.addView(tv("Smart Connect", 12.5f, Palette.text, 1))
-        smartText.addView(tv("Choose the fastest reachable profile", 10f, Palette.muted, 0), lp(MATCH, WRAP, 2))
+        smartText.addView(tv("Smart Connect", 12f, Palette.text, 1))
+        smartText.addView(tv("Connect to the fastest reachable profile", 10f, Palette.muted, 0).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }, lp(MATCH, WRAP, 2))
         smartRow.addView(smartText, LinearLayout.LayoutParams(0, WRAP, 1f))
         smartConnectSwitch = Switch(this).apply {
             showText = false
@@ -953,28 +958,28 @@ private fun savePanelSession(
             }
         }
         smartRow.addView(smartConnectSwitch, lp(WRAP, WRAP))
-        connCard.addView(smartRow, lp(MATCH, WRAP))
-        col.addView(connCard, lp(MATCH, WRAP, 18))
+        col.addView(smartRow, lp(MATCH, WRAP, 10))
 
-        col.addView(tv("TIREXNET", 8f, Palette.dim, 1).apply {
+        # Footer credit
+        col.addView(tv("TIREXNET", 9f, Palette.dim, 1).apply {
             gravity = Gravity.CENTER
             letterSpacing = 0.22f
-        }, lp(MATCH, WRAP, 20))
+        }, lp(MATCH, WRAP, 18))
 
+        # ==============================================================
+        # Slide‑to‑connect control — full‑width at the bottom.
+        # ==============================================================
         val slider = SlideConnectControl(this).apply {
             state = this@MainActivity.state
             onToggle = { connectFromSlider() }
             onSettings = { showTab(3); scrollToSettings() }
         }
         connectSlider = slider
-        frame.addView(slider, FrameLayout.LayoutParams(MATCH, dpi(70), Gravity.BOTTOM).apply {
-            leftMargin = dpi(18); rightMargin = dpi(18); bottomMargin = dpi(8)
+        frame.addView(slider, FrameLayout.LayoutParams(MATCH, dpi(72), Gravity.BOTTOM).apply {
+            leftMargin = dpi(20); rightMargin = dpi(20); bottomMargin = dpi(12)
         })
         ensureServersLoaded()
         return frame
-    }
-
-    private fun homeHeadline(): String = when (state) {
         OrbState.CONNECTED -> "Connection secured"
         OrbState.CONNECTING -> "Connecting…"
         OrbState.DISCONNECTING -> "Disconnecting…"
@@ -1133,36 +1138,40 @@ private fun savePanelSession(
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val ht = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         ht.addView(tv("Servers", 26f, Palette.text, 2))
-        ht.addView(tv("کانفیگ‌های اشتراک و پروفایل‌های ذخیره‌شده", 12f, Palette.muted, 0), lp(WRAP, WRAP, 4))
+        ht.addView(tv("Saved profiles and shared configs", 12f, Palette.muted, 0), lp(WRAP, WRAP, 4))
         head.addView(ht, LinearLayout.LayoutParams(0, WRAP, 1f))
+        # Sort toggle with new primary gradient button
         head.addView(ghostButton(if (sortByPing) "Ping ↑" else "Sort by ping") {
             sortByPing = !sortByPing
             prefs.edit().putBoolean("sort_by_ping", sortByPing).apply()
             if (sortByPing) testAllPings() else rebuildServerList(-1)
-        }.apply { textSize = 10.5f; setPadding(dpi(8), 0, dpi(8), 0) }, lp(dpi(82), dpi(40), 0, 0, 0, 6))
-        head.addView(roundButton(Icon.BOLT, "Test ping of all servers") { testAllPings() }, lp(dpi(40), dpi(40), 0, 0, 0, 6))
-        head.addView(roundButton(Icon.REFRESH, "Reload servers") { loadServers() }, lp(dpi(40), dpi(40)))
+        }.apply { textSize = 10f; setPadding(dpi(8), 0, dpi(8), 0) }, lp(dpi(96), dpi(40), 0, 0, 0, 6))
+        head.addView(roundButton(Icon.BOLT, "Test ping all") { testAllPings() }, lp(dpi(44), dpi(44), 0, 0, 0, 6))
+        head.addView(roundButton(Icon.REFRESH, "Reload") { loadServers() }, lp(dpi(44), dpi(44), 0, 0, 0, 6))
         col.addView(head, lp(MATCH, WRAP, 6))
-        col.addView(ghostButton("Region · ${regionLabel()}   ▾") { showRegionPicker() }.apply {
+        # Region filter pill
+        col.addView(ghostButton("Region — ${regionLabel()}   ▼") { showRegionPicker() }.apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dpi(14), 0, dpi(14), 0)
-        }, lp(MATCH, dpi(42), 10))
+        }, lp(MATCH, dpi(44), 10))
 
+        # Search field with glass styling
         val search = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = Palette.glass(this@MainActivity, 16f)
+            background = Palette.glass(this@MainActivity, 16f, Palette.stroke)
             setPadding(dpi(12), 0, dpi(12), 0)
         }
         search.addView(IconView(this, Icon.SEARCH, Palette.muted), lp(dpi(20), dpi(20)))
         val sInput = EditText(this).apply {
             hint = "Search servers"
-            textSize = 14f
+            textSize = 13f
             setTextColor(Palette.text)
             setHintTextColor(Palette.dim)
             setSingleLine(true)
             background = null
             setPadding(dpi(10), dpi(14), dpi(4), dpi(14))
+            textDirection = View.TEXT_DIRECTION_FIRST_STRONG
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
@@ -1173,27 +1182,37 @@ private fun savePanelSession(
             })
         }
         search.addView(sInput, LinearLayout.LayoutParams(0, WRAP, 1f))
-        col.addView(search, lp(MATCH, dpi(48), 14))
+        col.addView(search, lp(MATCH, dpi(52), 14))
 
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         serverListBox = box
         col.addView(box, lp(MATCH, WRAP, 10))
 
-        // Add / import: Paste and File save automatically; Manual opens the Add Server page.
-        val imp = GlassCard(this, 20f, pad = 14)
-        imp.addView(tv("ADD SERVER", 8.5f, Palette.muted, 1).apply { letterSpacing = 0.18f })
+        # Add / import card
+        val imp = GlassCard(this, 20f, stroke = Palette.stroke, pad = 14).apply {
+            isClickable = true
+            setOnClickListener { /* fallback */ }
+        }
+        imp.addView(tv("Add server", 8.5f, Palette.muted, 1).apply { letterSpacing = 0.18f })
         val brow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         brow.addView(ghostButton("Paste") { pasteClipboard() }, LinearLayout.LayoutParams(0, dpi(46), 1f).apply { rightMargin = dpi(4) })
         brow.addView(ghostButton("File") { pickFile() }, LinearLayout.LayoutParams(0, dpi(46), 1f).apply { leftMargin = dpi(4); rightMargin = dpi(4) })
         brow.addView(ghostButton("Manual") { openAddServer() }, LinearLayout.LayoutParams(0, dpi(46), 1f).apply { leftMargin = dpi(4) })
         imp.addView(brow, lp(MATCH, WRAP, 10))
-        imp.addView(tv("کانفیگ پیست‌شده یا واردشده از فایل خودکار ذخیره می‌شود.", 10.5f, Palette.muted, 0), lp(MATCH, WRAP, 10))
+        # Updated subtitle - note about auto-save
+        val subTxt = if (token.isNotBlank() || clientMode) {
+            "Shared configs auto-save. Paste or import a file to add new profiles."
+        } else {
+            "Shared configs require sign-in. Paste or import a file to add new profiles."
+        }
+        imp.addView(tv(subTxt, 10.5f, Palette.muted, 0), lp(MATCH, WRAP, 10))
         col.addView(imp, lp(MATCH, WRAP, 10))
 
         rebuildServerList(-1)
         return sv
     }
 
+    private fun ensureServersLoaded() {
     private fun ensureServersLoaded() {
         if (serversState == ServersState.IDLE && (token.isNotBlank() || clientMode)) loadServers()
     }
@@ -1212,17 +1231,13 @@ private fun savePanelSession(
             }
             ServersState.READY -> {
                 if (servers.isEmpty()) {
-                    // DS v2 empty state: one card surface (art + title + guidance + CTA),
-                    // instead of loose stacked views.
-                    val emptyCard = GlassCard(this, 20f, pad = 18)
-                    emptyCard.addView(EmptyArt(this), LinearLayout.LayoutParams(dpi(150), dpi(150)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-                    emptyCard.addView(tv("No configurations yet", 16f, Palette.text, 1).apply { gravity = Gravity.CENTER }, lp(MATCH, WRAP, 6))
-                    emptyCard.addView(
+                    box.addView(EmptyArt(this), lp(dpi(190), dpi(190), 4).apply { gravity = Gravity.CENTER_HORIZONTAL })
+                    box.addView(tv("No configurations yet", 16f, Palette.text, 1).apply { gravity = Gravity.CENTER }, lp(MATCH, WRAP, 6))
+                    box.addView(
                         tv("اشتراک هیچ کانفیگی برنگرداند. می‌توانی کانفیگ را پیست کنی، از فایل وارد کنی یا دستی اضافه کنی.", 12f, Palette.muted, 0).apply { gravity = Gravity.CENTER },
-                        lp(MATCH, WRAP, 6, 0, 16, 16)
+                        lp(MATCH, WRAP, 6, 0, 20, 20)
                     )
-                    emptyCard.addView(primaryButton("Add server") { openAddServer() }, lp(MATCH, dpi(48), 12))
-                    box.addView(emptyCard, lp(MATCH, WRAP, 4))
+                    box.addView(primaryButton("Add server") { openAddServer() }, lp(MATCH, dpi(46), 14, 6, 60, 60))
                     return
                 }
                 val q = serverQuery.lowercase(Locale.US)
@@ -1262,33 +1277,25 @@ private fun savePanelSession(
                     val sub = listOf(
                         if (sel) "Selected" else "",
                         item.panelName.ifBlank { if (item.panelId.equals("ali", true) || item.panelId.equals("alipanel", true)) "AliPanel" else "" },
-                        engineLabel(item),
                         if (item.local) "Saved on this phone" else ""
                     ).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" • ")
                     if (sub.isNotEmpty()) info.addView(tv(sub, 10.5f, if (sel) Palette.cyan else Palette.muted, 0), lp(MATCH, WRAP, 4))
                     row.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f))
 
-                    // DS v2 trailing column: ping value stacked over its 44dp retest button
-                    // (was: value and button side-by-side in the row flow).
-                    val rightCol = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        gravity = Gravity.CENTER_HORIZONTAL
-                    }
                     if (item.engine == ConfigEngine.SLIPNET || item.engine == ConfigEngine.DNS_CHANGER) {
                         val slipBadge = if (item.engine == ConfigEngine.DNS_CHANGER) "DNS" else EngineProfiles.decodeSlipNet(item.raw)?.protocol?.let { if (it == "snowflake") "TOR" else "SLIPNET" } ?: "SLIPNET"
-                        rightCol.addView(tv(slipBadge, 9.5f, Palette.cyan, 2).apply {
+                        row.addView(tv(slipBadge, 9.5f, Palette.cyan, 2).apply {
                             gravity = Gravity.CENTER
                             setPadding(dpi(9), dpi(7), dpi(9), dpi(7))
                             background = Palette.glass(this@MainActivity, 12f, Palette.strokeActive)
-                        }, lp(WRAP, WRAP))
+                        }, lp(WRAP, WRAP, 0, 0, 0, 4))
                     } else {
                         val holder = buildPingControl(item)
                         pingHolders[key] = holder
-                        rightCol.addView(holder.text, lp(WRAP, WRAP))
-                        rightCol.addView(holder.button, lp(dpi(44), dpi(44), 4))
+                        row.addView(holder.text, lp(WRAP, WRAP, 0, 0, 0, 6))
+                        row.addView(holder.button, lp(dpi(44), dpi(44)))
                         bindPing(key)
                     }
-                    row.addView(rightCol, lp(WRAP, WRAP, 0, 0, 0, 4))
                     card.addView(row)
                     box.addView(card, lp(MATCH, WRAP, if (idx == 0) 0 else 10))
                     if (idx == popIndex) {
@@ -1298,16 +1305,6 @@ private fun savePanelSession(
                 }
             }
         }
-    }
-
-    /** Friendly engine label shown in the profile row subtitle (DS v2). */
-    private fun engineLabel(item: ServerItem): String = when (item.engine) {
-        ConfigEngine.XRAY -> "Xray"
-        ConfigEngine.WIREGUARD -> "WireGuard"
-        ConfigEngine.AMNEZIAWG -> "AmneziaWG"
-        ConfigEngine.SLIPNET -> "SlipNet"
-        ConfigEngine.DNS_CHANGER -> "DNS Changer"
-        else -> item.engine.name.lowercase(Locale.US).replace('_', ' ')
     }
 
     private fun selectServer(item: ServerItem, idx: Int) {
@@ -1459,124 +1456,185 @@ private fun savePanelSession(
     private fun buildStatsTab(): View {
         val (sv, col) = tabScroll()
         col.addView(tv("Statistics", 26f, Palette.text, 2), lp(WRAP, WRAP, 6))
-        col.addView(tv("فقط مقدارهایی که واقعاً از سرور یا اپ می‌رسد", 12f, Palette.muted, 0), lp(WRAP, WRAP, 4))
+        col.addView(tv("Only traffic that actually reaches the app or the server is shown", 12f, Palette.muted, 0), lp(WRAP, WRAP, 4))
 
+        # Usage ring — the centerpiece stats view
         val ringCard = GlassCard(this, 24f, pad = 16)
         val ring = UsageRing(this)
         statsRing = ring
         ringCard.addView(ring, LinearLayout.LayoutParams(dpi(190), dpi(190)).apply { gravity = Gravity.CENTER_HORIZONTAL })
         ringCard.addView(tv("DATA USAGE", 8.5f, Palette.muted, 1).apply { gravity = Gravity.CENTER; letterSpacing = 0.18f }, lp(MATCH, WRAP, 10))
-        col.addView(ringCard, lp(MATCH, WRAP, 16))
+        col.addView(ringCard, lp(MATCH, WRAP, 18))
 
+        # Connection status + session duration row
         val r1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        statsStatus = tv("—", 15f, Palette.text, 1)
-        statsDuration = tv("—", 15f, Palette.text, 4)
+        statsStatus = tv("—", 14f, Palette.text, 1)
+        statsDuration = tv("—", 14f, Palette.text, 4)
         r1.addView(metricTile("STATUS", statsStatus!!), LinearLayout.LayoutParams(0, MATCH, 1f).apply { rightMargin = dpi(6) })
         r1.addView(metricTile("SESSION", statsDuration!!), LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(6) })
-        col.addView(r1, lp(MATCH, WRAP, 12))
+        col.addView(r1, lp(MATCH, WRAP, 10))
 
+        # Engine + expiry row
         val r2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        statsEngine = tv("—", 15f, Palette.text, 1)
-        statsExpiry = tv("—", 13f, Palette.text, 1).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
+        statsEngine = tv("—", 14f, Palette.text, 1)
+        statsExpiry = tv("—", 12f, Palette.muted, 1).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END }
         r2.addView(metricTile("ENGINE", statsEngine!!), LinearLayout.LayoutParams(0, MATCH, 1f).apply { rightMargin = dpi(6) })
         r2.addView(metricTile("EXPIRES", statsExpiry!!), LinearLayout.LayoutParams(0, MATCH, 1f).apply { leftMargin = dpi(6) })
-        col.addView(r2, lp(MATCH, WRAP, 12))
+        col.addView(r2, lp(MATCH, WRAP, 10))
 
-        val speed = GlassCard(this, 18f, pad = 14)
+        # Live speed section
+        val speed = GlassCard(this, 18f, pad = 14, stroke = Palette.stroke)
         speed.addView(tv("LIVE SPEED", 8.5f, Palette.muted, 1).apply { letterSpacing = 0.18f })
         val speedRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        speedDown = tv("↓ —", 19f, Palette.mint, 2)
-        speedUp = tv("↑ —", 19f, Palette.cyan, 2)
+        speedDown = tv("↓ —", 17f, Palette.mint, 2)
+        speedUp = tv("↑ —", 17f, Palette.cyan, 2)
         speedRow.addView(speedDown!!, LinearLayout.LayoutParams(0, WRAP, 1f))
         speedRow.addView(speedUp!!, LinearLayout.LayoutParams(0, WRAP, 1f))
         speed.addView(speedRow, lp(MATCH, WRAP, 10))
-        speedTotals = tv("", 11.5f, Palette.muted, 0)
+        speedTotals = tv("", 11f, Palette.muted, 0)
         speed.addView(speedTotals!!, lp(MATCH, WRAP, 8))
-        speedNote = tv("", 10f, Palette.dim, 0)
+        speedNote = tv("", 9.5f, Palette.dim, 0)
         speed.addView(speedNote!!, lp(MATCH, WRAP, 6))
-        col.addView(speed, lp(MATCH, WRAP, 12))
+        col.addView(speed, lp(MATCH, WRAP, 10))
         bindSpeed(null)
 
+        # Last connection event log
         val log = GlassCard(this, 18f, pad = 14)
         val lrow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         lrow.addView(tv("LAST CONNECTION EVENT", 8.5f, Palette.muted, 1).apply { letterSpacing = 0.18f }, LinearLayout.LayoutParams(0, WRAP, 1f))
         lrow.addView(
-            IconView(this, Icon.COPY, Palette.ice).apply { setOnClickListener { copyDiagnostics() }; contentDescription = "Copy diagnostics"; pressable(0.9f) },
+            IconView(this, Icon.COPY, Palette.ice).apply { setOnClickListener { copyDiagnostics() }; contentDescription = "Copy diagnostics"; pressable(0.9g) },
             lp(dpi(28), dpi(28))
         )
         log.addView(lrow)
-        statsLog = tv("—", 12f, Palette.text, 0).apply { maxLines = 6; ellipsize = TextUtils.TruncateAt.END }
+        statsLog = tv("—", 11f, Palette.text, 0).apply { maxLines = 6; ellipsize = TextUtils.TruncateAt.END }
         log.addView(statsLog!!, lp(MATCH, WRAP, 8))
-        col.addView(log, lp(MATCH, WRAP, 12))
+        col.addView(log, lp(MATCH, WRAP, 10))
         return sv
     }
 
     /** null = not connected. Everything shown comes from TrafficMonitor counters, never from estimates. */
     private fun bindSpeed(sample: TrafficMonitor.Sample?) {
-        if (sample == null) {
-            speedDown?.text = "↓ —"; speedUp?.text = "↑ —"
-            speedTotals?.text = ""
-            speedNote?.text = "Connect to measure live speed."
-            return
-        }
-        if (!sample.available) {
-            speedDown?.text = "↓ —"; speedUp?.text = "↑ —"
-            speedTotals?.text = ""
-            speedNote?.text = "Traffic counters are not supported on this device, so speed cannot be shown."
-            return
-        }
-        speedDown?.text = "↓ " + TrafficMonitor.formatSpeed(sample.downBytesPerSec)
-        speedUp?.text = "↑ " + TrafficMonitor.formatSpeed(sample.upBytesPerSec)
-        speedTotals?.text = "Downloaded " + TrafficMonitor.formatBytes(sample.totalDown) + "  •  Uploaded " + TrafficMonitor.formatBytes(sample.totalUp)
-        speedNote?.text = "Measured from this app's network counters this session (encrypted traffic, includes protocol overhead)."
-    }
-
-    private fun metricTile(label: String, value: TextView): View {
-        val c = GlassCard(this, 18f, pad = 13)
-        c.addView(tv(label, 8.5f, Palette.muted, 1).apply { letterSpacing = 0.18f })
-        c.addView(value, lp(MATCH, WRAP, 8))
-        return c
-    }
-
-    // ------------------------------------------------------------- Profile
     private fun buildProfileTab(): View {
         val (sv, col) = tabScroll()
         profileScroll = sv
-        // DS v2: account identity lives in one hero card (was: bare column on the page).
-        val top = GlassCard(this, 20f, pad = 18)
-        val av = tv("T", 30f, Palette.text, 2).apply {
+        # Profile header: avatar, name, status
+        val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; setPadding(0, dpi(20), 0, dpi(12)) }
+        # Avatar pill with gradient
+        val av = tv("T", 36f, Palette.onPrimary, 2).apply {
             gravity = Gravity.CENTER
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.blue, Palette.cyan, Palette.violet)).apply {
                 shape = GradientDrawable.OVAL
             }
         }
         profAvatar = av
-        top.addView(av, lp(dpi(78), dpi(78), 6))
-        profName = tv("—", 20f, Palette.text, 2).apply { gravity = Gravity.CENTER }
-        top.addView(profName!!, lp(WRAP, WRAP, 12))
-        profStatus = tv("", 11f, Palette.mint, 1).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = 0.1f
-            setPadding(dpi(10), dpi(4), dpi(10), dpi(4))
-            background = Palette.glass(this@MainActivity, 12f, Palette.stroke)
-        }
-        top.addView(profStatus!!, lp(WRAP, WRAP, 6))
-        col.addView(top, lp(MATCH, WRAP))
+        top.addView(av, lp(dpi(88), dpi(88), 10))
+        profName = tv("—", 24f, Palette.text, 2).apply { gravity = Gravity.CENTER }
+        top.addView(profName!!, lp(WRAP, WRAP, 14))
+        profStatus = tv("", 13f, Palette.mint, 1).apply { gravity = Gravity.CENTER; letterSpacing = 0.1f }
+        top.addView(profStatus!!, lp(WRAP, WRAP, 8))
+        col.addView(top, lp(MATCH, WRAP, 14))
 
+        # Subscription card using Kit.shared card
         val (sub, subBody) = Kit.card(this, "Subscription", Icon.PROFILE, subtitle = "Your account on the connected panel")
         profPanel = infoRow(subBody, "Panel user")
         profExpiry = infoRow(subBody, "Expires")
         profUsage = infoRow(subBody, "Data used")
         col.addView(sub, lp(MATCH, WRAP, 18))
 
+        # Action buttons
         val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         actions.addView(ghostButton("Refresh account") { loadAccount(true) }, LinearLayout.LayoutParams(0, dpi(48), 1f).apply { rightMargin = dpi(6) })
         actions.addView(ghostButton("Log out") { confirmLogout() }, LinearLayout.LayoutParams(0, dpi(48), 1f).apply { leftMargin = dpi(6) })
-        col.addView(actions, lp(MATCH, WRAP, 12))
-        // Subscription panel management
-val (panelCard, panelBody) = Kit.card(this, "Subscription panels", Icon.SERVERS, subtitle = "Xray and WireGuard accounts")
+        col.addView(actions, lp(MATCH, WRAP, 10))
 
-fun addPanelStatus(name: String, username: String, connected: Boolean) {
+        # Subscription panel management section
+        val (panelCard, panelBody) = Kit.card(this, "Subscription panels", Icon.SERVERS, subtitle = "Xray and WireGuard accounts")
+
+        fun addPanelStatus(name: String, username: String, connected: Boolean) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dpi(8), 0, dpi(8))
+            }
+
+            val info = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+            }
+
+            info.addView(
+                tv(name, 12f, Palette.text, 1)
+            )
+
+            info.addView(
+                tv(
+                    if (connected) "Connected · $username" else "Not connected",
+                    10f,
+                    if (connected) Palette.mint else Palette.muted,
+                    0
+                )
+            )
+
+            row.addView(info, LinearLayout.LayoutParams(0, WRAP, 1f))
+
+            row.addView(Kit.pill(this, if (connected) "CONNECTED" else "OFFLINE", if (connected) Palette.mint else Palette.muted))
+
+            panelBody.addView(row, lp(MATCH, WRAP))
+        }
+
+        addPanelStatus(
+            "PasarGuard · Xray",
+            pasarguardUsername,
+            pasarguardToken.isNotBlank()
+        )
+
+        addPanelStatus(
+            "AliPanel · WireGuard",
+            alipanelUsername,
+            alipanelToken.isNotBlank()
+        )
+
+        if (pasarguardToken.isBlank()) {
+            panelBody.addView(
+                ghostButton("Add Xray Profile") {
+                    openPanelLogin("pasarguard")
+                },
+                lp(MATCH, dpi(44), 6)
+            )
+        }
+
+        if (alipanelToken.isBlank()) {
+            panelBody.addView(
+                ghostButton("Add WireGuard Profile") {
+                    openPanelLogin("alipanel")
+                },
+                lp(MATCH, dpi(44), 6)
+            )
+        }
+
+        col.addView(panelCard, lp(MATCH, WRAP, 12))
+        if (clientMode && token.isBlank()) {
+            # No panel account: hide the account/subscription cards instead of showing empty placeholders.
+            sub.visibility = View.GONE
+            actions.visibility = View.GONE
+            panelCard.visibility = View.GONE
+            val (clientCard, clientBody) = Kit.card(this, "Client mode", Icon.PROFILE, subtitle = "Using TIREXNET without a panel account")
+            clientBody.addView(Kit.noteCard(this, "Add your own configs with Paste, File or Manual entry. Account, subscription and panel features need a panel login."), lp(MATCH, WRAP, 6))
+            clientBody.addView(ghostButton("Sign in to a panel") { openPanelLogin(selectedLoginPanelId) }, lp(MATCH, dpi(44), 8))
+            col.addView(clientCard, lp(MATCH, WRAP, 12))
+        }
+
+        return sv
+    }
+
+    private fun infoRow(subBody: LinearLayout, label: String): View {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dpi(6), 0, dpi(6)) }
+        row.addView(tv(label, 11f, Palette.muted, 1).apply { letterSpacing = 0.14f }, lp(WRAP, WRAP, 6))
+        row.addView(tv("—", 12f, Palette.text, 1).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, lp(0, WRAP, 1f))
+        return row
+    }
+
+addPanelStatus(name: String, username: String, connected: Boolean) {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -3142,15 +3200,11 @@ private fun buildLogin(): View {
             setOnClickListener { showLoginPanelPicker() }
         }
         card.addView(loginPanelLabel, lp(MATCH, dpi(46)))
-        // DS v2: explicit field labels above inputs (hint remains as placeholder).
-        card.addView(tv("USERNAME", 9f, Palette.muted, 1).apply { letterSpacing = 0.16f }, lp(MATCH, WRAP, 14, 0, 4, 0))
-        card.addView(usernameInput!!, lp(MATCH, dpi(54), 4))
-        card.addView(tv("PASSWORD", 9f, Palette.muted, 1).apply { letterSpacing = 0.16f }, lp(MATCH, WRAP, 12, 0, 4, 0))
-        card.addView(passwordInput!!, lp(MATCH, dpi(54), 4))
+        card.addView(usernameInput!!, lp(MATCH, dpi(54), 10))
+        card.addView(passwordInput!!, lp(MATCH, dpi(54), 10))
         if (registerMode) {
-            card.addView(tv("CONFIRM PASSWORD", 9f, Palette.muted, 1).apply { letterSpacing = 0.16f }, lp(MATCH, WRAP, 12, 0, 4, 0))
             confirmInput = field("Confirm password", true)
-            card.addView(confirmInput!!, lp(MATCH, dpi(54), 4))
+            card.addView(confirmInput!!, lp(MATCH, dpi(54), 10))
         }
         val btn = primaryButton(if (registerMode) "Create account" else "Sign in") { if (registerMode) register() else login() }
         loginButton = btn
@@ -3172,24 +3226,24 @@ private fun buildLogin(): View {
         if (!addingPanelLogin && token.isBlank()) {
             // Pushes the button to the very bottom on tall screens; on small screens the page simply scrolls.
             col.addView(View(this), LinearLayout.LayoutParams(MATCH, 0, 1f))
-            // DS v2: client-mode entry is its own card surface (was: divider + loose button/text).
-            val clientCard = GlassCard(this, 18f, pad = 16)
-            val clientBtn = tv("USE AS CLIENT", 14f, Palette.cyan, 2).apply {
-                gravity = Gravity.CENTER
-                letterSpacing = 0.12f
-                minHeight = dpi(54)
-                background = Palette.glass(this@MainActivity, 16f, Palette.strokeActive, Palette.withAlpha(Palette.cyan, 30), Palette.withAlpha(Palette.violet, 24))
-                isClickable = true
-                contentDescription = "USE AS CLIENT"
-                setOnClickListener { enterClientMode() }
-                pressable(0.97f)
-            }
-            clientCard.addView(clientBtn, lp(MATCH, dpi(54)))
-            clientCard.addView(
-                tv("بدون حساب پنل وارد شو و کانفیگ‌های خودت را اضافه کن. هیچ کانفیگی به‌طور خودکار ساخته نمی‌شود.", 10.5f, Palette.dim, 0).apply { gravity = Gravity.CENTER },
-                lp(MATCH, WRAP, 8, 0, 8, 8)
+            col.addView(Kit.divider(this), lp(MATCH, dpi(1), 18, 0, 24, 24))
+            col.addView(
+                tv("USE AS CLIENT", 14f, Palette.cyan, 2).apply {
+                    gravity = Gravity.CENTER
+                    letterSpacing = 0.12f
+                    minHeight = dpi(54)
+                    background = Palette.glass(this@MainActivity, 16f, Palette.strokeActive, Palette.withAlpha(Palette.cyan, 30), Palette.withAlpha(Palette.violet, 24))
+                    isClickable = true
+                    contentDescription = "USE AS CLIENT"
+                    setOnClickListener { enterClientMode() }
+                    pressable(0.97f)
+                },
+                lp(MATCH, dpi(54), 0, 0, 0, 0)
             )
-            col.addView(clientCard, lp(MATCH, WRAP, 16))
+            col.addView(
+                tv("بدون حساب پنل وارد شو و کانفیگ‌های خودت را اضافه کن. هیچ کانفیگی به‌طور خودکار ساخته نمی‌شود.", 10.5f, Palette.dim, 0).apply { gravity = Gravity.CENTER },
+                lp(MATCH, WRAP, 8, 24)
+            )
         }
         return sv
     }
