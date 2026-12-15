@@ -11,7 +11,9 @@ import java.io.IOException
  * Never put server logins (SSH/panel passwords) in the app: anyone can unpack an APK.
  */
 object ApiConfig {
-    const val IRAN_BASE = "https://netherrap.extraservices.ir"
+    // :8444 = nginx TLS vhost in front of the backend on this host.
+    // :443 is owned by Xray and does not answer HTTPS API requests.
+    const val IRAN_BASE = "https://netherrap.extraservices.ir:8444"
     const val WORKER_BASE = ""
 
     /** After a network failure the Iranian server is skipped for this long, so every request does not wait for its timeout. */

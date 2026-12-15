@@ -152,7 +152,10 @@ class MainActivity : Activity() {
     private class PingHolder(val text: TextView, val button: FrameLayout, val spinner: ProgressBar, val icon: IconView)
     private enum class ServersState { IDLE, LOADING, ERROR, READY }
 
-    private val api = "https://netherrap.extraservices.ir"
+    // Port 443 on this host is Xray (hangs for HTTPS API); the nginx TLS vhost
+    // on 8444 proxies to the same backend (127.0.0.1:18788) with a valid
+    // Let's Encrypt cert for this hostname. See design/DESIGN.md notes.
+    private val api = "https://netherrap.extraservices.ir:8444"
     private val io = Executors.newSingleThreadExecutor()
     private val packageExecutor = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
