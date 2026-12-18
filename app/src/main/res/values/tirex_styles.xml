@@ -1,21 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- App window theme: ink canvas behind the first frame (no white flash), citron accent. -->
+    <style name="Theme.Tirex" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tirex_ink</item>
+        <item name="android:colorAccent">@color/tirex_citron</item>
+        <item name="android:colorPrimary">@color/tirex_ink</item>
+        <item name="android:colorPrimaryDark">@color/tirex_ink</item>
+        <item name="android:textColorPrimary">#1A1A1A</item>
+        <item name="android:textColorSecondary">#404139</item>
+    </style>
+
     <!-- Used by every AlertDialog in the app so no dialog keeps the stock Android look. -->
     <style name="TirexDialogDark" parent="@android:style/Theme.Material.Dialog.Alert">
         <item name="android:windowBackground">@drawable/tirex_dialog_bg_dark</item>
-        <item name="android:colorAccent">#3797F4</item>
-        <item name="android:textColorPrimary">#F4F8FF</item>
-        <item name="android:textColorSecondary">#A9BCD2</item>
-        <item name="android:textColorAlertDialogListItem">#F4F8FF</item>
+        <item name="android:colorAccent">#D8568C</item>
+        <item name="android:textColorPrimary">#E8E8E2</item>
+        <item name="android:textColorSecondary">#B3B5AC</item>
+        <item name="android:textColorAlertDialogListItem">#E8E8E2</item>
         <item name="android:windowMinWidthMajor">92%</item>
         <item name="android:windowMinWidthMinor">92%</item>
     </style>
     <style name="TirexDialogLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
         <item name="android:windowBackground">@drawable/tirex_dialog_bg_light</item>
-        <item name="android:colorAccent">#196FCD</item>
-        <item name="android:textColorPrimary">#15273B</item>
-        <item name="android:textColorSecondary">#536981</item>
-        <item name="android:textColorAlertDialogListItem">#15273B</item>
+        <item name="android:colorAccent">#8E2554</item>
+        <item name="android:textColorPrimary">#1A1A1A</item>
+        <item name="android:textColorSecondary">#404139</item>
+        <item name="android:textColorAlertDialogListItem">#1A1A1A</item>
         <item name="android:windowMinWidthMajor">92%</item>
         <item name="android:windowMinWidthMinor">92%</item>
     </style>

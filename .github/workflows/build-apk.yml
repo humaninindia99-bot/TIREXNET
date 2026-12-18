@@ -1,7 +1,8 @@
 name: TIREXNET Android Build (Full SlipNet Runtime)
 
+# Manual only (Run workflow): builds Release + Debug when the signing secrets exist. Pushes are built by debug-apk.yml,
+# so a push no longer produces two Android builds.
 on:
-  push:
   workflow_dispatch:
 
 permissions:

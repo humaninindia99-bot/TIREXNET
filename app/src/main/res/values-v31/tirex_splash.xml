@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Android 12+ system splash: ink background with the citron mark. -->
+    <style name="Theme.Tirex" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/tirex_ink</item>
+        <item name="android:colorAccent">@color/tirex_citron</item>
+        <item name="android:colorPrimary">@color/tirex_ink</item>
+        <item name="android:colorPrimaryDark">@color/tirex_ink</item>
+        <item name="android:textColorPrimary">#1A1A1A</item>
+        <item name="android:textColorSecondary">#404139</item>
+        <item name="android:windowSplashScreenBackground">@color/tirex_ink</item>
+        <item name="android:windowSplashScreenIconBackgroundColor">@color/tirex_citron</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/ic_launcher_foreground_v3</item>
+    </style>
+</resources>

@@ -1,10 +1,24 @@
 name: TIREXNET Debug APK (Full SlipNet Runtime)
 
+# The ONE automatic Android build: every push builds a single APK (TIREXNET-DEBUG-APK). Pushes that only touch the Windows
+# client or the design notes do not start it. build-apk.yml (Release + Debug) is manual-only so pushes never build twice.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Publish a signed Release APK to GitHub Releases under this tag (for example v3.4.0). Leave empty for a normal debug build.'
+        required: false
+        default: ''
+        type: string
   push:
-    branches:
-      - main
+    paths-ignore:
+      - 'windows/**'
+      - 'design/**'
+      - '.github/workflows/build-windows.yml'
+
+concurrency:
+  group: tirexnet-android-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -13,6 +27,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: write   # only used by the "Publish GitHub Release" step
     env:
       # Debug-only pipeline: never assembles or uploads a Release APK,
       # and never touches release-signing secrets/configuration.
@@ -267,6 +283,16 @@ jobs:
           echo "Using Go:                           $WANT_GO"
 
           echo "version=$WANT_GO" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Go build and module caches
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: tirex-go-${{ runner.os }}-v1
+          restore-keys: |
+            tirex-go-${{ runner.os }}-
 
       - name: Setup Go for SlipNet and Xray
         uses: actions/setup-go@v6
@@ -563,6 +589,18 @@ jobs:
           ref: v1.9.38
           path: .native-src/mhrv
 
+      - name: Cache Cargo registry, git deps and cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/cargo-ndk
+            ~/.cargo/registry
+            ~/.cargo/git
+            .native-src/mhrv/target
+          key: tirex-cargo-${{ runner.os }}-mhrv-v1.9.38
+          restore-keys: |
+            tirex-cargo-${{ runner.os }}-
+
       - name: Build MHRV Android native library
         shell: bash
         run: |
@@ -571,7 +609,7 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
 
           rustup target add aarch64-linux-android
-          cargo install cargo-ndk --locked
+          command -v cargo-ndk >/dev/null || cargo install cargo-ndk --locked
 
           cd .native-src/mhrv
 
@@ -849,3 +887,56 @@ jobs:
           name: TIREXNET-SOURCE-NOTICES
           path: dist-source-notices/
           if-no-files-found: error
+
+      - name: Build signed Release APK
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle --no-daemon --stacktrace assembleRelease
+          test -s app/build/outputs/apk/release/app-release.apk
+          APK="app/build/outputs/apk/release/app-release.apk"
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort -V | tail -n 1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n 1)"
+          "$AAPT2" dump badging "$APK" | head -n 3
+          "$APKSIGNER" verify --verbose "$APK" | head -n 6
+          if "$AAPT2" dump xmltree "$APK" --file AndroidManifest.xml | grep -q 'debuggable.*0xffffffff'; then
+            echo "::error::The Release APK is debuggable."; exit 1
+          fi
+          python3 - "$APK" <<'PYREL'
+          import sys, zipfile
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = z.namelist()
+              assert "lib/arm64-v8a/libgojni.so" in names, "libgojni.so missing from the Release APK"
+              dex = [n for n in names if n.startswith("classes") and n.endswith(".dex")]
+              assert any(b"netherrap.extraservices.ir:8444" in z.read(n) for n in dex), "API endpoint missing from the Release APK"
+              print("Release APK verified.")
+          PYREL
+
+      - name: Publish GitHub Release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          mkdir -p release-out
+          cp app/build/outputs/apk/release/app-release.apk "release-out/TIREXNET-${VERSION}.apk"
+          (cd release-out && sha256sum "TIREXNET-${VERSION}.apk" > "TIREXNET-${VERSION}.apk.sha256")
+          cat "release-out/TIREXNET-${VERSION}.apk.sha256"
+          NOTES="TIREXNET ${VERSION} for Android (arm64-v8a).
+
+          - New Paper & Burgundy interface with a new icon set
+          - WireGuard / AmneziaWG: connects as soon as the tunnel is up, resolves the server name first, accepts more config formats
+          - Share the connection over the phone hotspot (Settings, Share over hotspot)
+          - Fixed signing key: install this APK over the previous one to update
+
+          Signed with the TIREXNET project key. SHA-256 is attached."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-out/* --clobber
+          else
+            gh release create "$TAG" release-out/* --target "${{ github.sha }}" --title "TIREXNET ${VERSION}" --notes "$NOTES"
+          fi
+          echo "Published release $TAG"

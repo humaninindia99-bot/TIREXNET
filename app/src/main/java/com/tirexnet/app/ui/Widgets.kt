@@ -4,12 +4,12 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
-import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.os.SystemClock
 import android.view.View
@@ -19,6 +19,7 @@ import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
+/** Flat solid surface with a hairline (the former "glass" card). */
 open class GlassCard(
     ctx: Context,
     radius: Float = 20f,
@@ -33,33 +34,43 @@ open class GlassCard(
     }
 }
 
-/** Shimmering placeholder shown while configurations load. */
+/** Quiet shimmer placeholder shown while configurations load. Static when animations are off. */
 class SkeletonView(ctx: Context, private val radiusDp: Float = 18f) : View(ctx) {
-    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(20, 120, 170, 230) }
+    private val base = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.bg1 }
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = ctx.dp(2f); color = Palette.strokeSoft
+    }
     private val shine = Paint(Paint.ANTI_ALIAS_FLAG)
     private val m = Matrix()
     private var shader: LinearGradient? = null
     private val rect = RectF()
+    private val inset = RectF()
     private var windowVisible = true
+    private val still = Motion.reduced(ctx)
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        val hi = Palette.withAlpha(Palette.ice, if (Palette.dark) 26 else 40)
         shader = LinearGradient(
             0f, 0f, w.toFloat(), 0f,
-            intArrayOf(Color.argb(0, 150, 220, 255), Color.argb(54, 150, 220, 255), Color.argb(0, 150, 220, 255)),
+            intArrayOf(Color.TRANSPARENT, hi, Color.TRANSPARENT),
             floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
         )
         shine.shader = shader
         rect.set(0f, 0f, w.toFloat(), h.toFloat())
+        inset.set(rect); inset.inset(dpf(0.5f), dpf(0.5f))
     }
 
     override fun onDraw(c: Canvas) {
-        val r = dpf(radiusDp)
-        c.drawRoundRect(rect, r, r, base)
-        val phase = (SystemClock.uptimeMillis() % 1400L) / 1400f
-        m.setTranslate(-width + phase * width * 2f, 0f)
-        shader?.setLocalMatrix(m)
-        c.drawRoundRect(rect, r, r, shine)
-        if (isAttachedToWindow && windowVisible) postInvalidateDelayed(33)
+        val r = Palette.snapRadius(radiusDp).let { dpf(it) }
+        c.drawRoundRect(inset, r, r, base)
+        if (!still) {
+            val phase = (SystemClock.uptimeMillis() % 1500L) / 1500f
+            m.setTranslate(-width + phase * width * 2f, 0f)
+            shader?.setLocalMatrix(m)
+            c.drawRoundRect(inset, r, r, shine)
+        }
+        c.drawRoundRect(inset, r, r, edge)
+        if (!still && isAttachedToWindow && windowVisible) postInvalidateDelayed(33)
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
@@ -69,45 +80,56 @@ class SkeletonView(ctx: Context, private val radiusDp: Float = 18f) : View(ctx) 
     }
 }
 
-/** Custom empty-state graphic: orbits, satellites and a server glyph. Static, so it costs nothing. */
+/** Empty-state illustration: dotted orbit around an outlined server tile. Static, costs nothing. */
 class EmptyArt(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val box = RectF()
 
     override fun onDraw(c: Canvas) {
-        val cx = width / 2f; val cy = height / 2f; val R = min(width, height) / 2f
-        c.save(); c.translate(cx, cy)
+        val cx = width / 2f; val cy = height / 2f; val r0 = min(width, height) / 2f
         p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
-        val radii = floatArrayOf(0.34f, 0.56f, 0.78f, 0.98f)
+        // dotted orbits
+        val radii = floatArrayOf(0.62f, 0.98f)
         for (i in radii.indices) {
-            p.strokeWidth = dpf(1f); p.color = Palette.withAlpha(Palette.cyan, 70 - i * 14)
-            c.drawCircle(0f, 0f, R * radii[i], p)
+            p.strokeWidth = dpf(1.2f)
+            p.color = Palette.withAlpha(Palette.muted, 90 - i * 30)
+            p.pathEffect = DashPathEffect(floatArrayOf(dpf(1.5f), dpf(7f)), 0f)
+            c.drawCircle(cx, cy, r0 * radii[i], p)
         }
-        val dots = listOf(Pair(0.56f, 35.0), Pair(0.78f, 160.0), Pair(0.98f, 285.0), Pair(0.34f, 235.0))
+        p.pathEffect = null
+        // satellite dots
         p.style = Paint.Style.FILL
+        val dots = listOf(Pair(0.98f, 38.0), Pair(0.62f, 200.0), Pair(0.98f, 285.0))
         for ((i, d) in dots.withIndex()) {
             val a = Math.toRadians(d.second)
-            val rr = R * d.first
-            val px = (cos(a) * rr).toFloat(); val py = (sin(a) * rr).toFloat()
-            p.color = Palette.withAlpha(if (i % 2 == 0) Palette.cyan else Palette.violet, 60)
-            c.drawCircle(px, py, dpf(7f), p)
-            p.color = if (i % 2 == 0) Palette.cyan else Palette.violet
-            c.drawCircle(px, py, dpf(3f), p)
+            p.color = if (i == 0) Palette.accent else Palette.dim
+            c.drawCircle(cx + (cos(a) * r0 * d.first).toFloat(), cy + (sin(a) * r0 * d.first).toFloat(), dpf(if (i == 0) 4f else 3f), p)
         }
-        p.style = Paint.Style.STROKE; p.strokeJoin = Paint.Join.ROUND
-        val s = R * 0.17f
-        p.strokeWidth = s * 0.5f; p.color = Palette.withAlpha(Palette.cyan, 50)
-        Icons.draw(c, Icon.SERVERS, s, p)
-        p.strokeWidth = s * 0.17f; p.color = Palette.ice
-        Icons.draw(c, Icon.SERVERS, s, p)
-        c.restore()
+        // server tile
+        val w = r0 * 0.62f; val h = r0 * 0.5f
+        box.set(cx - w / 2f, cy - h / 2f, cx + w / 2f, cy + h / 2f)
+        p.style = Paint.Style.FILL; p.color = Palette.bg1
+        c.drawRoundRect(box, dpf(12f), dpf(12f), p)
+        p.style = Paint.Style.STROKE; p.strokeWidth = dpf(1.6f); p.color = Palette.ice
+        c.drawRoundRect(box, dpf(12f), dpf(12f), p)
+        p.strokeWidth = dpf(1.4f); p.color = Palette.withAlpha(Palette.ice, 120)
+        val y1 = cy - h * 0.12f; val y2 = cy + h * 0.2f
+        c.drawLine(box.left + w * 0.18f, cy, box.right - w * 0.18f, cy, p)
+        p.style = Paint.Style.FILL; p.color = Palette.accent
+        c.drawCircle(box.left + w * 0.24f, y1 - h * 0.1f, dpf(2.4f), p)
+        c.drawCircle(box.left + w * 0.24f, y2 + h * 0.02f, dpf(2.4f), p)
     }
 }
 
-/** Circular usage meter with an animated sweep. */
+/**
+ * Circular usage meter: a tick ring (60 ticks, lit up to the used fraction) around a solid arc.
+ * Flat accent; turns saffron past 70% and coral past 90%. The centre uses a monospace face.
+ */
 class UsageRing(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val big = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Fonts.face(ctx, 4) }
+    private val small = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; typeface = Fonts.face(ctx, 1) }
     private val rect = RectF()
-    private var sweep: Shader? = null
     private var shown = 0f
     private var hasFraction = false
     private var anim: ValueAnimator? = null
@@ -119,6 +141,7 @@ class UsageRing(ctx: Context) : View(ctx) {
         hasFraction = fraction != null
         val target = (fraction ?: 0f).coerceIn(0f, 1f)
         anim?.cancel()
+        if (Motion.reduced(context)) { shown = target; invalidate(); return }
         anim = ValueAnimator.ofFloat(shown, target).apply {
             duration = 800
             interpolator = DecelerateInterpolator()
@@ -128,50 +151,60 @@ class UsageRing(ctx: Context) : View(ctx) {
         invalidate()
     }
 
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        sweep = SweepGradient(w / 2f, h / 2f, intArrayOf(Palette.cyan, Palette.blue, Palette.violet, Palette.cyan), null)
-    }
-
     override fun onDraw(c: Canvas) {
         val cx = width / 2f; val cy = height / 2f
-        val w = dpf(10f)
-        val r = min(width, height) / 2f - w
+        val half = min(width, height) / 2f
+        val tickOuter = half - dpf(2f)
+        val tickInner = tickOuter - dpf(7f)
+        val lit = if (hasFraction) shown else 0f
+        val tone = when {
+            lit >= 0.9f -> Palette.red
+            lit >= 0.7f -> Palette.amber
+            else -> Palette.accent
+        }
+        // tick ring
+        p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = dpf(1.8f)
+        for (i in 0 until 60) {
+            val a = Math.toRadians(i * 6.0 - 90.0)
+            val on = hasFraction && (i + 0.5f) / 60f <= lit
+            p.color = if (on) tone else Palette.strokeSoft
+            c.drawLine(
+                cx + (cos(a) * tickInner).toFloat(), cy + (sin(a) * tickInner).toFloat(),
+                cx + (cos(a) * tickOuter).toFloat(), cy + (sin(a) * tickOuter).toFloat(), p
+            )
+        }
+        // arc
+        val w = dpf(9f)
+        val r = tickInner - dpf(12f) - w / 2f
         rect.set(cx - r, cy - r, cx + r, cy + r)
-        p.style = Paint.Style.STROKE; p.strokeCap = Paint.Cap.ROUND
-        p.shader = null; p.strokeWidth = w; p.color = Color.argb(34, 150, 200, 255)
+        p.strokeWidth = w
+        p.color = Palette.bg2
         c.drawCircle(cx, cy, r, p)
-        if (hasFraction && shown > 0.002f) {
-            c.save(); c.rotate(-90f, cx, cy)
-            p.shader = sweep
-            p.strokeWidth = w
-            c.drawArc(rect, 0f, 360f * shown, false, p)
-            c.restore(); p.shader = null
+        if (hasFraction && shown > 0.004f) {
+            p.color = tone
+            c.drawArc(rect, -90f, 360f * shown, false, p)
         }
-        val big = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Palette.text; textAlign = Paint.Align.CENTER; textSize = dpf(20f)
-            typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        }
-        c.drawText(center, cx, cy + dpf(2f), big)
-        val small = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Palette.muted; textAlign = Paint.Align.CENTER; textSize = dpf(10.5f)
-        }
-        c.drawText(sub, cx, cy + dpf(20f), small)
+        big.color = Palette.text; big.textSize = dpf(24f)
+        c.drawText(center, cx, cy + dpf(6f), big)
+        small.color = Palette.muted; small.textSize = dpf(10.5f)
+        c.drawText(sub, cx, cy + dpf(26f), small)
     }
 
     override fun onDetachedFromWindow() { anim?.cancel(); super.onDetachedFromWindow() }
 }
 
-/** Slim gradient progress bar. */
+/** Slim flat progress bar (saffron past 70%, coral past 90%). */
 class LinearMeter(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private var shown = 0f
     private var anim: ValueAnimator? = null
-    private var shader: Shader? = null
 
     fun set(fraction: Float) {
+        val target = fraction.coerceIn(0f, 1f)
         anim?.cancel()
-        anim = ValueAnimator.ofFloat(shown, fraction.coerceIn(0f, 1f)).apply {
+        if (Motion.reduced(context)) { shown = target; invalidate(); return }
+        anim = ValueAnimator.ofFloat(shown, target).apply {
             duration = 700
             interpolator = DecelerateInterpolator()
             addUpdateListener { shown = it.animatedValue as Float; invalidate() }
@@ -179,20 +212,15 @@ class LinearMeter(ctx: Context) : View(ctx) {
         }
     }
 
-    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        shader = LinearGradient(0f, 0f, w.toFloat(), 0f, Palette.cyan, Palette.violet, Shader.TileMode.CLAMP)
-    }
-
     override fun onDraw(c: Canvas) {
         val r = height / 2f
-        p.shader = null; p.style = Paint.Style.FILL; p.color = Color.argb(34, 150, 200, 255)
+        p.style = Paint.Style.FILL; p.color = Palette.bg2
         rect.set(0f, 0f, width.toFloat(), height.toFloat())
         c.drawRoundRect(rect, r, r, p)
         if (shown > 0.004f) {
-            p.shader = shader
+            p.color = when { shown >= 0.9f -> Palette.red; shown >= 0.7f -> Palette.amber; else -> Palette.accent }
             rect.set(0f, 0f, (width * shown).coerceAtLeast(height.toFloat()), height.toFloat())
             c.drawRoundRect(rect, r, r, p)
-            p.shader = null
         }
     }
 

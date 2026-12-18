@@ -3,20 +3,25 @@ package com.tirexnet.app.ui
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.Shader
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
-import android.view.animation.DecelerateInterpolator
+import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 
 enum class OrbState { DISCONNECTED, CONNECTING, CONNECTED, DISCONNECTING, FAILED, PERMISSION }
 
-/** A soft, Psiphon-inspired gradient globe used as the main connection visual. */
+/**
+ * The "signal dial": a solid power disc inside a ring of 72 ticks.
+ *  - Disconnected: quiet outlined disc, dim ticks (fully static, zero redraws).
+ *  - Connecting / disconnecting: saffron tick sweep rotates around the dial.
+ *  - Connected: disc fills with the accent, every tick is lit, two sonar rings expand outward.
+ *  - Failed: coral ticks + outline. Permission: saffron outline.
+ * No gradients, glows or blurs. Honours the system "remove animations" setting.
+ */
 class ConnectOrb(ctx: Context) : View(ctx) {
     var onToggle: (() -> Unit)? = null
 
@@ -24,6 +29,7 @@ class ConnectOrb(ctx: Context) : View(ctx) {
         set(value) {
             if (field == value) return
             field = value
+            contentDescription = describe(value)
             invalidate()
         }
 
@@ -31,94 +37,111 @@ class ConnectOrb(ctx: Context) : View(ctx) {
     private val oval = RectF()
     private var pressScale = 1f
     private var pressAnimator: ValueAnimator? = null
-    private var pulseAnimator: ValueAnimator? = null
-    private var pulse = 0f
     private var visibleOnWindow = true
+    private val still = Motion.reduced(ctx)
 
     init {
-        contentDescription = "Connection status"
+        contentDescription = describe(state)
         isFocusable = true
-        pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = 5200L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = DecelerateInterpolator()
-            addUpdateListener { pulse = it.animatedValue as Float; invalidate() }
-            start()
-        }
     }
 
-    private fun colors(): IntArray = when (state) {
-        OrbState.CONNECTED -> intArrayOf(Color.rgb(159, 213, 204), Color.rgb(194, 213, 230), Color.rgb(181, 190, 222))
-        OrbState.CONNECTING -> intArrayOf(Color.rgb(167, 193, 228), Color.rgb(224, 199, 204), Color.rgb(246, 183, 126))
-        OrbState.DISCONNECTING -> intArrayOf(Color.rgb(179, 195, 225), Color.rgb(218, 202, 211), Color.rgb(239, 190, 150))
-        OrbState.FAILED, OrbState.PERMISSION -> intArrayOf(Color.rgb(194, 184, 207), Color.rgb(228, 188, 182), Color.rgb(238, 169, 151))
-        OrbState.DISCONNECTED -> intArrayOf(Color.rgb(177, 190, 222), Color.rgb(218, 202, 210), Color.rgb(247, 181, 119))
+    private fun describe(s: OrbState) = when (s) {
+        OrbState.CONNECTED -> "Connection is on. Double tap to disconnect."
+        OrbState.CONNECTING -> "Connecting"
+        OrbState.DISCONNECTING -> "Disconnecting"
+        OrbState.FAILED -> "Connection failed. Double tap to try again."
+        OrbState.PERMISSION -> "VPN permission needed. Double tap to continue."
+        OrbState.DISCONNECTED -> "Connection is off. Double tap to connect."
     }
+
+    private fun tone(): Int = when (state) {
+        OrbState.CONNECTED -> Palette.accent
+        OrbState.CONNECTING, OrbState.DISCONNECTING, OrbState.PERMISSION -> Palette.amber
+        OrbState.FAILED -> Palette.red
+        OrbState.DISCONNECTED -> Palette.dim
+    }
+
+    private fun animating() = !still && (state == OrbState.CONNECTED || state == OrbState.CONNECTING || state == OrbState.DISCONNECTING)
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val side = min(width, height).toFloat()
         if (side <= 0f) return
-        val radius = side * 0.405f * pressScale
         val cx = width / 2f
         val cy = height / 2f
-        val breathe = 1f + 0.012f * sin(pulse * Math.PI * 2.0).toFloat()
+        val t = SystemClock.uptimeMillis()
+        val tone = tone()
+        val ticks = 72
+        val outer = side * 0.49f
+        val inner = outer - dpf(9f)
+        val discR = side * 0.29f * pressScale
 
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.scale(breathe, breathe)
-
-        // Warm/cool ambient halo, deliberately very soft on the light theme.
-        paint.shader = RadialGradient(
-            0f, radius * 0.13f, radius * 1.8f,
-            intArrayOf(Color.argb(40, 242, 174, 113), Color.argb(20, 153, 181, 226), Color.TRANSPARENT),
-            floatArrayOf(0.25f, 0.62f, 1f), Shader.TileMode.CLAMP
-        )
-        paint.style = Paint.Style.FILL
-        canvas.drawCircle(0f, 0f, radius * 1.8f, paint)
-
-        // Main pastel sphere: cool lavender at the top-right, warm orange at the lower-left.
-        val stop = colors()
-        paint.shader = RadialGradient(
-            radius * 0.50f, -radius * 0.54f, radius * 1.95f,
-            intArrayOf(stop[0], stop[1], stop[2], Color.rgb(238, 206, 185)),
-            floatArrayOf(0f, 0.47f, 0.79f, 1f), Shader.TileMode.CLAMP
-        )
-        oval.set(-radius, -radius, radius, radius)
-        canvas.drawOval(oval, paint)
-
-        // Very faint edge light gives the sphere depth without the old technical/radar rings.
-        paint.shader = RadialGradient(
-            -radius * 0.30f, -radius * 0.38f, radius * 1.25f,
-            intArrayOf(Color.argb(80, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawOval(oval, paint)
-
-        // Connection activity is communicated through a subtle rim rather than a large power glyph.
-        if (state == OrbState.CONNECTING || state == OrbState.DISCONNECTING) {
-            paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dpf(2.2f)
-            paint.color = Color.argb(100, 54, 125, 204)
-            canvas.drawOval(oval, paint)
-        } else if (state == OrbState.CONNECTED) {
-            paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dpf(2f)
-            paint.color = Color.argb(105, 35, 159, 120)
-            canvas.drawOval(oval, paint)
+        // ── tick ring ──
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        paint.strokeWidth = dpf(2f)
+        val sweepHead = ((t % 2400L) / 2400f) * ticks
+        for (i in 0 until ticks) {
+            val a = Math.toRadians(i * (360.0 / ticks) - 90.0)
+            val lit: Boolean
+            var alpha = 255
+            when (state) {
+                OrbState.CONNECTED -> { lit = true; alpha = 255 }
+                OrbState.CONNECTING, OrbState.DISCONNECTING -> {
+                    val d = ((sweepHead - i) % ticks + ticks) % ticks
+                    lit = d < 18f
+                    alpha = if (lit) (255 - (d / 18f * 215f)).toInt() else 255
+                }
+                OrbState.FAILED -> { lit = true; alpha = 200 }
+                else -> lit = false
+            }
+            paint.color = if (lit) Palette.withAlpha(tone, alpha) else Palette.strokeSoft
+            val r2 = if (lit) outer else outer - dpf(2f)
+            canvas.drawLine(
+                cx + (cos(a) * inner).toFloat(), cy + (sin(a) * inner).toFloat(),
+                cx + (cos(a) * r2).toFloat(), cy + (sin(a) * r2).toFloat(), paint
+            )
         }
 
-        canvas.restore()
-        paint.shader = null
-        paint.style = Paint.Style.FILL
+        // ── sonar rings (connected only) ──
+        if (state == OrbState.CONNECTED && !still) {
+            paint.strokeWidth = dpf(1.5f)
+            for (k in 0..1) {
+                val ph = (((t % 3600L) / 3600f) + k * 0.5f) % 1f
+                val rr = discR + (inner - dpf(6f) - discR) * ph
+                paint.color = Palette.withAlpha(Palette.accent, ((1f - ph) * 120f).toInt())
+                canvas.drawCircle(cx, cy, rr, paint)
+            }
+        }
 
-        if (isAttachedToWindow && visibleOnWindow) postInvalidateDelayed(45L)
+        // ── disc ──
+        paint.style = Paint.Style.FILL
+        paint.color = if (state == OrbState.CONNECTED) Palette.accent else Palette.bg1
+        canvas.drawCircle(cx, cy, discR, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dpf(1.5f)
+        paint.color = if (state == OrbState.CONNECTED) Palette.accent else if (state == OrbState.DISCONNECTED) Palette.strokeInk else tone
+        canvas.drawCircle(cx, cy, discR, paint)
+
+        // ── power glyph ──
+        canvas.save()
+        canvas.translate(cx, cy)
+        val gs = discR * 0.86f
+        paint.color = when (state) {
+            OrbState.CONNECTED -> Palette.onPrimary
+            OrbState.DISCONNECTED -> Palette.text
+            else -> tone
+        }
+        Icons.draw(canvas, Icon.POWER, gs, paint)
+        canvas.restore()
+
+        paint.style = Paint.Style.FILL
+        if (animating() && isAttachedToWindow && visibleOnWindow) postInvalidateOnAnimation()
     }
 
     private fun animatePress(target: Float) {
         pressAnimator?.cancel()
+        if (still) { pressScale = target; invalidate(); return }
         pressAnimator = ValueAnimator.ofFloat(pressScale, target).apply {
             duration = 150L
             addUpdateListener { pressScale = it.animatedValue as Float; invalidate() }
@@ -127,7 +150,7 @@ class ConnectOrb(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val radius = min(width, height) * 0.45f
+        val radius = min(width, height) * 0.46f
         val dx = event.x - width / 2f
         val dy = event.y - height / 2f
         val inside = dx * dx + dy * dy <= radius * radius
@@ -135,7 +158,7 @@ class ConnectOrb(ctx: Context) : View(ctx) {
             MotionEvent.ACTION_DOWN -> {
                 if (!inside) return false
                 parent?.requestDisallowInterceptTouchEvent(true)
-                animatePress(0.97f)
+                animatePress(0.96f)
                 return true
             }
             MotionEvent.ACTION_MOVE -> return true
@@ -167,7 +190,6 @@ class ConnectOrb(ctx: Context) : View(ctx) {
     }
 
     override fun onDetachedFromWindow() {
-        pulseAnimator?.cancel()
         pressAnimator?.cancel()
         super.onDetachedFromWindow()
     }

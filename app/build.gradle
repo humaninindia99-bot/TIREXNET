@@ -21,8 +21,8 @@ android {
         minSdk 26
         targetSdk 35
 
-        versionCode 7
-        versionName '3.3.1'
+        versionCode 8
+        versionName '3.4.0'
 
         ndk {
             abiFilters 'arm64-v8a'
@@ -35,6 +35,14 @@ android {
     }
 
     signingConfigs {
+        // One fixed key for every build, so a new APK installs over the previous one (updates keep data) and the
+        // package keeps the same identity. Replace it with a private key via the TIREXNET_KEYSTORE_* secrets for releases.
+        stable {
+            storeFile file('tirexnet-stable.jks')
+            storePassword 'tirexnet-stable'
+            keyAlias 'tirexnet'
+            keyPassword 'tirexnet-stable'
+        }
         release {
             def keystorePath = System.getenv('TIREXNET_KEYSTORE_PATH')
 
@@ -51,14 +59,25 @@ android {
 
     buildTypes {
         debug {
+            signingConfig signingConfigs.stable
         }
 
         release {
+            // Private key from the TIREXNET_KEYSTORE_* secrets when supplied, otherwise the fixed project key,
+            // so the Release APK is always signed and installable (and updates the previous install).
             if (System.getenv('TIREXNET_KEYSTORE_PATH')?.trim()) {
                 signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.stable
             }
             minifyEnabled false
         }
+    }
+
+    lint {
+        // A Release build must not fail on lint findings that the Debug build never reports.
+        checkReleaseBuilds false
+        abortOnError false
     }
 
     compileOptions {

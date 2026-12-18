@@ -117,21 +117,17 @@ object WireGuardImport {
     private fun value(raw: String, key: String): String? =
         Regex("(?im)^\\s*" + Regex.escape(key) + "\\s*=\\s*(.*?)\\s*$").find(raw)?.groupValues?.get(1)?.takeIf { it.isNotBlank() }
 
-    /** Returns a user-readable problem (never contains key material) or null when the profile is usable. */
+    /**
+     * Returns a user-readable problem (never contains key material) or null when the profile is usable.
+     * Deliberately as forgiving as the official WireGuard app: only a missing structure or a missing key blocks the import;
+     * everything else (MTU, keepalive, DNS, AllowedIPs, Endpoint, key spacing) is repaired when the tunnel starts.
+     */
     fun validate(raw: String): String? {
         val lower = raw.lowercase()
         if (!lower.contains("[interface]")) return "WireGuard file has no [Interface] section."
         if (!lower.contains("[peer]")) return "WireGuard file has no [Peer] section."
-        val priv = value(raw, "PrivateKey") ?: return "WireGuard file has no PrivateKey."
-        if (!keyRegex.matches(priv)) return "WireGuard PrivateKey is not a valid 32-byte base64 key."
-        if (value(raw, "Address") == null) return "WireGuard file has no Address."
-        val pub = value(raw, "PublicKey") ?: return "WireGuard file has no peer PublicKey."
-        if (!keyRegex.matches(pub)) return "WireGuard PublicKey is not a valid 32-byte base64 key."
-        value(raw, "PresharedKey")?.let { if (!keyRegex.matches(it)) return "WireGuard PresharedKey is not a valid 32-byte base64 key." }
-        if (value(raw, "Endpoint") == null) return "WireGuard file has no peer Endpoint."
-        if (value(raw, "AllowedIPs") == null) return "WireGuard file has no AllowedIPs."
-        value(raw, "MTU")?.let { m -> if (m.toIntOrNull()?.let { it in 576..9000 } != true) return "WireGuard MTU must be a number between 576 and 9000." }
-        value(raw, "PersistentKeepalive")?.let { k -> if (k != "off" && k.toIntOrNull()?.let { it in 0..65535 } != true) return "WireGuard PersistentKeepalive is not valid." }
+        if (value(raw, "PrivateKey") == null) return "WireGuard file has no PrivateKey."
+        if (value(raw, "PublicKey") == null) return "WireGuard file has no peer PublicKey."
         return null
     }
 

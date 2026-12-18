@@ -18,6 +18,7 @@ class SlideConnectControl(context: Context) : View(context) {
     var onSettings: (() -> Unit)? = null
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val thumbRect = android.graphics.RectF()
     private val track = RectF()
     private var dragging = false
     private var dragX = 0f
@@ -37,15 +38,20 @@ class SlideConnectControl(context: Context) : View(context) {
         track.set(trackLeft, cy - radius, trackRight, cy + radius)
 
         paint.style = Paint.Style.FILL
-        paint.color = if (Palette.dark) 0xFF263449.toInt() else 0xFFECEDEF.toInt()
-        canvas.drawRoundRect(track, radius, radius, paint)
+        paint.color = Palette.bg1
+        canvas.drawRoundRect(track, d(8f), d(8f), paint)
 
         val isConnected = state == OrbState.CONNECTED
         val active = state == OrbState.CONNECTING || state == OrbState.DISCONNECTING
         if (isConnected) {
-            paint.color = Palette.withAlpha(Palette.mint, if (Palette.dark) 52 else 38)
-            canvas.drawRoundRect(track, radius, radius, paint)
+            paint.color = Palette.withAlpha(Palette.accent, if (Palette.dark) 38 else 30)
+            canvas.drawRoundRect(track, d(8f), d(8f), paint)
         }
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = d(2f)
+        paint.color = Palette.stroke
+        canvas.drawRoundRect(track, d(8f), d(8f), paint)
+        paint.style = Paint.Style.FILL
 
         val thumbRadius = radius * 0.88f
         val minX = track.left + radius
@@ -54,13 +60,18 @@ class SlideConnectControl(context: Context) : View(context) {
         val x = if (dragging && !active) dragX.coerceIn(minX, maxX) else settled
         thumbX = x
 
-        paint.color = if (isConnected) Palette.mint else if (Palette.dark) 0xFFF9FBFF.toInt() else 0xFF050505.toInt()
-        canvas.drawCircle(x, cy, thumbRadius, paint)
+        paint.color = if (active) Palette.amber else Palette.accent
+        thumbRect.set(x - thumbRadius, cy - thumbRadius, x + thumbRadius, cy + thumbRadius)
+        canvas.drawRoundRect(thumbRect, d(6f), d(6f), paint)
+        val prevStyle = paint.style; val prevColor = paint.color
+        paint.style = Paint.Style.STROKE; paint.strokeWidth = d(2f); paint.color = Palette.stroke
+        canvas.drawRoundRect(thumbRect, d(6f), d(6f), paint)
+        paint.style = prevStyle; paint.color = prevColor
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = d(2.6f)
         paint.strokeCap = Paint.Cap.ROUND
         paint.strokeJoin = Paint.Join.ROUND
-        paint.color = if (isConnected) 0xFFFFFFFF.toInt() else if (Palette.dark) 0xFF111A29.toInt() else 0xFFFFFFFF.toInt()
+        paint.color = Palette.onPrimary
         val arrow = Path().apply {
             if (isConnected) {
                 moveTo(x + d(7f), cy - d(8f)); lineTo(x - d(2f), cy); lineTo(x + d(7f), cy + d(8f))
@@ -79,29 +90,26 @@ class SlideConnectControl(context: Context) : View(context) {
             OrbState.CONNECTING -> "Connecting…"
             OrbState.DISCONNECTING -> "Disconnecting…"
         }
-        paint.color = if (Palette.dark) 0xFFE7EDF6.toInt() else 0xFF25272B.toInt()
+        paint.color = if (isConnected) Palette.text else Palette.muted
         paint.textSize = d(13f)
-        paint.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
+        paint.typeface = Fonts.face(context, 1)
         paint.textAlign = Paint.Align.CENTER
         canvas.drawText(label, (track.left + track.right) / 2f + if (isConnected) -d(8f) else d(8f), cy + d(4.5f), paint)
 
         // Separate round settings button at the right, matching Psiphon's layout.
-        paint.color = if (Palette.dark) 0xFF111D30.toInt() else 0xFF050505.toInt()
-        canvas.drawCircle(gearCenter, cy, radius, paint)
-        paint.color = 0xFFFFFFFF.toInt()
+        thumbRect.set(gearCenter - radius, cy - radius, gearCenter + radius, cy + radius)
+        paint.style = Paint.Style.FILL
+        paint.color = Palette.bg1
+        canvas.drawRoundRect(thumbRect, d(8f), d(8f), paint)
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = d(2.1f)
-        paint.strokeCap = Paint.Cap.ROUND
-        val gr = d(8.5f)
-        canvas.drawCircle(gearCenter, cy, gr, paint)
-        for (i in 0 until 8) {
-            val a = Math.PI * i / 4.0
-            val x1 = gearCenter + kotlin.math.cos(a).toFloat() * d(10f)
-            val y1 = cy + kotlin.math.sin(a).toFloat() * d(10f)
-            val x2 = gearCenter + kotlin.math.cos(a).toFloat() * d(13f)
-            val y2 = cy + kotlin.math.sin(a).toFloat() * d(13f)
-            canvas.drawLine(x1, y1, x2, y2, paint)
-        }
+        paint.strokeWidth = d(2f)
+        paint.color = Palette.stroke
+        canvas.drawRoundRect(thumbRect, d(8f), d(8f), paint)
+        paint.color = Palette.ice
+        canvas.save()
+        canvas.translate(gearCenter, cy)
+        Icons.draw(canvas, Icon.GEAR, d(26f), paint)
+        canvas.restore()
         paint.style = Paint.Style.FILL
         paint.textAlign = Paint.Align.LEFT
     }
