@@ -22,6 +22,9 @@ public static class SystemProxy
 
     private static string BackupPath => Path.Combine(AppPaths.DataDir, "proxy-backup.json");
 
+    /// <summary>True while the Windows proxy still points at TIREXNET (a backup file exists until it is restored).</summary>
+    public static bool IsEnabledByUs => File.Exists(BackupPath);
+
     public static void Enable(int httpPort)
     {
         using var key = Registry.CurrentUser.OpenSubKey(KeyPath, true) ?? throw new EngineException("The Windows proxy settings are not accessible.");

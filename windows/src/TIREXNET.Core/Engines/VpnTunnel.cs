@@ -74,7 +74,8 @@ internal sealed class VpnTunnel
             if (!File.Exists(AppPaths.Tun2SocksExe)) throw new EngineException("tun2socks.exe is missing from the installation (engines\\tun2socks). Reinstall TIREXNET.");
             if (!File.Exists(AppPaths.WintunDll)) throw new EngineException("wintun.dll is missing next to tun2socks.exe (engines\\tun2socks). Reinstall TIREXNET; antivirus software may have removed it.");
             KillStaleTun2Socks();
-            var mtu = settings.Mtu > 0 ? settings.Mtu : 1500;
+            // 1400 (not 1500): leaves room for the proxy's own headers, so packets are not fragmented/dropped on weak or mobile links.
+            var mtu = settings.Mtu > 0 ? settings.Mtu : 1400;
             _tun = ManagedProcess.Start("tun2socks", AppPaths.Tun2SocksExe, BuildTun2SocksArgs(settings.SocksPort, mtu), AppPaths.Tun2SocksDir);
             _tun.OutputLine += l => Log.Info("[tun2socks] " + l);
             _tun.UnexpectedExit += code => RaiseFailed($"The tunnel process stopped unexpectedly (exit code {code}). {_tun?.LastLines()}");
@@ -197,7 +198,18 @@ internal sealed class VpnTunnel
             _routes.Add(entry);
             RunState.Save(new RunStateData { Routes = _routes.ToList(), TunActive = true });
         }
-        var r = await Cmd.RunAsync(Cmd.SystemExe("route.exe"), new[] { "add", dest, "mask", mask, gateway, "metric", metric.ToString(), "if", ifIndex.ToString() }).ConfigureAwait(false);
+        // Retry: on a weak / busy network the route table can reject the first attempt (or a stale entry from a crashed session is
+        // still there). Between attempts the old entry is removed, which does not depend on the Windows display language.
+        (int ExitCode, string Output) r = (1, "");
+        for (var attempt = 0; attempt < 3 && r.ExitCode != 0; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await Cmd.RunAsync(Cmd.SystemExe("route.exe"), new[] { "delete", dest, "mask", mask, gateway }).ConfigureAwait(false);
+                await Task.Delay(400).ConfigureAwait(false);
+            }
+            r = await Cmd.RunAsync(Cmd.SystemExe("route.exe"), new[] { "add", dest, "mask", mask, gateway, "metric", metric.ToString(), "if", ifIndex.ToString() }).ConfigureAwait(false);
+        }
         if (r.ExitCode != 0)
         {
             lock (_routes)

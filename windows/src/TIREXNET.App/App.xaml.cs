@@ -58,6 +58,7 @@ namespace TIREXNET.UI
             SessionEnding += (_, _) => { try { AppServices.Manager?.ShutdownBlocking(); } catch { /* best effort */ } };
 
             AppServices.Initialize();
+            ThemeManager.Apply(AppServices.Settings.Current.DarkTheme);
             var window = new MainWindow();
             MainWindow = window;
             var minimized = AppServices.Settings.Current.StartMinimized && !AutoConnect;

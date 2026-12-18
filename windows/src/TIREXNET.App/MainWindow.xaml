@@ -3,8 +3,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:TIREXNET.UI"
         Title="TIREXNET" Width="1120" Height="780" MinWidth="980" MinHeight="700"
-        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" Foreground="{StaticResource TextBrush}"
-        Background="{StaticResource Bg0}"
+        WindowStartupLocation="CenterScreen" FontFamily="Segoe UI" Foreground="{DynamicResource TextBrush}"
+        Background="{DynamicResource Bg0}"
         Closing="OnClosing" StateChanged="OnStateChanged" SourceInitialized="OnSourceInitialized" Loaded="OnWindowLoaded">
   <Window.Triggers>
     <!-- Ambient background: three soft blobs drift slowly (like AmbientBackground.kt) -->
@@ -28,39 +28,36 @@
     <!-- ======================================================= ambient background -->
     <Grid IsHitTestVisible="False" ClipToBounds="True">
       <Grid.Background>
-        <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-          <GradientStop Color="#0A0F1A" Offset="0" />
-          <GradientStop Color="#05070D" Offset="1" />
-        </LinearGradientBrush>
+        <SolidColorBrush Color="Transparent" />
       </Grid.Background>
-      <Ellipse Width="620" Height="620" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-160,-200,0,0">
+      <Ellipse Opacity="0" Width="620" Height="620" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-160,-200,0,0">
         <Ellipse.Fill>
           <RadialGradientBrush>
-            <GradientStop Color="#3837A0F4" Offset="0" />
-            <GradientStop Color="#0037A0F4" Offset="1" />
+            <GradientStop Color="#00000000" Offset="0" />
+            <GradientStop Color="#00000000" Offset="1" />
           </RadialGradientBrush>
         </Ellipse.Fill>
         <Ellipse.RenderTransform><TranslateTransform x:Name="Blob1T" /></Ellipse.RenderTransform>
       </Ellipse>
-      <Ellipse Width="700" Height="700" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-220,-260">
+      <Ellipse Opacity="0" Width="700" Height="700" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-220,-260">
         <Ellipse.Fill>
           <RadialGradientBrush>
-            <GradientStop Color="#38697ECD" Offset="0" />
-            <GradientStop Color="#00697ECD" Offset="1" />
+            <GradientStop Color="#00000000" Offset="0" />
+            <GradientStop Color="#00000000" Offset="1" />
           </RadialGradientBrush>
         </Ellipse.Fill>
         <Ellipse.RenderTransform><TranslateTransform x:Name="Blob2T" /></Ellipse.RenderTransform>
       </Ellipse>
-      <Ellipse Width="520" Height="520" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-120,120,0">
+      <Ellipse Opacity="0" Width="520" Height="520" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-120,120,0">
         <Ellipse.Fill>
           <RadialGradientBrush>
-            <GradientStop Color="#382B7BE1" Offset="0" />
-            <GradientStop Color="#002B7BE1" Offset="1" />
+            <GradientStop Color="#00000000" Offset="0" />
+            <GradientStop Color="#00000000" Offset="1" />
           </RadialGradientBrush>
         </Ellipse.Fill>
         <Ellipse.RenderTransform><TranslateTransform x:Name="Blob3T" /></Ellipse.RenderTransform>
       </Ellipse>
-      <Canvas x:Name="StarsCanvas" />
+      <Canvas x:Name="StarsCanvas" Visibility="Collapsed" />
     </Grid>
 
     <Grid>
@@ -70,35 +67,28 @@
       </Grid.ColumnDefinitions>
 
       <!-- ======================================================= glass navigation -->
-      <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="0,0,1,0">
+      <Border Grid.Column="0" Background="{DynamicResource SidebarBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="0,0,1,0">
         <DockPanel Margin="16,24,16,16">
           <StackPanel DockPanel.Dock="Top" Margin="8,0,0,26">
             <StackPanel Orientation="Horizontal">
-              <Grid Width="30" Height="30">
-                <Ellipse>
-                  <Ellipse.Fill>
-                    <RadialGradientBrush GradientOrigin="0.35,0.3">
-                      <GradientStop Color="#9FD5CC" Offset="0" />
-                      <GradientStop Color="#B1BEDE" Offset="0.7" />
-                      <GradientStop Color="#EECEB9" Offset="1" />
-                    </RadialGradientBrush>
-                  </Ellipse.Fill>
-                </Ellipse>
-              </Grid>
-              <TextBlock Text="TIREXNET" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
+              <Border Width="34" Height="34" CornerRadius="4" Background="{DynamicResource CyanBrush}">
+                <Path Width="20" Height="20" Stretch="Uniform" Fill="{DynamicResource OnPrimaryBrush}"
+                      Data="M7.9,7.6 L16.1,7.6 Q16.9,7.6 16.9,8.4 Q16.9,9.2 16.1,9.2 L12.9,9.2 L12.9,15.6 Q12.9,16.4 12,16.4 Q11.1,16.4 11.1,15.6 L11.1,9.2 L7.9,9.2 Q7.1,9.2 7.1,8.4 Q7.1,7.6 7.9,7.6 Z" />
+              </Border>
+              <TextBlock Text="TIREXNET" FontSize="20" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock Text="Windows edition" Style="{StaticResource Caption}" Margin="40,2,0,0" />
+            <TextBlock Text="WINDOWS EDITION" Style="{StaticResource Overline}" Margin="44,4,0,0" />
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Bottom">
-            <Border CornerRadius="12" Background="#14FFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1" Padding="12,8" Margin="0,0,0,10">
+            <Border CornerRadius="4" Background="{DynamicResource Bg1}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="2" Padding="12,8" Margin="0,0,0,10">
               <StackPanel Orientation="Horizontal">
-                <Ellipse x:Name="SideDot" Width="9" Height="9" Fill="{StaticResource DimBrush}" VerticalAlignment="Center" />
-                <TextBlock x:Name="SideStatus" Text="Offline" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="8,0,0,0" />
+                <Ellipse x:Name="SideDot" Width="9" Height="9" Fill="{DynamicResource DimBrush}" VerticalAlignment="Center" />
+                <TextBlock x:Name="SideStatus" Text="Offline" Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="8,0,0,0" />
               </StackPanel>
             </Border>
             <TextBlock x:Name="AdminBadge" Style="{StaticResource Caption}" Margin="6,0,0,4" />
-            <TextBlock x:Name="VersionText" Style="{StaticResource Caption}" Foreground="{StaticResource DimBrush}" Margin="6,0,0,0" />
+            <TextBlock x:Name="VersionText" Style="{StaticResource Caption}" Foreground="{DynamicResource DimBrush}" Margin="6,0,0,0" />
           </StackPanel>
 
           <StackPanel>
@@ -129,8 +119,8 @@
           <!-- hero (DS v2: orb inside one card surface) -->
           <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource GlassCard}" Padding="28,24" Margin="0,0,0,16">
           <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center">
-            <Border x:Name="StatusChip" HorizontalAlignment="Center" CornerRadius="12" Padding="14,5" BorderThickness="1" BorderBrush="{StaticResource StrokeBrush}" Background="#14FFFFFF">
-              <TextBlock x:Name="StatusChipText" Text="OFFLINE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" />
+            <Border x:Name="StatusChip" HorizontalAlignment="Center" CornerRadius="6" Padding="16,6" BorderThickness="2" BorderBrush="{DynamicResource StrokeBrush}" Background="{DynamicResource Bg1}">
+              <TextBlock x:Name="StatusChipText" Text="OFFLINE" FontSize="11" FontWeight="Bold" Foreground="{DynamicResource MutedBrush}" />
             </Border>
 
             <!-- connect orb (visual identity of ConnectOrb.kt: pastel sphere, warm/cool halo, breathing pulse) -->
@@ -142,13 +132,13 @@
                 <Ellipse x:Name="OrbBody" Width="180" Height="180" />
                 <Ellipse x:Name="OrbRim" Width="180" Height="180" StrokeThickness="3" Fill="Transparent" />
                 <Ellipse x:Name="OrbSpinner" Width="204" Height="204" Fill="Transparent" StrokeThickness="3" StrokeDashArray="5 9"
-                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{StaticResource CyanBrush}" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
+                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{DynamicResource CyanBrush}" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
                   <Ellipse.RenderTransform><RotateTransform x:Name="SpinRot" /></Ellipse.RenderTransform>
                 </Ellipse>
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
-                  <Path Width="46" Height="46" Stretch="Uniform" Stroke="{StaticResource OrbInkBrush}" StrokeThickness="2.6"
+                  <Path x:Name="OrbGlyph" Width="46" Height="46" Stretch="Uniform" Stroke="{DynamicResource OrbInkBrush}" StrokeThickness="2.6"
                         StrokeStartLineCap="Round" StrokeEndLineCap="Round" Data="M12,2.5 V12 M6.2,6.2 A8.2,8.2 0 1 0 17.8,6.2" HorizontalAlignment="Center" />
-                  <TextBlock x:Name="ConnectLabel" Text="CONNECT" FontSize="12" FontWeight="Bold" Foreground="{StaticResource OrbInkBrush}" HorizontalAlignment="Center" Margin="0,10,0,0" />
+                  <TextBlock x:Name="ConnectLabel" Text="CONNECT" FontSize="12" FontWeight="Bold" Foreground="{DynamicResource OrbInkBrush}" HorizontalAlignment="Center" Margin="0,10,0,0" />
                 </StackPanel>
               </Grid>
               <Button x:Name="ConnectButton" Style="{StaticResource OrbHitButton}" Width="190" Height="190" Click="OnConnectClick"
@@ -156,15 +146,21 @@
                       AutomationProperties.Name="Connect or disconnect" />
             </Grid>
 
-            <TextBlock x:Name="StatusText" Text="Start your connection" FontSize="32" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{StaticResource TextBrush}" />
-            <TextBlock x:Name="StatusDetail" Text="Select a server and press the orb." TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460" Margin="0,8,0,0" FontSize="13" Foreground="{StaticResource MutedBrush}" />
-            <TextBlock x:Name="HeroTimer" Text="00:00:00" FontFamily="Consolas" FontSize="22" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Center" Margin="0,10,0,0" Visibility="Collapsed" />
+            <TextBlock x:Name="StatusText" Text="Start your connection" FontSize="32" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
+            <TextBlock x:Name="StatusDetail" Text="Select a server and press the orb." TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460" Margin="0,8,0,0" FontSize="13" Foreground="{DynamicResource MutedBrush}" />
+            <TextBlock x:Name="HeroTimer" Text="00:00:00" FontFamily="Consolas" FontSize="22" Foreground="{DynamicResource CyanBrush}" HorizontalAlignment="Center" Margin="0,10,0,0" Visibility="Collapsed" />
 
-            <!-- Proxy / VPN -->
-            <Border HorizontalAlignment="Center" Margin="0,22,0,0" CornerRadius="14" Padding="3" Background="#14FFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1">
-              <StackPanel Orientation="Horizontal">
-                <RadioButton x:Name="ModeProxy" Content="Proxy" Style="{StaticResource SegButton}" GroupName="mode" Checked="OnModeChanged" />
-                <RadioButton x:Name="ModeVpn" Content="VPN" Style="{StaticResource SegButton}" GroupName="mode" Checked="OnModeChanged" />
+            <!-- System proxy (same idea as v2rayN: set / clear the Windows system proxy) -->
+            <Border Style="{StaticResource GlassCard}" HorizontalAlignment="Center" Margin="0,22,0,0" MinWidth="400">
+              <StackPanel>
+                <Grid>
+                  <TextBlock Text="SYSTEM PROXY" Style="{StaticResource Overline}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="SysProxyState" Text="OFF" HorizontalAlignment="Right" FontFamily="Consolas" FontWeight="Bold" Foreground="{DynamicResource DimBrush}" />
+                </Grid>
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,10,0,0">
+                  <Button x:Name="SysProxySetButton" Content="Set system proxy" Style="{StaticResource NeonButton}" Click="OnSetSystemProxy" />
+                  <Button x:Name="SysProxyClearButton" Content="Clear system proxy" Style="{StaticResource GhostButton}" Click="OnClearSystemProxy" Margin="8,0,0,0" />
+                </StackPanel>
               </StackPanel>
             </Border>
             <TextBlock x:Name="ModeHint" Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="440" Margin="0,8,0,0" HorizontalAlignment="Center" />
@@ -183,11 +179,11 @@
                     <ColumnDefinition Width="*" />
                   </Grid.ColumnDefinitions>
                   <Grid Width="46" Height="46">
-                    <Ellipse Fill="#22FFFFFF" Stroke="{StaticResource BadgeRingBrush}" StrokeThickness="2.2" />
-                    <TextBlock x:Name="SelectedBadgeText" Text="—" Foreground="{StaticResource IceBrush}" FontSize="14" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <Ellipse Fill="#22FFFFFF" Stroke="{DynamicResource BadgeRingBrush}" StrokeThickness="2.2" />
+                    <TextBlock x:Name="SelectedBadgeText" Text="—" Foreground="{DynamicResource IceBrush}" FontSize="14" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
                   </Grid>
                   <StackPanel Grid.Column="1" Margin="12,0,0,0" VerticalAlignment="Center">
-                    <TextBlock x:Name="SelectedName" Text="No profile selected" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock x:Name="SelectedName" Text="No profile selected" FontSize="15" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" TextTrimming="CharacterEllipsis" />
                     <TextBlock x:Name="SelectedInfo" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis" />
                   </StackPanel>
                 </Grid>
@@ -207,25 +203,25 @@
             <Border Style="{StaticResource GlassCard}" Margin="0,0,12,0" Padding="16,12">
               <StackPanel>
                 <TextBlock Text="SESSION" Style="{StaticResource Overline}" />
-                <TextBlock x:Name="DurationText" Text="00:00:00" FontSize="22" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{StaticResource TextBrush}" Margin="0,4,0,0" />
+                <TextBlock x:Name="DurationText" Text="00:00:00" FontSize="22" FontWeight="SemiBold" FontFamily="Consolas" Foreground="{DynamicResource TextBrush}" Margin="0,4,0,0" />
               </StackPanel>
             </Border>
             <Border Style="{StaticResource GlassCard}" Margin="0,0,12,0" Padding="16,12">
               <StackPanel>
                 <TextBlock Text="DOWNLOAD" Style="{StaticResource Overline}" />
-                <TextBlock x:Name="DownText" Text="0 B/s" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource MintBrush}" Margin="0,4,0,0" />
+                <TextBlock x:Name="DownText" Text="0 B/s" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource MintBrush}" Margin="0,4,0,0" />
               </StackPanel>
             </Border>
             <Border Style="{StaticResource GlassCard}" Margin="0,0,12,0" Padding="16,12">
               <StackPanel>
                 <TextBlock Text="UPLOAD" Style="{StaticResource Overline}" />
-                <TextBlock x:Name="UpText" Text="0 B/s" FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource CyanBrush}" Margin="0,4,0,0" />
+                <TextBlock x:Name="UpText" Text="0 B/s" FontSize="22" FontWeight="SemiBold" Foreground="{DynamicResource CyanBrush}" Margin="0,4,0,0" />
               </StackPanel>
             </Border>
             <Border Style="{StaticResource GlassCard}" Padding="16,12">
               <StackPanel>
                 <TextBlock Text="TOTAL (DOWN / UP)" Style="{StaticResource Overline}" />
-                <TextBlock x:Name="TotalText" Text="0 B / 0 B" FontSize="18" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}" Margin="0,7,0,0" />
+                <TextBlock x:Name="TotalText" Text="0 B / 0 B" FontSize="18" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" Margin="0,7,0,0" />
               </StackPanel>
             </Border>
           </UniformGrid>
@@ -280,13 +276,13 @@
             <Border Style="{StaticResource GlassCard}">
               <StackPanel>
                 <TextBlock Text="PANEL" Style="{StaticResource Overline}" />
-                <Border HorizontalAlignment="Left" Margin="0,8,0,12" CornerRadius="14" Padding="3" Background="#14FFFFFF" BorderBrush="{StaticResource StrokeBrush}" BorderThickness="1">
+                <Border HorizontalAlignment="Left" Margin="0,8,0,12" CornerRadius="6" Padding="3" Background="{DynamicResource Bg1}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="2">
                   <StackPanel Orientation="Horizontal">
                     <RadioButton x:Name="PanelPasarGuard" Content="PasarGuard · Xray" Style="{StaticResource SegButton}" GroupName="panel" IsChecked="True" Checked="OnPanelChanged" />
                     <RadioButton x:Name="PanelAli" Content="AliPanel · WireGuard" Style="{StaticResource SegButton}" GroupName="panel" Checked="OnPanelChanged" />
                   </StackPanel>
                 </Border>
-                <TextBlock x:Name="PanelStatus" Foreground="{StaticResource MutedBrush}" Margin="0,0,0,12" />
+                <TextBlock x:Name="PanelStatus" Foreground="{DynamicResource MutedBrush}" Margin="0,0,0,12" />
                 <StackPanel x:Name="LoginForm">
                   <TextBlock Text="Username" Style="{StaticResource Caption}" />
                   <TextBox x:Name="LoginUser" Margin="0,5,0,12" />
@@ -295,7 +291,7 @@
                   <Button x:Name="SignInButton" Content="Sign in" Style="{StaticResource NeonButton}" Click="OnSignIn" HorizontalAlignment="Left" />
                 </StackPanel>
                 <StackPanel x:Name="AccountInfoPanel" Visibility="Collapsed">
-                  <TextBlock x:Name="AccountText" Foreground="{StaticResource TextBrush}" TextWrapping="Wrap" Margin="0,0,0,14" LineHeight="21" />
+                  <TextBlock x:Name="AccountText" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap" Margin="0,0,0,14" LineHeight="21" />
                   <WrapPanel>
                     <Button Content="Refresh &amp; sync servers" Style="{StaticResource NeonButton}" Click="OnSync" />
                     <Button Content="Sign out" Style="{StaticResource GhostButton}" Click="OnSignOut" />
@@ -316,6 +312,13 @@
 
             <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
               <StackPanel>
+                <TextBlock Text="Appearance" Style="{StaticResource CardTitle}" />
+                <CheckBox x:Name="SetDark" Content="Dark theme" Margin="0,10,0,0" Checked="OnThemeToggled" Unchecked="OnThemeToggled" />
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+              <StackPanel>
                 <TextBlock Text="Local proxy" Style="{StaticResource CardTitle}" />
                 <TextBlock Text="Listeners are bound to 127.0.0.1 only and are never reachable from other devices." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,10" />
                 <Grid>
@@ -333,7 +336,7 @@
                   </StackPanel>
                 </Grid>
                 <CheckBox x:Name="SetEnableHttp" Content="Enable the HTTP proxy" Margin="0,14,0,0" />
-                <CheckBox x:Name="SetSysProxy" Content="Set the Windows system proxy while connected (proxy mode, restored on disconnect)" />
+                <CheckBox x:Name="SetSysProxy" Content="Set the Windows system proxy automatically when connected (cleared on disconnect)" />
               </StackPanel>
             </Border>
 
@@ -350,8 +353,8 @@
                 </WrapPanel>
                 <TextBlock Text="MTU (0 = default)" Style="{StaticResource Caption}" />
                 <TextBox x:Name="SetMtu" Margin="0,5,0,12" Width="130" HorizontalAlignment="Left" />
-                <TextBlock Text="Networks that bypass the VPN (IPv4 CIDR, one per line) — VPN mode with Xray" Style="{StaticResource Caption}" />
-                <TextBox x:Name="SetBypass" AcceptsReturn="True" Height="80" Margin="0,5,0,0" VerticalScrollBarVisibility="Auto" />
+                <TextBlock Text="Networks that bypass the VPN (IPv4 CIDR, one per line) — VPN mode with Xray" Style="{StaticResource Caption}" Visibility="Collapsed" />
+                <TextBox x:Name="SetBypass" Visibility="Collapsed" AcceptsReturn="True" Height="80" Margin="0,5,0,0" VerticalScrollBarVisibility="Auto" />
               </StackPanel>
             </Border>
 
@@ -454,7 +457,7 @@
               </StackPanel>
             </Border>
 
-            <TextBlock x:Name="SettingsMessage" TextWrapping="Wrap" Margin="4,0,0,10" Foreground="{StaticResource MutedBrush}" />
+            <TextBlock x:Name="SettingsMessage" TextWrapping="Wrap" Margin="4,0,0,10" Foreground="{DynamicResource MutedBrush}" />
             <Button Content="Save settings" Style="{StaticResource NeonButton}" Click="OnSaveSettings" HorizontalAlignment="Left" />
           </StackPanel>
         </ScrollViewer>

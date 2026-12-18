@@ -30,6 +30,8 @@ MinVersion=10.0
 WizardStyle=modern
 UninstallDisplayIcon={app}\TIREXNET.exe
 SetupIconFile={#SourceDir}\TIREXNET.ico
+WizardImageFile=assets\wizard-large.bmp
+WizardSmallImageFile=assets\wizard-small.bmp
 LicenseFile={#SourceDir}\THIRD_PARTY_NOTICES.md
 CloseApplications=yes
 RestartApplications=no
@@ -49,9 +51,9 @@ Source: "{#SourceDir}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreve
 Source: "{#SourceDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\TIREXNET"; Filename: "{app}\TIREXNET.exe"
+Name: "{group}\TIREXNET"; Filename: "{app}\TIREXNET.exe"; IconFilename: "{app}\TIREXNET.exe"
 Name: "{group}\Uninstall TIREXNET"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\TIREXNET"; Filename: "{app}\TIREXNET.exe"; Tasks: desktopicon
+Name: "{autodesktop}\TIREXNET"; Filename: "{app}\TIREXNET.exe"; IconFilename: "{app}\TIREXNET.exe"; Tasks: desktopicon
 
 [Registry]
 ; tirexnet:// links (browsers, chat apps, Run dialog) open TIREXNET, which imports them. Machine-wide, removed on uninstall.
