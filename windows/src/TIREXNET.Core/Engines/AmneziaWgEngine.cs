@@ -43,6 +43,7 @@ public sealed class AmneziaWgEngine : IEngine
         var dns = ConfigValidator.SplitList(settings.Dns);
         if (dns.Count > 0) WgConfig.Set(cfg.Interface, "DNS", string.Join(", ", dns));
         if (settings.Mtu > 0) WgConfig.Set(cfg.Interface, "MTU", settings.Mtu.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        await WgEndpoints.PinAsync(cfg, ct).ConfigureAwait(false);
 
         await RemoveTunnelServiceAsync().ConfigureAwait(false);
         try

@@ -592,8 +592,9 @@ public class ValidationTests
         var xaml = File.ReadAllText(FindUp("src", "TIREXNET.App", "App.xaml"));
         var item = xaml.Substring(xaml.IndexOf("x:Key=\"DarkItem\"", StringComparison.Ordinal));
         item = item.Substring(0, item.IndexOf("</Style>", StringComparison.Ordinal));
-        Assert.Contains("<Setter Property=\"Foreground\" Value=\"{StaticResource TextBrush}\" />", item);
-        Assert.Contains("TextElement.Foreground=\"{StaticResource TextBrush}\"", item);
+        // DynamicResource (not StaticResource): the light/dark theme swaps the brush at runtime, so the foreground must follow it.
+        Assert.Contains("<Setter Property=\"Foreground\" Value=\"{DynamicResource TextBrush}\" />", item);
+        Assert.Contains("TextElement.Foreground=\"{DynamicResource TextBrush}\"", item);
 
         var tpl = xaml.Substring(xaml.IndexOf("x:Key=\"ProfileTemplate\"", StringComparison.Ordinal));
         foreach (var field in new[] { "{Binding Name}", "{Binding Summary}", "{Binding DisplayEndpoint}" })

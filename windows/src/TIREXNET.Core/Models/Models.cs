@@ -132,7 +132,9 @@ public sealed class AppSettings
     public int HttpPort { get; set; } = 10881;
     public bool EnableHttpProxy { get; set; } = true;
     /// <summary>When true (proxy mode only) the Windows system proxy is pointed at the local HTTP proxy and restored on disconnect.</summary>
-    public bool SetSystemProxy { get; set; } = false;
+    public bool SetSystemProxy { get; set; } = true;
+    /// <summary>Dark colour theme (the default is the light "paper" theme).</summary>
+    public bool DarkTheme { get; set; } = false;
     /// <summary>Comma separated DNS servers. Empty keeps the profile / system default.</summary>
     public string Dns { get; set; } = "";
     /// <summary>0 keeps the engine default.</summary>

@@ -23,7 +23,7 @@ backend contract, the profile formats and the visual identity.
 
 ## Backend integration (only endpoints that the Android app already calls)
 
-Base URL `https://netherrap.extraservices.ir` (HTTPS only), taken from `ApiConfig.kt` / `MainActivity.kt`.
+Base URL `https://netherrap.extraservices.ir:8444` (HTTPS only), taken from `ApiConfig.kt` / `MainActivity.kt`.
 
 * `POST /api/login` `{username, password, panel}` → `{token}` (`panel` = `pasarguard` | `alipanel`)
 * `GET /api/me` (Bearer) → username, `subscription.{username,status,usedTraffic,dataLimit,expire}`
