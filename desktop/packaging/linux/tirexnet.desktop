@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TIREXNET
+Comment=Secure tunnel client
+Exec=@EXEC@ %u
+Icon=@ICON@
+Terminal=false
+Categories=Network;Security;
+MimeType=x-scheme-handler/tirexnet;
+StartupWMClass=TIREXNET
