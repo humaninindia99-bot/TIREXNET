@@ -78,7 +78,7 @@ object Kit {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = Palette.glass(activity, 18f, Palette.withAlpha(accent, 170), Palette.bg2, Palette.bg1)
-            elevation = activity.dp(10f)
+            elevation = activity.dp(6f)
             setPadding(activity.dpi(12), activity.dpi(10), activity.dpi(16), activity.dpi(10))
             alpha = 0f
             translationY = activity.dp(24f)
@@ -115,9 +115,9 @@ object Kit {
     fun badge(ctx: Context, icon: Icon, tint: Int, sizeDp: Int = 40): View {
         val box = FrameLayout(ctx)
         box.background = GradientDrawable().apply {
-            cornerRadius = ctx.dp(sizeDp * 0.32f)
-            setColor(Palette.withAlpha(tint, 40))
-            setStroke(ctx.dpi(1), Palette.withAlpha(tint, 100))
+            cornerRadius = ctx.dp(5f)
+            setColor(Palette.withAlpha(tint, if (Palette.dark) 40 else 34))
+            setStroke(ctx.dpi(2), Palette.stroke)
         }
         val s = ctx.dpi((sizeDp * 0.56f).toInt())
         box.addView(IconView(ctx, icon, tint), FrameLayout.LayoutParams(s, s, Gravity.CENTER))
@@ -130,7 +130,7 @@ object Kit {
             minHeight = ctx.dpi(40)
             setPadding(ctx.dpi(14), ctx.dpi(9), ctx.dpi(14), ctx.dpi(9))
             background = if (selected)
-                GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Palette.blue, Palette.cyan)).apply { cornerRadius = ctx.dp(20f) }
+                Palette.accentFill(ctx, 40f)
             else Palette.glass(ctx, 20f)
             isClickable = true
             contentDescription = label
@@ -138,10 +138,68 @@ object Kit {
             pressable(0.95f)
         }
 
+    // ------------------------------------------------------------------
+    // Core controls (single source of truth for button / icon-button / tile styling)
+    // ------------------------------------------------------------------
+
+    /** Primary action: solid accent pill, 52dp tall. */
+    fun primaryButton(ctx: Context, label: String, onClick: () -> Unit): TextView =
+        ctx.tv(label, 14.5f, Palette.onPrimary, 2).apply {
+            gravity = Gravity.CENTER
+            minHeight = ctx.dpi(52)
+            letterSpacing = 0.03f
+            background = Palette.accentFill(ctx, 40f)
+            isClickable = true
+            isFocusable = true
+            contentDescription = label
+            setOnClickListener { onClick() }
+            pressable(0.97f)
+        }
+
+    /** Secondary action: hairline pill on the canvas, 48dp tall. */
+    fun ghostButton(ctx: Context, label: String, onClick: () -> Unit): TextView =
+        ctx.tv(label, 13f, Palette.text, 1).apply {
+            gravity = Gravity.CENTER
+            minHeight = ctx.dpi(48)
+            setPadding(ctx.dpi(16), 0, ctx.dpi(16), 0)
+            background = Palette.glass(ctx, 40f, Palette.stroke, Color.TRANSPARENT, Color.TRANSPARENT)
+            isClickable = true
+            isFocusable = true
+            contentDescription = label
+            setOnClickListener { onClick() }
+            pressable(0.97f)
+        }
+
+    /** 44dp round outlined icon button (meets the 44dp touch-target minimum). */
+    fun iconButton(ctx: Context, icon: Icon, description: String, onClick: () -> Unit): View {
+        val f = FrameLayout(ctx).apply {
+            background = Palette.glass(ctx, 40f, Palette.stroke, Color.TRANSPARENT, Color.TRANSPARENT)
+            isClickable = true
+            isFocusable = true
+            contentDescription = description
+            setOnClickListener { onClick() }
+            pressable(0.92f)
+        }
+        f.addView(IconView(ctx, icon, Palette.ice), FrameLayout.LayoutParams(ctx.dpi(22), ctx.dpi(22), Gravity.CENTER))
+        return f
+    }
+
+    /** Small tracked-caps label above a value. */
+    fun eyebrow(ctx: Context, text: String, color: Int = Palette.muted): TextView =
+        ctx.tv(text.uppercase(), 10.5f, color, 4).apply { letterSpacing = 0.08f }
+
+    /** Flat metric tile: eyebrow + value view. */
+    fun metricTile(ctx: Context, label: String, value: TextView): LinearLayout {
+        val c = GlassCard(ctx, 18f, pad = 14)
+        c.addView(eyebrow(ctx, label))
+        c.addView(value, lp(ctx, MATCH, WRAP, 8))
+        return c
+    }
+
     fun fieldBg(ctx: Context, state: FieldState): GradientDrawable = when (state) {
-        FieldState.NORMAL -> Palette.glass(ctx, 14f, Palette.stroke, Palette.fieldFill, Palette.fieldFill)
-        FieldState.FOCUS -> Palette.glass(ctx, 14f, Palette.strokeActive, Palette.fieldFill, Palette.fieldFill)
-        FieldState.ERROR -> Palette.glass(ctx, 14f, Palette.red, Palette.fieldFill, Palette.fieldFill)
+        FieldState.NORMAL -> Palette.glass(ctx, 12f, Palette.stroke, Palette.fieldFill, Palette.fieldFill)
+        FieldState.FOCUS -> Palette.glass(ctx, 12f, Palette.strokeActive, Palette.fieldFill, Palette.fieldFill)
+        FieldState.ERROR -> Palette.glass(ctx, 12f, Palette.red, Palette.fieldFill, Palette.fieldFill)
     }
 
     fun styleInput(ctx: Context, et: EditText, multiline: Boolean = false) {
@@ -176,9 +234,9 @@ object Kit {
             orientation = LinearLayout.HORIZONTAL
             setPadding(ctx.dpi(12), ctx.dpi(10), ctx.dpi(12), ctx.dpi(10))
             background = GradientDrawable().apply {
-                cornerRadius = ctx.dp(14f)
-                setColor(Palette.withAlpha(accent, 26))
-                setStroke(ctx.dpi(1), Palette.withAlpha(accent, 80))
+                cornerRadius = ctx.dp(12f)
+                setColor(Palette.olive)
+                setStroke(ctx.dpi(2), Palette.stroke)
             }
         }
         row.addView(IconView(ctx, Icon.INFO, accent), lp(ctx, ctx.dpi(18), ctx.dpi(18), top = 1, right = 10))
@@ -203,30 +261,29 @@ object Kit {
 
     fun sectionHeader(ctx: Context, title: String, subtitle: String? = null): View {
         val box = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(ctx.tv(title.uppercase(), 10f, Palette.cyan, 2).apply { letterSpacing = 0.18f })
+        box.addView(ctx.tv(title.uppercase(), 11f, Palette.text, 4).apply { letterSpacing = 0.08f })
         if (!subtitle.isNullOrBlank()) box.addView(ctx.tv(subtitle, 11f, Palette.muted, 0), lp(ctx, MATCH, WRAP, 3))
         return box
     }
 
     /** Small status pill (ACTIVE / OFFLINE / value tags). */
     fun pill(ctx: Context, text: String, color: Int): TextView =
-        ctx.tv(text, 9.5f, color, 2).apply {
+        ctx.tv(text, 10.5f, color, 2).apply {
             letterSpacing = 0.08f
             gravity = Gravity.CENTER
             setPadding(ctx.dpi(10), ctx.dpi(4), ctx.dpi(10), ctx.dpi(4))
             background = GradientDrawable().apply {
-                cornerRadius = ctx.dp(12f)
-                setColor(Palette.withAlpha(color, 34))
-                setStroke(ctx.dpi(1), Palette.withAlpha(color, 110))
+                cornerRadius = ctx.dp(20f)
+                setColor(Palette.withAlpha(color, if (Palette.dark) 30 else 28))
             }
         }
 
     /** Modern switch colours. Keeps the platform Switch so existing isChecked logic is untouched. */
     fun styleSwitch(sw: android.widget.Switch) {
         val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-        sw.thumbTintList = android.content.res.ColorStateList(states, intArrayOf(Color.WHITE, Palette.muted))
+        sw.thumbTintList = android.content.res.ColorStateList(states, intArrayOf(Palette.onPrimary, Palette.muted))
         sw.trackTintList = android.content.res.ColorStateList(
-            states, intArrayOf(Palette.withAlpha(Palette.cyan, 230), Palette.withAlpha(Palette.stroke, 160))
+            states, intArrayOf(Palette.accent, Palette.stroke)
         )
         sw.setTextColor(Palette.text)
     }
@@ -276,7 +333,7 @@ object Kit {
 
     /** Collapsible "Advanced Settings" card. Returns (card, body); body is hidden until tapped. */
     fun advancedCard(ctx: Context, subtitle: String): Pair<LinearLayout, LinearLayout> {
-        val card = GlassCard(ctx, 22f, stroke = Palette.withAlpha(Palette.violet, 150), pad = 0)
+        val card = GlassCard(ctx, 22f, pad = 0)
         val head = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -340,7 +397,7 @@ object Kit {
         return t.substringBefore("://", "").lowercase() in ENCODED_SCHEMES
     }
 
-    fun divider(ctx: Context): View = View(ctx).apply { setBackgroundColor(Palette.withAlpha(Palette.stroke, 70)) }
+    fun divider(ctx: Context): View = View(ctx).apply { setBackgroundColor(Palette.strokeSoft) }
 
     /** Selectable option card (radio style) used for mode pickers. */
     fun optionCard(ctx: Context, icon: Icon, title: String, desc: String, selected: Boolean, onClick: () -> Unit): View {
@@ -350,7 +407,7 @@ object Kit {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.dpi(12), ctx.dpi(12), ctx.dpi(12), ctx.dpi(12))
             background = if (selected)
-                Palette.glass(ctx, 18f, Palette.strokeActive, Palette.withAlpha(Palette.cyan, 54), Palette.withAlpha(Palette.ice, 18))
+                Palette.glass(ctx, 18f, Palette.strokeActive, Palette.withAlpha(Palette.accent, 30), Palette.withAlpha(Palette.accent, 30))
             else Palette.glass(ctx, 18f)
             isClickable = true
             contentDescription = title
@@ -386,7 +443,7 @@ object Kit {
                 gravity = Gravity.CENTER
                 minHeight = ctx.dpi(40)
                 setPadding(ctx.dpi(6), ctx.dpi(8), ctx.dpi(6), ctx.dpi(8))
-                background = if (on) GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Palette.blue, Palette.cyan)).apply { cornerRadius = ctx.dp(12f) } else null
+                background = if (on) Palette.accentFill(ctx, 12f) else null
                 isClickable = true
                 setOnClickListener { onSelect(value) }
                 pressable(0.97f)
@@ -419,7 +476,7 @@ object Kit {
         if (actionLabel != null && action != null) {
             box.addView(ctx.tv(actionLabel, 14f, Palette.onPrimary, 2).apply {
                 gravity = Gravity.CENTER
-                background = GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(Palette.blue, Palette.cyan)).apply { cornerRadius = ctx.dp(16f) }
+                background = Palette.accentFill(ctx, 40f)
                 isClickable = true
                 setOnClickListener { action() }
                 pressable(0.97f)
@@ -446,22 +503,23 @@ object Kit {
         private var closing = false
 
         init {
-            scrim.setBackgroundColor(Color.argb(if (Palette.dark) 170 else 110, 2, 8, 18))
+            scrim.setBackgroundColor(Color.argb(if (Palette.dark) 190 else 120, 6, 14, 12))
             scrim.setOnClickListener { close() }
             root.addView(scrim, FrameLayout.LayoutParams(MATCH, MATCH))
 
             val r = activity.dp(28f)
             sheet.orientation = LinearLayout.VERTICAL
-            sheet.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(Palette.bg2, Palette.bg1)).apply {
+            sheet.background = GradientDrawable().apply {
+                setColor(Palette.bg1)
                 cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-                setStroke(activity.dpi(1), Palette.stroke)
+                setStroke(activity.dpi(2), Palette.stroke)
             }
-            sheet.elevation = activity.dp(16f)
+            sheet.elevation = activity.dp(8f)
             sheet.setPadding(activity.dpi(16), activity.dpi(10), activity.dpi(16), activity.dpi(22))
             sheet.isClickable = true // swallow taps so they never reach the scrim
 
             val handle = View(activity).apply {
-                background = GradientDrawable().apply { cornerRadius = activity.dp(3f); setColor(Palette.withAlpha(Palette.ice, 90)) }
+                background = GradientDrawable().apply { cornerRadius = activity.dp(3f); setColor(Palette.stroke) }
             }
             sheet.addView(handle, LinearLayout.LayoutParams(activity.dpi(40), activity.dpi(5)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = activity.dpi(14)
@@ -497,10 +555,10 @@ object Kit {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(activity.dpi(10), activity.dpi(11), activity.dpi(10), activity.dpi(11))
                 background = Palette.glass(
-                    activity, 18f,
+                    activity, 16f,
                     if (danger) Palette.withAlpha(Palette.red, 90) else Palette.stroke,
-                    if (danger) Palette.withAlpha(Palette.red, 26) else Palette.glassTop,
-                    if (danger) Palette.withAlpha(Palette.red, 14) else Palette.glassBottom
+                    if (danger) Palette.withAlpha(Palette.red, 24) else Palette.bg0,
+                    if (danger) Palette.withAlpha(Palette.red, 24) else Palette.bg0
                 )
                 isClickable = true
                 contentDescription = title
@@ -646,7 +704,7 @@ object Kit {
         }
 
         private fun advancedCard(advanced: List<FieldSpec>): View {
-            val card = GlassCard(ctx, 22f, stroke = Palette.withAlpha(Palette.violet, 150), pad = 0)
+            val card = GlassCard(ctx, 22f, pad = 0)
             val head = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -671,7 +729,7 @@ object Kit {
                 visibility = if (advancedOpen) View.VISIBLE else View.GONE
             }
             advanced.groupBy { advancedCategory(it) }.forEach { (cat, specs) ->
-                content.addView(ctx.tv(cat.uppercase(), 9f, Palette.violet, 1).apply { letterSpacing = 0.16f }, lp(ctx, MATCH, WRAP, 14))
+                content.addView(ctx.tv(cat.uppercase(), 10f, Palette.violet, 1).apply { letterSpacing = 0.16f }, lp(ctx, MATCH, WRAP, 14))
                 specs.forEach { addField(content, it) }
             }
             content.addView(ctx.tv("Back to General settings", 13f, Palette.text, 1).apply {

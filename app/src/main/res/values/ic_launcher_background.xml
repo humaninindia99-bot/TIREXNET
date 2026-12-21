@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#010616</color>
+    <!-- Paper & Burgundy: launcher + window background (DS v3) -->
+    <color name="ic_launcher_background">#8E2554</color>
+    <color name="tirex_ink">#CBCCC6</color>
+    <color name="tirex_citron">#8E2554</color>
 </resources>
