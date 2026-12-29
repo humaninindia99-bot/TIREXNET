@@ -877,7 +877,8 @@ jobs:
           files=()
           if [ "${TIREXNET_SKIP_RELEASE:-0}" != "1" ]; then
             test -s app/build/outputs/apk/release/app-release.apk
-            files+=(app/build/outputs/apk/release/app-release.apk)
+            cp app/build/outputs/apk/release/app-release.apk TIREXNET.apk
+            files+=(TIREXNET.apk app/build/outputs/apk/release/app-release.apk)
           fi
           test -s app/build/outputs/apk/debug/app-debug.apk
           files+=(app/build/outputs/apk/debug/app-debug.apk)
