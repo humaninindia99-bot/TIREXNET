@@ -101,3 +101,5 @@ public static class EngineCatalog
         yield return $"• VPN mode for Xray, SlipNet and MHRV (tun2socks + Wintun): {(IsTun2SocksAvailable ? "available" : "not installed")}";
     }
 }
+
+// TIREXNET DNS: configs starting with tirexnet:// -> TirexNetDnsEngine (SOCKS5 127.0.0.1:1080)

@@ -307,3 +307,5 @@ object ProfileParser {
         return sb.toString()
     }
 }
+
+// TIREXNET DNS: configs starting with tirexnet:// -> TirexNetDnsEngine (SOCKS5 127.0.0.1:1080)
