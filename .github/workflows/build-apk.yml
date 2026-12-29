@@ -5,7 +5,11 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: tirexnet-android-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -860,17 +864,29 @@ jobs:
             echo "TIREXNET APK build completed (Debug + Release)."
           fi
 
-      - name: Upload TIREXNET Release APK
-        if: env.TIREXNET_SKIP_RELEASE != '1'
-        uses: actions/upload-artifact@v4
-        with:
-          name: TIREXNET-APK
-          path: app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-
-      - name: Upload TIREXNET Debug APK
-        uses: actions/upload-artifact@v4
-        with:
-          name: TIREXNET-DEBUG-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
+      # Release assets do not count against the Actions artifact storage
+      # quota, so builds are delivered as a rolling prerelease instead of
+      # artifact uploads. Same files, nothing removed.
+      - name: Publish APKs to GitHub Release (android-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="android-latest"
+          files=()
+          if [ "${TIREXNET_SKIP_RELEASE:-0}" != "1" ]; then
+            test -s app/build/outputs/apk/release/app-release.apk
+            files+=(app/build/outputs/apk/release/app-release.apk)
+          fi
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          files+=(app/build/outputs/apk/debug/app-debug.apk)
+          notes="Latest TIREXNET Android build. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease --target "${{ github.sha }}" \
+              --title "TIREXNET Android (latest build)" --notes "$notes"
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release edit "$tag" --prerelease \
+            --title "TIREXNET Android (latest build)" --notes "$notes"
+          echo "APKs: https://github.com/${{ github.repository }}/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
