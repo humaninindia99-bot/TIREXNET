@@ -296,7 +296,7 @@ namespace TirexNet.Dns
 
                 IPAddress address = IPAddress.TryParse(host, out IPAddress? parsed)
                     ? parsed
-                    : Dns.GetHostAddresses(host)[0];
+                    : System.Net.Dns.GetHostAddresses(host)[0];
                 var listener = new TcpListener(address, port);
                 listener.Start();
                 _socksListener = listener;
