@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: tirexnet-windows-${{ github.ref }}
@@ -116,13 +116,8 @@ jobs:
           dotnet test tests/TIREXNET.Tests/TIREXNET.Tests.csproj -c Release --no-restore --logger "trx;LogFileName=tests.trx" --results-directory ../test-results
           if ($LASTEXITCODE -ne 0) { throw "Tests failed (exit code $LASTEXITCODE)." }
 
-      - name: Upload test results
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: TIREXNET-Windows-x64-TestResults
-          path: test-results/*.trx
-          if-no-files-found: ignore
+      # Test results are published with the release assets at the end of
+      # the job (artifact storage quota is exhausted).
 
       - name: Publish TIREXNET.exe (win-x64, self-contained)
         shell: pwsh
@@ -249,25 +244,32 @@ jobs:
           } | Tee-Object -FilePath dist/out/SHA256SUMS.txt
           Get-Content dist/out/SHA256SUMS.txt | Add-Content $env:GITHUB_STEP_SUMMARY
 
-      - name: Upload portable ZIP
-        uses: actions/upload-artifact@v4
-        with:
-          name: TIREXNET-Windows-x64-Portable.zip
-          path: dist/out/TIREXNET-Windows-x64-Portable.zip
-          if-no-files-found: error
-
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
-        with:
-          name: TIREXNET-Windows-x64-Setup.exe
-          path: dist/out/TIREXNET-Windows-x64-Setup.exe
-          if-no-files-found: error
-
-      - name: Upload full build output
-        uses: actions/upload-artifact@v4
-        with:
-          name: TIREXNET-Windows-x64-Build
-          path: |
-            dist/out/*
-            dist/stage/engines-verification.txt
-          if-no-files-found: error
+      # Release assets do not count against the Actions artifact storage
+      # quota, so the full build output is delivered as a rolling
+      # prerelease instead of artifact uploads. Same files.
+      - name: Publish Windows build to GitHub Release (windows-latest)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'windows-latest'
+          foreach ($f in 'dist/out/TIREXNET-Windows-x64-Portable.zip', 'dist/out/TIREXNET-Windows-x64-Setup.exe', 'dist/stage/engines-verification.txt') {
+            if (-not (Test-Path $f)) { throw "Missing build output: $f" }
+          }
+          $files = @(Get-ChildItem dist/out -File | ForEach-Object { $_.FullName })
+          $files += (Resolve-Path 'dist/stage/engines-verification.txt').Path
+          if (Test-Path 'test-results') {
+            $files += @(Get-ChildItem 'test-results/*.trx' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          }
+          $notes = "Latest TIREXNET Windows x64 build. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --prerelease --target "${{ github.sha }}" --title "TIREXNET Windows (latest build)" --notes $notes
+            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+          }
+          gh release upload $tag @files --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
+          gh release edit $tag --prerelease --title "TIREXNET Windows (latest build)" --notes $notes
+          if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed.' }
+          "Windows build: https://github.com/${{ github.repository }}/releases/tag/$tag" | Add-Content $env:GITHUB_STEP_SUMMARY
