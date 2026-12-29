@@ -75,14 +75,12 @@ namespace TIREXNET.UI
                 {
                     _specs[spec.Key] = spec;
                     var value = values.TryGetValue(spec.Key, out var v) ? v ?? "" : spec.Default;
-                    // DS v2 field rhythm: 14dp between fields, semibold 12px labels, 38px targets.
-                    var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 14) };
+                    var panel = new StackPanel { Margin = new Thickness(0, 0, 0, 10) };
                     panel.Children.Add(new TextBlock
                     {
                         Text = spec.Label + (spec.Required ? " *" : ""),
                         Foreground = B("MutedBrush"),
                         FontSize = 12,
-                        FontWeight = FontWeights.SemiBold,
                         Margin = new Thickness(0, 0, 0, 4),
                     });
                     Control input;
@@ -90,7 +88,7 @@ namespace TIREXNET.UI
                     {
                         var items = spec.Choices.ToList();
                         if (!items.Contains(value)) items.Add(value);
-                        var combo = new ComboBox { ItemsSource = items, SelectedItem = value, IsEnabled = !_readOnly, MinHeight = 38 };
+                        var combo = new ComboBox { ItemsSource = items, SelectedItem = value, IsEnabled = !_readOnly };
                         combo.SelectionChanged += (_, _) => OnChanged();
                         input = combo;
                     }
@@ -102,8 +100,7 @@ namespace TIREXNET.UI
                             Text = masked ? "••••••••" : value,
                             IsReadOnly = _readOnly,
                             FontSize = 13,
-                            MinHeight = 36,
-                            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
+                            FontFamily = new FontFamily("Segoe UI"),
                         };
                         if (spec.Kind == FieldKind.Multiline)
                         {
