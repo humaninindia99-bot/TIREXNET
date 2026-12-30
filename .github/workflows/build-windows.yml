@@ -311,6 +311,7 @@ jobs:
             Add-Content $env:GITHUB_STEP_SUMMARY
 
       - name: Upload Windows ${{ matrix.arch }} artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -322,6 +323,7 @@ jobs:
 
       - name: Upload Windows test results artifact
         if: always() && matrix.arch == 'x64'
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
@@ -396,6 +398,23 @@ jobs:
           name: TIREXNET-WINDOWS-arm64
           path: dl/arm64
 
+      # Artifact storage quota can block artifact uploads; the matrix
+      # jobs also publish every file to the windows-latest release, so
+      # fetch anything missing from there instead of failing universal.
+      - name: Fetch missing architecture packages from release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          foreach ($arch in 'x64','x86','arm64') {
+            $zip = "dl/$arch/TIREXNET-Windows-$arch-Portable.zip"
+            if (-not (Test-Path $zip)) {
+              New-Item -ItemType Directory -Force -Path "dl/$arch" | Out-Null
+              gh release download windows-latest --repo "${{ github.repository }}" --dir "dl/$arch" --pattern "TIREXNET-Windows-$arch-*" --clobber
+              if ($LASTEXITCODE -ne 0) { Write-Warning "Release download for $arch failed; verify step will report it." }
+            }
+          }
+
       - name: Assemble universal bundle
         shell: pwsh
         run: |
@@ -439,6 +458,7 @@ jobs:
           "$h  TIREXNET-Windows-Universal-Portable.zip" | Set-Content SHA256SUMS-universal.txt
 
       - name: Upload universal bundle artifact
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           overwrite: true
