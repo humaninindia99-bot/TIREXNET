@@ -128,7 +128,10 @@ object Kit {
         ctx.tv(label, 12.5f, if (selected) Palette.onPrimary else Palette.text, 1).apply {
             gravity = Gravity.CENTER
             minHeight = ctx.dpi(40)
-            setPadding(ctx.dpi(14), ctx.dpi(9), ctx.dpi(14), ctx.dpi(9))
+            setSingleLine(false)
+            maxLines = 2
+            includeFontPadding = false
+            setPadding(ctx.dpi(12), ctx.dpi(8), ctx.dpi(12), ctx.dpi(8))
             background = if (selected)
                 Palette.accentFill(ctx, 40f)
             else Palette.glass(ctx, 20f)
@@ -147,6 +150,11 @@ object Kit {
         ctx.tv(label, 14.5f, Palette.onPrimary, 2).apply {
             gravity = Gravity.CENTER
             minHeight = ctx.dpi(52)
+            // Long labels wrap onto a second line instead of being clipped.
+            setSingleLine(false)
+            maxLines = 2
+            includeFontPadding = false
+            setPadding(ctx.dpi(10), ctx.dpi(6), ctx.dpi(10), ctx.dpi(6))
             letterSpacing = 0.03f
             background = Palette.accentFill(ctx, 40f)
             isClickable = true
@@ -161,7 +169,12 @@ object Kit {
         ctx.tv(label, 13f, Palette.text, 1).apply {
             gravity = Gravity.CENTER
             minHeight = ctx.dpi(48)
-            setPadding(ctx.dpi(16), 0, ctx.dpi(16), 0)
+            // Narrow rows (e.g. Scan / Select All / Clear / Apply Selected)
+            // must wrap, never clip: smaller side padding + two lines.
+            setSingleLine(false)
+            maxLines = 2
+            includeFontPadding = false
+            setPadding(ctx.dpi(8), ctx.dpi(5), ctx.dpi(8), ctx.dpi(5))
             background = Palette.glass(ctx, 40f, Palette.stroke, Color.TRANSPARENT, Color.TRANSPARENT)
             isClickable = true
             isFocusable = true
@@ -220,8 +233,10 @@ object Kit {
         val head = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         head.addView(badge(ctx, icon, tint, 36), lp(ctx, ctx.dpi(36), ctx.dpi(36), right = 12))
         val t = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        t.addView(ctx.tv(title, 15f, Palette.text, 2))
-        if (!subtitle.isNullOrBlank()) t.addView(ctx.tv(subtitle, 11f, Palette.muted, 0), lp(ctx, MATCH, WRAP, 2))
+        t.addView(ctx.tv(title, 15f, Palette.text, 2).apply { setSingleLine(false); maxLines = 2 })
+        if (!subtitle.isNullOrBlank()) t.addView(ctx.tv(subtitle, 11f, Palette.muted, 0).apply {
+            setSingleLine(false); setLineSpacing(0f, 1.15f)
+        }, lp(ctx, MATCH, WRAP, 2))
         head.addView(t, LinearLayout.LayoutParams(0, WRAP, 1f))
         card.addView(head, lp(ctx, MATCH, WRAP))
         val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -654,6 +669,11 @@ object Kit {
                 val v = values[s.key].orEmpty()
                 out[s.key] = if (s.kind == FieldKind.SECRET || s.kind == FieldKind.MULTILINE) v else v.trim()
             }
+            // Preserved / full-document sections are not FieldSpecs but must
+            // always be collected, or saving would drop unknown fields.
+            for ((k, v) in values) {
+                if (k.startsWith("__") && k !in out) out[k] = v
+            }
             return out
         }
 
@@ -671,7 +691,7 @@ object Kit {
             root.removeAllViews()
             inputs.clear()
             shown.clear()
-            val specs = ManualProfile.fields(protocol).filter { it.showWhen == null || it.showWhen.invoke(values) }
+            val specs = ManualProfile.fields(protocol).filter { it.showWhen?.invoke(values) != false }
             if (fillDefaults) specs.forEach { s -> if (values[s.key].isNullOrBlank() && s.default.isNotBlank()) values[s.key] = s.default }
             shown.addAll(specs)
 
@@ -692,6 +712,51 @@ object Kit {
             // ----- Advanced settings (collapsed by default) -----
             val advanced = specs.filter { isAdvanced(it) }
             if (advanced.isNotEmpty()) root.addView(advancedCard(advanced), lp(ctx, MATCH, WRAP, 14))
+
+            // ----- Advanced / Preserved fields (unknown vendor data) -----
+            val preserved = com.tirexnet.app.engine.PreservedFields.parse(values)
+            if (preserved.isNotEmpty()) root.addView(preservedCard(preserved), lp(ctx, MATCH, WRAP, 14))
+        }
+
+        /**
+         * Every unknown/extra field of the decoded profile, each one editable
+         * on its own row. Editing a value rewrites the preserved block; the
+         * builder writes each entry back exactly where it came from.
+         */
+        private fun preservedCard(entries: List<Pair<String, String>>): View {
+            val (card, body) = card(ctx, "Advanced / Preserved fields", Icon.GEAR, Palette.violet,
+                subtitle = "Extra fields from the original profile. Kept exactly on save — edit them here if you need to.")
+            val current = entries.toMutableList()
+            fun sync() {
+                values[com.tirexnet.app.engine.PreservedFields.KEY] =
+                    com.tirexnet.app.engine.PreservedFields.encode(current)
+            }
+            current.forEachIndexed { index, (key, value) ->
+                body.addView(ctx.tv(key, 11.5f, Palette.muted, 1).apply {
+                    setSingleLine(false); maxLines = 2
+                }, lp(ctx, MATCH, WRAP, 12))
+                val multi = value.length > 90
+                val et = EditText(ctx).apply {
+                    styleInput(ctx, this, multi)
+                    setSingleLine(!multi)
+                    if (multi) { minLines = 2; maxLines = 5; gravity = Gravity.TOP or Gravity.START }
+                    inputType = InputType.TYPE_CLASS_TEXT or
+                        InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+                        if (multi) InputType.TYPE_TEXT_FLAG_MULTI_LINE else 0
+                    contentDescription = key
+                    setText(value)
+                    addTextChangedListener(object : TextWatcher {
+                        override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                        override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) = Unit
+                        override fun afterTextChanged(s: Editable?) {
+                            current[index] = key to s?.toString().orEmpty()
+                            sync()
+                        }
+                    })
+                }
+                body.addView(et, lp(ctx, MATCH, ctx.dpi(if (multi) 84 else 50), 6))
+            }
+            return card
         }
 
         private fun iconForSection(t: String): Icon = when (t) {
@@ -774,7 +839,7 @@ object Kit {
             }
 
             val current = values[f.key].orEmpty()
-            if (Kit.looksEncoded(current)) {
+            if (!f.key.startsWith("__") && f.key != "baseProfile" && Kit.looksEncoded(current)) {
                 // Never show an encoded config as text. The value stays in [values] untouched.
                 parent.addView(noteCard(ctx, "Encoded configuration hidden (${current.length} characters). It is kept unchanged when you save.", Palette.violet), lp(ctx, MATCH, WRAP, 6))
                 return

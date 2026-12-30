@@ -163,6 +163,14 @@ object Icons {
                 line(c, 13f, 7f, 17f, 11f, p)
             }
             Icon.BOLT -> poly(c, p, true, 13f, 2.5f, 4.5f, 13.5f, 11.5f, 13.5f, 10.5f, 21.5f, 19.5f, 10f, 12.5f, 10f)
+            Icon.QR -> {
+                rect.set(3.5f, 3.5f, 10.5f, 10.5f); c.drawRoundRect(rect, 1f, 1f, p)
+                rect.set(13.5f, 3.5f, 20.5f, 10.5f); c.drawRoundRect(rect, 1f, 1f, p)
+                rect.set(3.5f, 13.5f, 10.5f, 20.5f); c.drawRoundRect(rect, 1f, 1f, p)
+                dot(c, 7f, 7f, 1.4f, p); dot(c, 17f, 7f, 1.4f, p); dot(c, 7f, 17f, 1.4f, p)
+                line(c, 14f, 14f, 17f, 14f, p); line(c, 20.5f, 14f, 20.5f, 17.5f, p)
+                line(c, 14f, 17.5f, 17f, 17.5f, p); line(c, 17f, 20.5f, 20.5f, 20.5f, p)
+            }
         }
     }
 
@@ -180,5 +188,5 @@ object Icons {
 enum class Icon {
     HOME, SERVERS, STATS, PROFILE, POWER, REFRESH, GEAR, CHEVRON,
     SEARCH, LOGOUT, COPY, TRASH, CHECK, INFO, SHIELD, SUN, MOON, PLUS,
-    GLOBE, BACK, FILE, PASTE, EDIT, BOLT
+    GLOBE, BACK, FILE, PASTE, EDIT, BOLT, QR
 }

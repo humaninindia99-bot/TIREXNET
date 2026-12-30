@@ -26,9 +26,10 @@ object MasterDnsProfiles {
         listenPort: Int,
         workers: Int,
         mtu: Int,
-        logLevel: String = "WARN"
+        logLevel: String = "WARN",
+        extra: JSONObject? = null
     ): String {
-        val json = JSONObject()
+        val json = (extra ?: JSONObject())
             .put("name", name.trim().take(80))
             .put("domains", domains)
             .put("encryption_method", encryptionMethod)

@@ -31,10 +31,12 @@ object DnsChangerProfiles {
         ipv4Primary: String,
         ipv4Secondary: String,
         ipv6Primary: String,
-        ipv6Secondary: String
+        ipv6Secondary: String,
+        version: Int = 1,
+        extra: JSONObject? = null
     ): String {
-        val json = JSONObject()
-            .put("version", 1)
+        val json = (extra ?: JSONObject())
+            .put("version", version)
             .put("name", name.trim().ifBlank { "DNS Profile" }.take(80))
             .put("ipv4_primary", ipv4Primary.trim())
             .put("ipv4_secondary", ipv4Secondary.trim())

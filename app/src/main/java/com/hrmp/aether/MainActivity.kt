@@ -2554,14 +2554,14 @@ private fun savePanelSession(
 
         // Decoded structured fields (no raw URI shown)
         val decodedForm: Kit.FieldForm? = if (decoded != null && decoded.values.isNotEmpty()) {
-            if (!decoded.editableWithoutDroppingUnknownFields) {
-                form.addView(Kit.noteCard(this, decoded.note.ifBlank { "Some unknown fields are preserved in the internal config and will not be dropped on save." }), lp(MATCH, WRAP, 12))
+            if (decoded.note.isNotBlank()) {
+                form.addView(Kit.noteCard(this, decoded.note), lp(MATCH, WRAP, 12))
             }
             Kit.FieldForm(this, decoded.protocol, decoded.values.toMutableMap(), fillDefaults = true).also {
                 form.addView(it.root, lp(MATCH, WRAP, 2))
             }
         } else {
-            form.addView(Kit.noteCard(this, "This profile format has no structured decoder. Name and DNS can still be changed; the internal configuration is preserved."), lp(MATCH, WRAP, 12))
+            form.addView(Kit.noteCard(this, "This profile could not be decoded into fields. Name and DNS can still be changed; the internal configuration is preserved exactly."), lp(MATCH, WRAP, 12))
             null
         }
 
@@ -2643,7 +2643,13 @@ private fun savePanelSession(
         // show current selections as rows even before scan
         selectedResolvers.forEach { ep -> addResolverRow(ep, ep, "saved") }
 
+        // 2x2 grid: four actions in one row clipped their labels on narrow
+        // phones ("Apply Selected" especially). Two per row always fits.
+        val actionGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val actionRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val actionRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        actionGrid.addView(actionRow, lp(MATCH, WRAP, 0))
+        actionGrid.addView(actionRow2, lp(MATCH, WRAP, 8))
         actionRow.addView(ghostButton("Scan") {
             val candidates = resolverSeed.text.toString().lines().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             if (candidates.isEmpty()) { toast("Enter at least one DNS resolver."); return@ghostButton }
@@ -2672,14 +2678,14 @@ private fun savePanelSession(
                     }
                 }
             }
-        }, LinearLayout.LayoutParams(0, dpi(42), 1f).apply { rightMargin = dpi(4) })
+        }, LinearLayout.LayoutParams(0, dpi(48), 1f).apply { rightMargin = dpi(4) })
         actionRow.addView(ghostButton("Select All") {
             for (i in 0 until scanResults.childCount) {
                 val row = scanResults.getChildAt(i) as? LinearLayout ?: continue
                 (row.getChildAt(0) as? android.widget.CheckBox)?.isChecked = true
             }
-        }, LinearLayout.LayoutParams(0, dpi(42), 1f).apply { rightMargin = dpi(4) })
-        actionRow.addView(ghostButton("Clear") {
+        }, LinearLayout.LayoutParams(0, dpi(48), 1f).apply { leftMargin = dpi(4) })
+        actionRow2.addView(ghostButton("Clear") {
             selectedResolvers.clear()
             primaryResolver = ""
             for (i in 0 until scanResults.childCount) {
@@ -2687,8 +2693,8 @@ private fun savePanelSession(
                 (row.getChildAt(0) as? android.widget.CheckBox)?.isChecked = false
             }
             refreshSelectedLabel()
-        }, LinearLayout.LayoutParams(0, dpi(42), 1f).apply { rightMargin = dpi(4) })
-        actionRow.addView(ghostButton("Apply Selected") {
+        }, LinearLayout.LayoutParams(0, dpi(48), 1f).apply { rightMargin = dpi(4) })
+        actionRow2.addView(ghostButton("Apply Selected") {
             val settingsStore = ProfileSettingsStore(this)
             val list = selectedResolvers.toList()
             val primary = when {
@@ -2704,8 +2710,8 @@ private fun savePanelSession(
                 if (list.isEmpty()) "DNS resolvers cleared for this profile."
                 else "Applied ${list.size} DNS resolver(s). Primary: ${primary.ifBlank { "none" }}"
             )
-        }, LinearLayout.LayoutParams(0, dpi(42), 1f))
-        dnsBody.addView(actionRow, lp(MATCH, WRAP, 6))
+        }, LinearLayout.LayoutParams(0, dpi(48), 1f).apply { leftMargin = dpi(4) })
+        dnsBody.addView(actionGrid, lp(MATCH, WRAP, 6))
         dnsBody.addView(scanResults, lp(MATCH, WRAP, 4))
 
         val dialog = dialogBuilder().setTitle("EDIT PROFILE")
@@ -2715,7 +2721,7 @@ private fun savePanelSession(
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 val profileName = name.text.toString().trim().ifBlank { item.name }
                 var updatedRaw = item.raw
-                if (decoded != null && decodedForm != null && decoded.editableWithoutDroppingUnknownFields) {
+                if (decoded != null && decodedForm != null && decoded.values.isNotEmpty()) {
                     val newValues = linkedMapOf<String, String>()
                     // keep any keys not shown
                     decoded.values.forEach { (k, v) -> newValues[k] = v }
@@ -2787,6 +2793,10 @@ private fun savePanelSession(
             ConfigEngine.COTTENDNS -> EngineProfiles.decodeCottenDns(item.raw)?.let { EngineProfiles.encodeCottenDns(newName, it.clientConfig, it.resolvers) }
             ConfigEngine.DNS_CHANGER -> DnsChangerProfiles.decode(item.raw)?.let { DnsChangerProfiles.encode(newName, it.ipv4Primary, it.ipv4Secondary, it.ipv6Primary, it.ipv6Secondary) }
             else -> null
+        } ?: ManualProfileDecoder.decode(item.raw)?.takeIf { it.values.isNotEmpty() }?.let { decoded ->
+            val values = decoded.values.toMutableMap()
+            values["name"] = newName
+            (ManualProfile.build(decoded.protocol, values) as? ManualOutcome.Ok)?.raw
         }
     }.getOrNull()
 
@@ -2821,6 +2831,10 @@ private fun savePanelSession(
                 ConfigEngine.DNS_CHANGER -> DnsChangerProfiles.decode(item.raw)?.let { DnsChangerProfiles.encode(newName, it.ipv4Primary, it.ipv4Secondary, it.ipv6Primary, it.ipv6Secondary) }
                 ConfigEngine.SNI_SPOOF -> EngineProfiles.decodeSniSpoof(item.raw)?.let { EngineProfiles.encodeSniSpoof(newName, it.baseProfile, it.connectIp, it.connectPort, it.fakeSni, it.listenPort) }
                 else -> null
+            } ?: ManualProfileDecoder.decode(item.raw)?.takeIf { it.values.isNotEmpty() }?.let { decoded ->
+                val values = decoded.values.toMutableMap()
+                values["name"] = newName
+                (ManualProfile.build(decoded.protocol, values) as? ManualOutcome.Ok)?.raw
             }
         }.getOrNull()
         if (copiedRaw.isNullOrBlank() || ConfigDetector.detect(copiedRaw) == ConfigEngine.UNKNOWN) { toast("This profile format cannot be safely duplicated yet."); return }
@@ -2837,14 +2851,9 @@ private fun savePanelSession(
     private fun showDecodedProfileEditor(rawTarget: EditText) {
         // Structured field editor — never displays the raw share URI.
         val decoded = ManualProfileDecoder.decode(rawTarget.text.toString())
-        if (decoded == null) {
-            toast("This format has no safe field decoder.")
+        if (decoded == null || decoded.values.isEmpty()) {
+            toast("This config could not be decoded into fields.")
             return
-        }
-        if (!decoded.editableWithoutDroppingUnknownFields) {
-            dialogBuilder().setTitle("Limited edit")
-                .setMessage(decoded.note.ifBlank { "Unknown fields are present. Only safe fields are shown; the rest stay in the internal config." })
-                .setPositiveButton("OK", null).show()
         }
         val values = decoded.values.toMutableMap()
         // Same renderer as Manual Config: grouped cards, General vs Advanced, chip selectors.
@@ -2858,9 +2867,6 @@ private fun savePanelSession(
             .setView(scroll)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply") { _, _ ->
-                if (!decoded.editableWithoutDroppingUnknownFields) {
-                    toast("Changes applied only to safe fields; unknown data kept internally.")
-                }
                 val newValues = linkedMapOf<String, String>()
                 decoded.values.forEach { (k, v) -> newValues[k] = v }
                 ff.collect().forEach { (k, v) -> newValues[k] = v }
@@ -3898,7 +3904,124 @@ private fun buildLogin(): View {
             val uri = data?.data ?: return
             setAddStatus("Importing…", false)
             importUri(uri)
+        } else if (requestCode == QR_SCAN) {
+            val text = data?.getStringExtra(QrScanActivity.EXTRA_QR_TEXT).orEmpty()
+            when {
+                resultCode == RESULT_OK && text.isNotBlank() -> onQrConfigText(text)
+                resultCode == QrScanActivity.RESULT_CAMERA_DENIED ->
+                    qrError("اجازه دوربین داده نشد. برای اسکن زنده اجازه دوربین لازم است؛ یا «QR image» را بزن و عکس QR را از گالری انتخاب کن.")
+                resultCode == QrScanActivity.RESULT_INVALID_QR ->
+                    qrError("این QR یک کانفیگ پشتیبانی‌شده نیست. QR باید VLESS، TirexNet، SlipNet یا یکی از فرمت‌های داخل برنامه باشد.")
+                else -> Unit // user cancelled the scanner
+            }
+        } else if (requestCode == PICK_QR_IMAGE && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            decodeQrImage(uri)
         }
+    }
+
+    // =====================================================================
+    // QR import: live camera scan + gallery image, decoded preview first
+    // =====================================================================
+
+    private fun startQrScan() {
+        startActivityForResult(Intent(this, QrScanActivity::class.java), QR_SCAN)
+    }
+
+    private fun pickQrImage() {
+        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "image/*"
+        }
+        startActivityForResult(Intent.createChooser(intent, "QR image"), PICK_QR_IMAGE)
+    }
+
+    private fun qrError(message: String) {
+        setAddStatus(message, true)
+        dialogBuilder().setTitle("اسکن QR").setMessage(message)
+            .setPositiveButton("OK", null).show()
+    }
+
+    /** Decode a QR from a gallery image off the UI thread. */
+    private fun decodeQrImage(uri: Uri) {
+        setAddStatus("Reading QR image…", false)
+        io.execute {
+            val text = runCatching {
+                contentResolver.openInputStream(uri)?.use { stream ->
+                    val bitmap = android.graphics.BitmapFactory.decodeStream(stream)
+                        ?: return@use null
+                    QrImageDecoder.decode(bitmap)
+                }
+            }.getOrNull()
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (text.isNullOrBlank()) {
+                    qrError("در این عکس QR خوانایی پیدا نشد. عکس واضح‌تری از QR انتخاب کن.")
+                } else {
+                    onQrConfigText(text)
+                }
+            }
+        }
+    }
+
+    /**
+     * A scanned/picked QR is decoded into the full field form BEFORE saving,
+     * so every section (including preserved extra fields) can be reviewed
+     * and edited. Encrypted wrappers (tirexnet://share, SlipNet bundle)
+     * go through the normal import flow, which unwraps them.
+     */
+    private fun onQrConfigText(text: String) {
+        val raw = text.trim()
+        val isWrapper = raw.startsWith("tirexnet://share/", true) ||
+            raw.startsWith("slipnet-bundle-enc://", true) ||
+            raw.startsWith("slipnet-enc://", true)
+        val decoded = if (isWrapper) null else ManualProfileDecoder.decode(raw)
+        if (decoded == null || decoded.values.isEmpty()) {
+            if (isWrapper || ConfigDetector.detect(raw) != ConfigEngine.UNKNOWN) {
+                setAddStatus("Importing…", false)
+                importText(raw)
+            } else {
+                qrError("این QR یک کانفیگ پشتیبانی‌شده نیست. QR باید VLESS، TirexNet، SlipNet یا یکی از فرمت‌های داخل برنامه باشد.")
+            }
+            return
+        }
+        val values = decoded.values.toMutableMap()
+        val ff = Kit.FieldForm(this, decoded.protocol, values, fillDefaults = true)
+        val form = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        form.addView(Kit.noteCard(this,
+            "QR خوانده شد • ${decoded.protocol.label}. همه بخش‌ها اینجاست؛ اگر لازم بود ویرایش کن و بعد ذخیره کن." +
+                if (decoded.note.isNotBlank()) " " + decoded.note else ""), lp(MATCH, WRAP, 4))
+        form.addView(ff.root, lp(MATCH, WRAP, 4))
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            setPadding(dpi(14), dpi(4), dpi(14), dpi(10))
+            addView(form)
+        }
+        val dialog = dialogBuilder().setTitle("QR • ${decoded.protocol.label}")
+            .setView(scroll)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save profile", null).create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val newValues = linkedMapOf<String, String>()
+                decoded.values.forEach { (k, v) -> newValues[k] = v }
+                ff.collect().forEach { (k, v) -> newValues[k] = v }
+                when (val outcome = ManualProfile.build(decoded.protocol, newValues)) {
+                    is ManualOutcome.Ok -> {
+                        dialog.dismiss()
+                        setAddStatus("Importing…", false)
+                        importText(outcome.raw)
+                    }
+                    is ManualOutcome.Invalid -> {
+                        toast("${outcome.key}: ${outcome.message}")
+                        ff.markError(outcome.key)
+                    }
+                }
+            }
+        }
+        dialog.show()
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.94f).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT)
     }
 
     // =====================================================================
@@ -5300,6 +5423,12 @@ private fun request(
         fileTiles.addView(actionTile(Icon.FILE, "OpenVPN", "Import .ovpn + files") { pickOvpnFiles() },
             LinearLayout.LayoutParams(0, dpi(92), 1f).apply { leftMargin = dpi(5) })
         quick.addView(fileTiles, lp(MATCH, WRAP, 10))
+        val qrTiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        qrTiles.addView(actionTile(Icon.QR, "Scan QR", "Camera • VLESS, TirexNet, SlipNet…") { startQrScan() },
+            LinearLayout.LayoutParams(0, dpi(92), 1f).apply { rightMargin = dpi(5) })
+        qrTiles.addView(actionTile(Icon.FILE, "QR image", "Pick a QR photo from gallery") { pickQrImage() },
+            LinearLayout.LayoutParams(0, dpi(92), 1f).apply { leftMargin = dpi(5) })
+        quick.addView(qrTiles, lp(MATCH, WRAP, 10))
         quick.addView(ghostButton("Patterniha • Rootless SNI profile") { showPatternihaBasePicker() }, lp(MATCH, dpi(46), 8))
         val status = tv("", 12f, Palette.muted, 1).apply { visibility = View.GONE }
         addStatus = status
@@ -5389,8 +5518,13 @@ private fun request(
             pressable(0.96f)
         }
         c.addView(IconView(this, icon, Palette.cyan), LinearLayout.LayoutParams(dpi(28), dpi(28)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        c.addView(tv(label, 14f, Palette.text, 2).apply { gravity = Gravity.CENTER }, lp(MATCH, WRAP, 8))
-        c.addView(tv(sub, 10.5f, Palette.muted, 0).apply { gravity = Gravity.CENTER }, lp(MATCH, WRAP, 2))
+        c.addView(tv(label, 14f, Palette.text, 2).apply {
+            gravity = Gravity.CENTER; setSingleLine(false); maxLines = 2; includeFontPadding = false
+        }, lp(MATCH, WRAP, 8))
+        c.addView(tv(sub, 10.5f, Palette.muted, 0).apply {
+            gravity = Gravity.CENTER; setSingleLine(false); maxLines = 2; includeFontPadding = false
+            setLineSpacing(0f, 1.1f)
+        }, lp(MATCH, WRAP, 2))
         return c
     }
 
@@ -5527,5 +5661,7 @@ private fun request(
         private const val VPN_REQUEST = 71
         private const val PICK_CONFIG = 72
         private const val PICK_OVPN = 73
+        private const val QR_SCAN = 74
+        private const val PICK_QR_IMAGE = 75
     }
 }

@@ -85,7 +85,7 @@ object EngineProfiles {
             if (version == null || version < 1 || fields.size < 11) return null
             protocol = fields.getOrNull(1)?.trim()?.lowercase().orEmpty()
             val knownProtocols = setOf(
-                "ss", "slipstream", "slipstream_ssh", "dnstt", "dnstt_ssh",
+                "ss", "ss_ssh", "slipstream", "slipstream_ssh", "dnstt", "dnstt_ssh",
                 "sayedns", "sayedns_ssh", "noizdns", "noizdns_ssh", "ssh", "doh",
                 "snowflake", "naive", "naive_ssh", "socks5", "vaydns", "vaydns_ssh",
                 "vless", "soar", "soar_ssh"
@@ -179,8 +179,10 @@ object EngineProfiles {
         "slipnet://" + Base64.encodeToString(updated.toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
     }.getOrNull()
 
-    fun encodeMhrv(name: String, config: JSONObject): String =
-        pack("mhrv-rs://", JSONObject().put("name", name.take(80)).put("config", config))
+    fun encodeMhrv(name: String, config: JSONObject, extra: JSONObject? = null): String {
+        val wrapper = extra ?: JSONObject()
+        return pack("mhrv-rs://", wrapper.put("name", name.take(80)).put("config", config))
+    }
 
     fun decodeMhrv(raw: String): MhrvProfile? {
         val wrapper = unpack(raw, "mhrv-rs://") ?: return null
@@ -205,8 +207,8 @@ object EngineProfiles {
         )
     }
 
-    fun encodeStormDns(name: String, clientConfig: String, resolvers: String): String =
-        pack("stormdns://", JSONObject()
+    fun encodeStormDns(name: String, clientConfig: String, resolvers: String, extra: JSONObject? = null): String =
+        pack("stormdns://", (extra ?: JSONObject())
             .put("name", name.take(80))
             .put("client_config", clientConfig)
             .put("resolvers", resolvers))
@@ -239,8 +241,8 @@ object EngineProfiles {
     }
 
 
-    fun encodeCottenDns(name: String, clientConfig: String, resolvers: String): String =
-        pack("cottendns://", JSONObject()
+    fun encodeCottenDns(name: String, clientConfig: String, resolvers: String, extra: JSONObject? = null): String =
+        pack("cottendns://", (extra ?: JSONObject())
             .put("name", name.take(80))
             .put("client_config", clientConfig)
             .put("resolvers", resolvers))
@@ -283,8 +285,8 @@ object EngineProfiles {
         )
     }
 
-    fun encodeSniSpoof(name: String, baseProfile: String, connectIp: String, connectPort: Int, fakeSni: String, listenPort: Int = 40443): String =
-        pack("snispoof://", JSONObject()
+    fun encodeSniSpoof(name: String, baseProfile: String, connectIp: String, connectPort: Int, fakeSni: String, listenPort: Int = 40443, extra: JSONObject? = null): String =
+        pack("snispoof://", (extra ?: JSONObject())
             .put("name", name.take(80))
             .put("base_profile", baseProfile.trim())
             .put("connect_ip", connectIp.trim())

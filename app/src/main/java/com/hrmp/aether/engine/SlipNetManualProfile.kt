@@ -18,7 +18,44 @@ object SlipNetManualProfile {
         ManualProtocol.SLIPNET_SS_SSH,
         ManualProtocol.SLIPNET_DNSTT_SSH,
         ManualProtocol.SLIPNET_VAYDNS_SSH,
-        ManualProtocol.SLIPNET_SOAR_SSH
+        ManualProtocol.SLIPNET_SOAR_SSH,
+        ManualProtocol.SLIPNET_NOIZDNS_SSH,
+        ManualProtocol.SLIPNET_SAYEDNS_SSH,
+        ManualProtocol.SLIPNET_NAIVE_SSH,
+        ManualProtocol.SLIPNET_SSH
+    )
+
+    /** Wire mode string (field 1) for every SlipNet protocol the app imports. */
+    val modeOf: Map<ManualProtocol, String> = mapOf(
+        ManualProtocol.SLIPNET_SS to "ss",
+        ManualProtocol.SLIPNET_SS_SSH to "ss_ssh",
+        ManualProtocol.SLIPNET_DNSTT to "dnstt",
+        ManualProtocol.SLIPNET_DNSTT_SSH to "dnstt_ssh",
+        ManualProtocol.SLIPNET_VAYDNS to "vaydns",
+        ManualProtocol.SLIPNET_VAYDNS_SSH to "vaydns_ssh",
+        ManualProtocol.SLIPNET_SOAR to "soar",
+        ManualProtocol.SLIPNET_SOAR_SSH to "soar_ssh",
+        ManualProtocol.SLIPNET_NOIZDNS to "noizdns",
+        ManualProtocol.SLIPNET_NOIZDNS_SSH to "noizdns_ssh",
+        ManualProtocol.SLIPNET_SAYEDNS to "sayedns",
+        ManualProtocol.SLIPNET_SAYEDNS_SSH to "sayedns_ssh",
+        ManualProtocol.SLIPNET_SSH to "ssh",
+        ManualProtocol.SLIPNET_DOH to "doh",
+        ManualProtocol.SLIPNET_SNOWFLAKE to "snowflake",
+        ManualProtocol.SLIPNET_NAIVE to "naive",
+        ManualProtocol.SLIPNET_NAIVE_SSH to "naive_ssh",
+        ManualProtocol.SLIPNET_SOCKS5 to "socks5",
+        ManualProtocol.SLIPNET_VLESS to "vless"
+    )
+
+    /** Protocols whose tunnel is addressed by a domain (field 3 is required). */
+    private val domainModes = setOf(
+        ManualProtocol.SLIPNET_SS, ManualProtocol.SLIPNET_SS_SSH,
+        ManualProtocol.SLIPNET_DNSTT, ManualProtocol.SLIPNET_DNSTT_SSH,
+        ManualProtocol.SLIPNET_VAYDNS, ManualProtocol.SLIPNET_VAYDNS_SSH,
+        ManualProtocol.SLIPNET_SOAR, ManualProtocol.SLIPNET_SOAR_SSH,
+        ManualProtocol.SLIPNET_NOIZDNS, ManualProtocol.SLIPNET_NOIZDNS_SSH,
+        ManualProtocol.SLIPNET_SAYEDNS, ManualProtocol.SLIPNET_SAYEDNS_SSH
     )
 
     fun fields(protocol: ManualProtocol, name: FieldSpec): List<FieldSpec> {
@@ -29,7 +66,8 @@ object SlipNetManualProfile {
         val isSoar = protocol in soarModes
         val base = mutableListOf(
             name,
-            FieldSpec("domain", "Tunnel domain", required = true, hint = "Domain configured on the tunnel server"),
+            FieldSpec("domain", "Tunnel domain", required = protocol in domainModes,
+                hint = "Domain configured on the tunnel server"),
             FieldSpec("resolvers", "DNS resolver list", FieldKind.MULTILINE,
                 required = false, hint = "One resolver IP:port per line", default = "1.1.1.1:53\n8.8.8.8:53"),
             FieldSpec("dnsTransport", "DNS transport", FieldKind.CHOICE,
@@ -38,10 +76,19 @@ object SlipNetManualProfile {
                 choices = listOf("roundrobin", "fanout"), default = "roundrobin"),
             FieldSpec("keepAlive", "Keep-alive (ms)", FieldKind.NUMBER, hint = "5000", default = "5000"),
             FieldSpec("tcpListenPort", "Local TCP port", FieldKind.NUMBER, hint = "1080", default = "1080"),
-            FieldSpec("dnsPayloadSize", "DNS payload size", FieldKind.NUMBER, hint = "0 = automatic", default = "0")
+            FieldSpec("dnsPayloadSize", "DNS payload size", FieldKind.NUMBER, hint = "0 = automatic", default = "0"),
+            FieldSpec("congestion", "Congestion control", hint = "bbr", default = "bbr"),
+            FieldSpec("listenAddress", "Local listen address", hint = "127.0.0.1", default = "127.0.0.1"),
+            FieldSpec("dohUrl", "DoH URL", hint = "https://dns.google/dns-query",
+                default = "https://dns.google/dns-query")
         )
 
-        if (isSs) {
+        if (protocol == ManualProtocol.SLIPNET_SNOWFLAKE) {
+            base += FieldSpec("torBridges", "Tor bridge lines", FieldKind.MULTILINE,
+                hint = "One bridge line per row (optional)")
+        }
+        if (isSs || protocol == ManualProtocol.SLIPNET_SOCKS5 ||
+            protocol == ManualProtocol.SLIPNET_NAIVE || protocol == ManualProtocol.SLIPNET_NAIVE_SSH) {
             base += FieldSpec(
                 "socksUsername", "SOCKS username",
                 required = false, hint = "Optional SOCKS auth username"
@@ -53,6 +100,13 @@ object SlipNetManualProfile {
         }
 
         when {
+            protocol in setOf(ManualProtocol.SLIPNET_NOIZDNS, ManualProtocol.SLIPNET_NOIZDNS_SSH,
+                ManualProtocol.SLIPNET_SAYEDNS, ManualProtocol.SLIPNET_SAYEDNS_SSH,
+                ManualProtocol.SLIPNET_NAIVE, ManualProtocol.SLIPNET_NAIVE_SSH,
+                ManualProtocol.SLIPNET_VLESS, ManualProtocol.SLIPNET_DOH) -> {
+                base += FieldSpec("publicKey", "Server public key (when required)", FieldKind.SECRET,
+                    required = false, hint = "Base64 or hexadecimal key")
+            }
             isDnstt -> {
                 base += FieldSpec("publicKey", "DNSTT server public key", FieldKind.SECRET,
                     required = true, hint = "64 hexadecimal characters")
@@ -124,17 +178,8 @@ object SlipNetManualProfile {
     }
 
     fun build(protocol: ManualProtocol, values: Map<String, String>, fallbackName: String): ManualOutcome {
-        val mode = when (protocol) {
-            ManualProtocol.SLIPNET_SS -> "ss"
-            ManualProtocol.SLIPNET_SS_SSH -> "ss_ssh"
-            ManualProtocol.SLIPNET_DNSTT -> "dnstt"
-            ManualProtocol.SLIPNET_DNSTT_SSH -> "dnstt_ssh"
-            ManualProtocol.SLIPNET_VAYDNS -> "vaydns"
-            ManualProtocol.SLIPNET_VAYDNS_SSH -> "vaydns_ssh"
-            ManualProtocol.SLIPNET_SOAR -> "soar"
-            ManualProtocol.SLIPNET_SOAR_SSH -> "soar_ssh"
-            else -> return ManualOutcome.Invalid("protocol", "Choose Slipstream, DNSTT, VayDNS or Soar.")
-        }
+        val mode = modeOf[protocol]
+            ?: return ManualOutcome.Invalid("protocol", "Choose a SlipNet protocol.")
         val useSsh = protocol in sshModes
         val isSs = protocol in ssModes
         val isDnstt = protocol in dnsttModes
@@ -142,8 +187,9 @@ object SlipNetManualProfile {
         val isSoar = protocol in soarModes
         val name = fallbackName.ifBlank { protocol.label }
         val domain = values["domain"].orEmpty().trim().trimEnd('.')
-        if (!ManualProfile.isValidHost(domain) || domain.contains(':') ||
-            domain.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$"))) {
+        if (protocol in domainModes &&
+            (!ManualProfile.isValidHost(domain) || domain.contains(':') ||
+                domain.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")))) {
             return ManualOutcome.Invalid("domain", "Enter the tunnel domain configured on the server.")
         }
 
@@ -165,7 +211,7 @@ object SlipNetManualProfile {
                 val candidates = values["soarDiscoveryCustom"].orEmpty()
                 if (!validCustomCandidates(candidates)) return ManualOutcome.Invalid("soarDiscoveryCustom", "Add valid resolver IP addresses to the custom discovery list.")
             }
-        } else if (resolvers.isEmpty()) {
+        } else if (protocol in domainModes && resolvers.isEmpty()) {
             return ManualOutcome.Invalid("resolvers", "Add at least one resolver IP:port entry.")
         }
 
@@ -208,13 +254,15 @@ object SlipNetManualProfile {
                 return ManualOutcome.Invalid("sshPrivateKey", "Paste a valid OpenSSH private key.")
             }
         } else {
-            sshHost = ""
-            sshPort = 22
-            sshUser = ""
-            sshPassword = ""
-            sshPrivateKey = ""
-            sshPassphrase = ""
-            sshAuth = "password"
+            // Keep any SSH section the decoded profile carried, even when the
+            // selected protocol does not use it, so it is never erased.
+            sshHost = values["sshHost"].orEmpty().trim()
+            sshPort = number(values, "sshPort", 22, 1..65535) ?: 22
+            sshUser = values["sshUsername"].orEmpty().trim()
+            sshPassword = values["sshPassword"].orEmpty()
+            sshPrivateKey = values["sshPrivateKey"].orEmpty().trim()
+            sshPassphrase = values["sshKeyPassphrase"].orEmpty()
+            sshAuth = values["sshAuthType"].orEmpty().ifBlank { "password" }
         }
 
         val vaydnsRecordType = values["vaydnsRecordType"].orEmpty().ifBlank { "txt" }.lowercase(Locale.US)
@@ -237,45 +285,49 @@ object SlipNetManualProfile {
         val clientIdSize = number(values, "vaydnsClientId", 0, 0..32)
             ?: return ManualOutcome.Invalid("vaydnsClientId", "Client ID size must be between 0 and 32.")
 
-        val sshTls = useSsh && values["sshTls"] == "on"
+        val sshTls = values["sshTls"] == "on"
         val sshTlsSni = values["sshTlsSni"].orEmpty().trim()
         if (sshTls && sshTlsSni.isNotBlank() && !ManualProfile.isValidHost(sshTlsSni)) {
             return ManualOutcome.Invalid("sshTlsSni", "Enter a valid SSH TLS SNI hostname.")
         }
-        val sshWs = useSsh && values["sshWebSocket"] == "on"
+        val sshWs = values["sshWebSocket"] == "on"
         val sshWsPath = values["sshWsPath"].orEmpty().ifBlank { "/" }
         if (sshWsPath.length > 512 || sshWsPath.contains('|')) return ManualOutcome.Invalid("sshWsPath", "WebSocket path is too long or contains an invalid character.")
 
-        val fields = MutableList(84) { "" }
+        val preserved = PreservedFields.parse(values)
+        val maxPreserved = preserved.mapNotNull {
+            it.first.removePrefix("slip.").toIntOrNull()?.takeIf { _ -> it.first.startsWith("slip.") }
+        }.maxOrNull() ?: 83
+        val fields = MutableList(maxOf(84, maxPreserved + 1)) { "" }
         fun set(index: Int, value: String) { fields[index] = value.replace("|", "").replace('\r', ' ').replace('\n', ' ').take(4096) }
         set(0, "30")
         set(1, mode)
         set(2, name)
         set(3, domain)
-        set(4, resolvers.joinToString(",") { "${it.first}:${it.second}:0" })
+        set(4, resolvers.joinToString(",") { "${it.first}:${it.second}:${it.third}" })
         set(5, "0")
         set(6, keepAlive.toString())
-        set(7, "bbr")
+        set(7, values["congestion"].orEmpty().ifBlank { "bbr" })
         set(8, localPort.toString())
-        set(9, "127.0.0.1")
+        set(9, values["listenAddress"].orEmpty().ifBlank { "127.0.0.1" })
         set(10, "0")
         set(11, publicKey)
-        set(12, if (isSs) values["socksUsername"].orEmpty() else "")
-        set(13, if (isSs) values["socksPassword"].orEmpty() else "")
-        set(14, if (useSsh) "1" else "0")
+        set(12, values["socksUsername"].orEmpty())
+        set(13, values["socksPassword"].orEmpty())
+        set(14, if (useSsh || sshUser.isNotBlank() || sshHost.isNotBlank()) "1" else "0")
         set(15, sshUser)
         set(16, sshPassword)
         set(17, sshPort.toString())
         set(18, "0")
         set(19, sshHost)
         set(20, "0")
-        set(21, "https://dns.google/dns-query")
+        set(21, values["dohUrl"].orEmpty().ifBlank { "https://dns.google/dns-query" })
         set(22, dnsTransport)
         set(23, sshAuth)
         set(24, base64(sshPrivateKey))
         set(25, base64(sshPassphrase))
-        set(26, "")
-        set(27, if (isDnstt && values["dnsttAuthoritative"] == "on") "1" else "0")
+        set(26, base64(values["torBridges"].orEmpty()))
+        set(27, if (values["dnsttAuthoritative"] == "on") "1" else "0")
         set(28, "443")
         set(29, "")
         set(30, "")
@@ -289,15 +341,17 @@ object SlipNetManualProfile {
         set(38, "0")
         set(39, payloadSize.toString())
         set(40, localPort.toString())
-        set(41, if (isVay && values["vaydnsCompat"] == "on") "1" else "0")
-        set(42, if (isVay) vaydnsRecordType else "txt")
-        set(43, if (isVay) maxQname.toString() else "101")
-        set(44, if (isVay) rps.toString() else "0")
-        set(45, if (isVay) idleTimeout.toString() else "0")
-        set(46, if (isVay) vayKeepAlive.toString() else "0")
-        set(47, if (isVay) udpTimeout.toString() else "0")
-        set(48, if (isVay) maxLabels.toString() else "0")
-        set(49, if (isVay) clientIdSize.toString() else "0")
+        // VayDNS / Soar sections are written whenever values are present, not
+        // only for their own protocol, so editing can never erase a section.
+        set(41, if (values["vaydnsCompat"] == "on") "1" else "0")
+        set(42, if (isVay || values["vaydnsRecordType"].orEmpty().isNotBlank()) vaydnsRecordType else "txt")
+        set(43, if (isVay || values["vaydnsMaxQname"].orEmpty().isNotBlank()) maxQname.toString() else "101")
+        set(44, if (isVay || values["vaydnsRps"].orEmpty().isNotBlank()) rps.toString() else "0")
+        set(45, if (isVay || values["vaydnsIdleTimeout"].orEmpty().isNotBlank()) idleTimeout.toString() else "0")
+        set(46, if (isVay || values["vaydnsKeepalive"].orEmpty().isNotBlank()) vayKeepAlive.toString() else "0")
+        set(47, if (isVay || values["vaydnsUdpTimeout"].orEmpty().isNotBlank()) udpTimeout.toString() else "0")
+        set(48, if (isVay || values["vaydnsMaxLabels"].orEmpty().isNotBlank()) maxLabels.toString() else "0")
+        set(49, if (isVay || values["vaydnsClientId"].orEmpty().isNotBlank()) clientIdSize.toString() else "0")
         set(50, if (sshTls) "1" else "0")
         set(51, sshTlsSni)
         set(52, values["sshHttpProxyHost"].orEmpty())
@@ -327,11 +381,20 @@ object SlipNetManualProfile {
         set(76, "")
         set(77, "0")
         set(78, "")
-        set(79, if (isSoar && soarDiscovery) "1" else "0")
-        set(80, if (isSoar) values["soarCountry"].orEmpty().uppercase(Locale.US) else "")
-        set(81, if (isSoar) values["soarTcpMode"].orEmpty().ifBlank { "auto" } else "auto")
-        set(82, if (isSoar) values["soarDiscoveryList"].orEmpty().ifBlank { "soar" } else "soar")
-        set(83, if (isSoar) normalizeCustomCandidates(values["soarDiscoveryCustom"].orEmpty()) else "")
+        set(79, if (soarDiscovery) "1" else "0")
+        set(80, values["soarCountry"].orEmpty().uppercase(Locale.US))
+        set(81, values["soarTcpMode"].orEmpty().ifBlank { "auto" })
+        set(82, values["soarDiscoveryList"].orEmpty().ifBlank { "soar" })
+        set(83, normalizeCustomCandidates(values["soarDiscoveryCustom"].orEmpty()))
+
+        // Unknown / vendor positional fields, exactly as decoded (editable in
+        // the Advanced / Preserved section). Applied last so they win over
+        // the generated defaults for their own indices only.
+        for ((k, value) in preserved) {
+            if (!k.startsWith("slip.")) continue
+            val index = k.removePrefix("slip.").toIntOrNull() ?: continue
+            if (index in fields.indices && index != 1) fields[index] = value
+        }
 
         val encoded = Base64.encodeToString(fields.joinToString("|").toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
         return ManualOutcome.Ok("slipnet://$encoded", name)
@@ -342,16 +405,17 @@ object SlipNetManualProfile {
         return value.takeIf { it in range }
     }
 
-    private fun parseResolverEntries(raw: String): List<Pair<String, Int>> {
+    private fun parseResolverEntries(raw: String): List<Triple<String, Int, String>> {
         return raw.lineSequence().map { it.trim() }
             .filter { it.isNotEmpty() && !it.startsWith("#") }
             .mapNotNull { entry ->
                 if (entry.startsWith("[")) return@mapNotNull null
                 val pieces = entry.split(':')
-                if (pieces.size !in 1..2) return@mapNotNull null
+                if (pieces.size !in 1..3) return@mapNotNull null
                 val ip = pieces[0].trim()
-                val port = if (pieces.size == 2) pieces[1].toIntOrNull() ?: return@mapNotNull null else 53
-                if (!isIpv4(ip) || port !in 1..65535) null else ip to port
+                val port = if (pieces.size >= 2) pieces[1].toIntOrNull() ?: return@mapNotNull null else 53
+                val extra = if (pieces.size == 3) pieces[2].trim().ifBlank { "0" } else "0"
+                if (!isIpv4(ip) || port !in 1..65535) null else Triple(ip, port, extra)
             }
             .distinctBy { "${it.first}:${it.second}" }
             .take(100)

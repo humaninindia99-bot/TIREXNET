@@ -490,6 +490,11 @@ dependencies {
     implementation 'com.journeyapps:zxing-android-embedded:4.3.0'
 
     implementation 'androidx.core:core-ktx:1.17.0'
+
+    // Decoder round-trip + QR image tests (Robolectric provides android.net.Uri/Base64)
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.14.1'
+    testImplementation 'org.json:json:20250517'
 }
 
 

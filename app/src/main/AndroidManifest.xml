@@ -15,6 +15,7 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
 
     <application
         android:name=".TirexApplication"
@@ -48,6 +49,13 @@
                 <data android:scheme="tirexnet" />
             </intent-filter>
         </activity>
+
+        <!-- Live QR scanner for adding a config (camera + gallery fallback). -->
+        <activity
+            android:name=".QrScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            android:theme="@style/Theme.Tirex" />
 
         <!-- Upstream SlipNet UI is private; TIREXNET owns all user-facing screens. -->
         <activity
