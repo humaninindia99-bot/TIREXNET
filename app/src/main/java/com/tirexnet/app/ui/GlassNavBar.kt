@@ -1,19 +1,25 @@
 package com.tirexnet.app.ui
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 
+/**
+ * Bottom navigation — Home, Servers, Stats, Profile.
+ * Flat bar on the surface colour with a hairline on top. The active destination gets a soft accent
+ * pill behind its icon and an accent label; inactive ones are muted. Every cell is at least 48dp tall.
+ * (Class name kept for compatibility; it is no longer glass.)
+ */
 class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
 
-    private data class Tab(
-        val icon: Icon,
-        val title: String
-    )
+    private data class Tab(val icon: Icon, val title: String)
 
     private val tabs = listOf(
         Tab(Icon.HOME, "Home"),
@@ -23,7 +29,8 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
     )
 
     private val cells = mutableListOf<LinearLayout>()
-    private val iconViews = mutableListOf<IconView>()
+    private val pills = mutableListOf<FrameLayout>()
+    private val icons = mutableListOf<IconView>()
     private val labels = mutableListOf<TextView>()
 
     private var selectedIndex = -1
@@ -33,164 +40,74 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER
-
-        setPadding(
-            ctx.dpi(7),
-            ctx.dpi(7),
-            ctx.dpi(7),
-            ctx.dpi(7)
-        )
-
-        background = Palette.glass(
-            ctx,
-            22f,
-            Palette.stroke
-        )
-
+        setPadding(ctx.dpi(8), ctx.dpi(2), ctx.dpi(8), 0)
+        background = LayerDrawable(arrayOf(ColorDrawable(Palette.stroke), ColorDrawable(Palette.bg1))).apply {
+            setLayerInset(1, 0, ctx.dpi(2), 0, 0)
+        }
         clipToPadding = false
         clipChildren = false
 
         tabs.forEachIndexed { index, tab ->
-
             val cell = LinearLayout(ctx).apply {
                 orientation = VERTICAL
                 gravity = Gravity.CENTER
-
                 isClickable = true
                 isFocusable = true
-
-                setPadding(
-                    ctx.dpi(2),
-                    ctx.dpi(5),
-                    ctx.dpi(2),
-                    ctx.dpi(4)
-                )
-
+                contentDescription = tab.title
                 setOnClickListener {
                     select(index)
                     onSelect?.invoke(index)
                 }
-
-                pressable(0.97f)
+                pressable(0.95f)
             }
 
-            val iconView = IconView(
-                ctx,
-                tab.icon,
-                Palette.muted,
-                false
-            )
+            val pill = FrameLayout(ctx)
+            val icon = IconView(ctx, tab.icon, Palette.muted)
+            pill.addView(icon, FrameLayout.LayoutParams(ctx.dpi(22), ctx.dpi(22), Gravity.CENTER))
+            cell.addView(pill, LinearLayout.LayoutParams(ctx.dpi(60), ctx.dpi(32)))
 
-            cell.addView(
-                iconView,
-                LayoutParams(
-                    ctx.dpi(23),
-                    ctx.dpi(23)
-                )
-            )
-
-            val label = ctx.tv(
-                tab.title,
-                9f,
-                Palette.muted,
-                1
-            ).apply {
+            val label = ctx.tv(tab.title, 11f, Palette.muted, 1).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
+                setSingleLine(true)
             }
+            cell.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = ctx.dpi(2)
+            })
 
-            cell.addView(
-                label,
-                LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                )
-            )
-
-            addView(
-                cell,
-                LayoutParams(
-                    0,
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    1f
-                )
-            )
-
+            addView(cell, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
             cells.add(cell)
-            iconViews.add(iconView)
+            pills.add(pill)
+            icons.add(icon)
             labels.add(label)
         }
 
         select(0, false)
     }
 
-    fun select(
-        index: Int,
-        animate: Boolean = true
-    ) {
+    fun select(index: Int, animate: Boolean = true) {
         if (tabs.isEmpty()) return
-
-        val target = index.coerceIn(
-            0,
-            tabs.lastIndex
-        )
-
+        val target = index.coerceIn(0, tabs.lastIndex)
         val changed = selectedIndex != target
-
         selectedIndex = target
+        val still = Motion.reduced(context)
 
-        tabs.forEachIndexed { i, tab ->
-
+        tabs.forEachIndexed { i, _ ->
             val active = i == target
-            val cell = cells[i]
-
-            cell.background = if (active) {
-                Palette.glass(
-                    context,
-                    16f,
-                    Palette.strokeActive,
-                    Color.argb(46, 217, 79, 122),
-                    Color.argb(30, 142, 31, 71)
-                )
+            pills[i].background = if (active) GradientDrawable().apply {
+                setColor(Palette.withAlpha(Palette.accent, if (Palette.dark) 60 else 40))
+                cornerRadius = context.dp(6f)
+                setStroke(context.dpi(2), Palette.stroke)
+            } else null
+            icons[i].setTint(if (active) Palette.accent else Palette.ice)
+            labels[i].setTextColor(if (active) Palette.text else Palette.muted)
+            labels[i].typeface = Fonts.face(context, if (active) 2 else 1)
+            cells[i].isSelected = active
+            if (animate && changed && active && !still) {
+                pills[i].scaleX = 0.7f
+                pills[i].animate().scaleX(1f).setDuration(180).start()
             } else {
-                null
-            }
-
-            iconViews[i].set(
-                tab.icon,
-                if (active) {
-                    Palette.cyan
-                } else {
-                    Palette.muted
-                }
-            )
-
-            labels[i].setTextColor(
-                if (active) {
-                    Palette.text
-                } else {
-                    Palette.muted
-                }
-            )
-
-            labels[i].typeface = Typeface.create(
-                if (active) {
-                    "sans-serif-medium"
-                } else {
-                    "sans-serif"
-                },
-                Typeface.NORMAL
-            )
-
-            if (animate && changed) {
-                cell.animate()
-                    .scaleX(if (active) 1f else 0.97f)
-                    .scaleY(if (active) 1f else 0.97f)
-                    .setDuration(160)
-                    .start()
-            } else {
-                cell.scaleX = if (active) 1f else 0.97f
-                cell.scaleY = if (active) 1f else 0.97f
+                pills[i].scaleX = 1f
             }
         }
     }

@@ -11,6 +11,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
+import com.tirexnet.app.ui.Palette
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
@@ -94,11 +95,15 @@ class SlipNetConnectActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(48, 48, 48, 48)
+            setBackgroundColor(Palette.bg0)
         }
-        root.addView(ProgressBar(this), LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        root.addView(ProgressBar(this).apply {
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(Palette.accent)
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT))
         root.addView(TextView(this).apply {
             text = message
             textSize = 15f
+            setTextColor(Palette.text)
             gravity = Gravity.CENTER
             setPadding(0, 24, 0, 0)
         }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
@@ -151,7 +156,7 @@ class SlipNetConnectActivity : ComponentActivity() {
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, if (Palette.dark) R.style.TirexDialogDark else R.style.TirexDialogLight)
             .setTitle("Unlock SlipNet bundle")
             .setMessage("Enter the password used when this SlipNet bundle was exported.")
             .setView(input)
@@ -244,7 +249,7 @@ class SlipNetConnectActivity : ComponentActivity() {
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, if (Palette.dark) R.style.TirexDialogDark else R.style.TirexDialogLight)
             .setTitle("Unlock SlipNet profile")
             .setMessage("This profile is password-locked. Enter its profile password to continue.")
             .setView(input)
@@ -329,7 +334,7 @@ class SlipNetConnectActivity : ComponentActivity() {
     private fun showFailure(message: String) {
         if (isFinishing || isDestroyed) return
         Toast.makeText(this, "SlipNet: $message", Toast.LENGTH_LONG).show()
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, if (Palette.dark) R.style.TirexDialogDark else R.style.TirexDialogLight)
             .setTitle("SlipNet could not start")
             .setMessage(message)
             .setPositiveButton("Open SlipNet") { _, _ -> openDestination() }

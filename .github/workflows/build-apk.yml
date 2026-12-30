@@ -1149,14 +1149,16 @@ jobs:
           tag="android-latest"
           ls dist-apk/*.apk >/dev/null
           files=(dist-apk/*.apk)
+          ver=$(grep -oP "versionName '\K[^']+" app/build.gradle | head -1)
+          title="TIREXNET Android $ver (latest build)"
           notes="Latest TIREXNET Android build (arm64-v8a 64-bit, armeabi-v7a 32-bit, x86_64, universal). Actions run ${{ github.run_number }}, commit ${{ github.sha }}. TIREXNET.apk / app-release.apk / app-debug.apk are the arm64-v8a builds, as before."
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --prerelease --target "${{ github.sha }}" \
-              --title "TIREXNET Android (latest build)" --notes "$notes"
+              --title "$title" --notes "$notes"
           fi
           gh release upload "$tag" "${files[@]}" --clobber
           gh release edit "$tag" --prerelease \
-            --title "TIREXNET Android (latest build)" --notes "$notes"
+            --title "$title" --notes "$notes"
           echo "APKs: https://github.com/${{ github.repository }}/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
           ls -lh dist-apk >> "$GITHUB_STEP_SUMMARY"
 

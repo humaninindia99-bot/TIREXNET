@@ -1,6 +1,6 @@
 package com.tirexnet.app
 
-import android.graphics.Color
+import com.tirexnet.app.ui.Palette
 import android.os.Bundle
 import android.text.util.Linkify
 import android.view.Gravity
@@ -17,15 +17,15 @@ class SlipNetLicenseActivity : ComponentActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.rgb(7, 12, 24))
+            setBackgroundColor(Palette.bg0)
             setPadding(dp(20), dp(24), dp(20), dp(30))
         }
 
         fun heading(value: String) {
             root.addView(TextView(this).apply {
                 text = value
-                textSize = 17f
-                setTextColor(Color.rgb(100, 225, 255))
+                textSize = 18f
+                setTextColor(Palette.accent)
                 setPadding(0, dp(18), 0, dp(8))
             })
         }
@@ -34,9 +34,10 @@ class SlipNetLicenseActivity : ComponentActivity() {
             root.addView(TextView(this).apply {
                 text = value
                 textSize = 12.5f
-                setTextColor(Color.rgb(220, 230, 242))
+                setTextColor(Palette.text)
                 setTextIsSelectable(true)
                 setLineSpacing(dp(3).toFloat(), 1f)
+                setLinkTextColor(Palette.accent)
                 autoLinkMask = Linkify.WEB_URLS
                 Linkify.addLinks(this, Linkify.WEB_URLS)
                 setPadding(0, 0, 0, dp(10))
@@ -52,6 +53,7 @@ class SlipNetLicenseActivity : ComponentActivity() {
         body(license)
 
         val scroll = ScrollView(this).apply {
+            setBackgroundColor(Palette.bg0)
             isFillViewport = true
             addView(root)
         }

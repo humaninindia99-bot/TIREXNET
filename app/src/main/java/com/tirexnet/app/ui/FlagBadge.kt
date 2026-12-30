@@ -14,8 +14,8 @@ import java.util.Locale
 import kotlin.math.min
 
 /**
- * Round country badge: the flag fills a glass disc, framed by a gradient ring with a soft glow and a
- * glossy highlight. Unknown country = outlined globe. Selected profiles get a brighter ring and a check dot.
+ * Flag tile: a rounded square (radius 12) with the country flag on a flat surface and a hairline outline.
+ * Unknown country = outlined globe. Selected profiles get an accent outline and a check dot.
  * Everything is Canvas-drawn; shaders are rebuilt only when size, accent or state change (never in onDraw).
  */
 class FlagBadge(ctx: Context) : View(ctx) {
@@ -55,43 +55,39 @@ class FlagBadge(ctx: Context) : View(ctx) {
     private fun rebuild() {
         val w = width.toFloat(); val h = height.toFloat()
         if (w <= 0f) return
-        val cx = w / 2f; val cy = h / 2f
-        val r = min(w, h) / 2f - 3f * d
-        glow.shader = RadialGradient(cx, cy, min(w, h) / 2f,
-            intArrayOf(Palette.withAlpha(accent, if (selectedState) 120 else 70), Palette.withAlpha(accent, 0)),
-            floatArrayOf(r / (min(w, h) / 2f) * 0.85f, 1f), Shader.TileMode.CLAMP)
-        disc.color = Palette.fieldFill
-        ring.strokeWidth = 2.2f * d
-        ring.shader = SweepGradient(cx, cy,
-            intArrayOf(accent, Palette.violet, Palette.withAlpha(accent, 150), accent), floatArrayOf(0f, 0.4f, 0.75f, 1f))
-        shine.shader = LinearGradient(0f, cy - r, 0f, cy, Color.argb(if (Palette.dark) 70 else 110, 255, 255, 255),
-            Color.TRANSPARENT, Shader.TileMode.CLAMP)
-        clip.reset(); clip.addCircle(cx, cy, r - 1.4f * d, Path.Direction.CW)
-        text.textSize = r * 1.5f
+        disc.color = Palette.bg2
+        ring.strokeWidth = (if (selectedState) 3f else 2f) * d
+        ring.color = if (selectedState) Palette.accent else Palette.stroke
         iconPaint.color = Palette.muted; iconPaint.strokeWidth = 1.6f * d
-        dotFill.color = Palette.mint
+        dotFill.color = Palette.accent
         dotStroke.color = Palette.bg0; dotStroke.strokeWidth = 1.6f * d
+        val inset = ring.strokeWidth / 2f
+        rectF.set(inset, inset, w - inset, h - inset)
+        val rad = 5f * d
+        clip.reset(); clip.addRoundRect(rectF, rad, rad, Path.Direction.CW)
+        text.textSize = min(w, h) * 0.52f
     }
+
+    private val rectF = android.graphics.RectF()
 
     override fun onDraw(c: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
         val cx = w / 2f; val cy = h / 2f
-        val r = min(w, h) / 2f - 3f * d
-        c.drawCircle(cx, cy, min(w, h) / 2f, glow)
-        c.drawCircle(cx, cy, r, disc)
+        val rad = 5f * d
+        c.drawRoundRect(rectF, rad, rad, disc)
         c.save()
         c.clipPath(clip)
         if (emoji.isNotEmpty()) {
             val fm = text.fontMetrics
             c.drawText(emoji, cx, cy - (fm.ascent + fm.descent) / 2f, text)
         } else {
-            c.save(); c.translate(cx, cy); Icons.draw(c, Icon.GLOBE, r * 0.5f, iconPaint); c.restore()
+            c.save(); c.translate(cx, cy); Icons.draw(c, Icon.GLOBE, min(w, h) * 0.5f, iconPaint); c.restore()
         }
-        c.drawCircle(cx, cy, r, shine)
         c.restore()
-        c.drawCircle(cx, cy, r, ring)
+        c.drawRoundRect(rectF, rad, rad, ring)
         if (selectedState) {
-            val dx = cx + r * 0.72f; val dy = cy + r * 0.72f; val dr = r * 0.3f
+            val dr = min(w, h) * 0.17f
+            val dx = w - dr * 0.9f; val dy = h - dr * 0.9f
             c.drawCircle(dx, dy, dr, dotFill)
             c.drawCircle(dx, dy, dr, dotStroke)
             check.reset()

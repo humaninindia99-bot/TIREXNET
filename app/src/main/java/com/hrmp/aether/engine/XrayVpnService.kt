@@ -120,7 +120,10 @@ class XrayVpnService : VpnService() {
         val proxyProtocol = prefs.getString("proxy_protocol", "socks") ?: "socks"
         val profileDns = ProfileSettingsStore(this).get(raw)
         val resolverList = (listOf(profileDns.selectedResolver) + profileDns.dnsResolvers).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val json = if (proxyMode) XrayConfigBuilder.buildProxy(raw, proxyProtocol, resolverList) else XrayConfigBuilder.build(raw, resolverList)
+        val json = HotspotShare.applyTo(
+            if (proxyMode) XrayConfigBuilder.buildProxy(raw, proxyProtocol, resolverList) else XrayConfigBuilder.build(raw, resolverList),
+            prefs
+        )
 
         var pfd: ParcelFileDescriptor? = null
         if (!proxyMode) {

@@ -23,7 +23,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="TIREXNET"
         android:usesCleartextTraffic="false"
-        android:theme="@android:style/Theme.Material.NoActionBar"
+        android:theme="@style/Theme.Tirex"
         android:supportsRtl="true">
 
         <activity
@@ -37,12 +37,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- tirexnet://share/v1/<payload> opened from a browser, chat app or QR scanner -->
+            <!-- tirexnet://share/v1/<payload> share links AND
+                 tirexnet://<config>#tirexnet DNS configs, opened from a
+                 browser, chat app or QR scanner. No android:host: a DNS
+                 config's host is its Base64 payload, not "share". -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="tirexnet" android:host="share" />
+                <data android:scheme="tirexnet" />
             </intent-filter>
         </activity>
 

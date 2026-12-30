@@ -175,6 +175,7 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
     private val outQueue = mutableListOf<ByteArray>() // guarded by stateLock
     private var nextStreamId = 1                       // guarded by stateLock
     @Volatile private var qi = 0                       // qtype rotation index
+    @Volatile private var handshakeAttempt = 0         // handshake qtype fallback
 
     private val streams = ConcurrentHashMap<Int, Socket>()
     private val activeSockets: MutableSet<Socket> =
@@ -209,7 +210,18 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
     fun connect(): SessionInfo {
         sessionInfo?.let { if (isConnected) return it }
         stopping = false
-        val info = handshake()
+        var info: SessionInfo? = null
+        var lastError: Exception? = null
+        for (attempt in 0 until 10) {
+            try {
+                info = handshake()
+                break
+            } catch (e: Exception) {
+                if (e.message?.contains("server rejected") == true) throw e
+                lastError = e
+            }
+        }
+        val infoResult = info ?: throw (lastError ?: IOException("handshake failed"))
         alive = true
         if (pumpThread?.isAlive != true) {
             pumpThread = Thread({ pumpLoop() }, "tirexnet-dns-pump").apply {
@@ -217,7 +229,7 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 start()
             }
         }
-        return info
+        return infoResult
     }
 
     /**
@@ -307,7 +319,14 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                     config.token.toByteArray(Charsets.UTF_8), AAD_HELLO))
             }.toByteArray()
 
-            val down = exchange(wire, QTYPES.getValue("TXT")) {
+            val handshakeQtypes = listOf(
+                "TXT", "HTTPS", "AAAA", "TXT", "HTTPS", "CNAME", "MX", "SRV", "A", "TXT")
+            val handshakeQtype = handshakeQtypes[handshakeAttempt % handshakeQtypes.size]
+            handshakeAttempt++
+            val down = exchange(
+                wire, QTYPES.getValue(handshakeQtype),
+                maxResolvers = resolvers.size, retrySame = true
+            ) {
                 it.startsWithAscii("TX1A") || it.startsWithAscii("TX1E")
             }
             if (down.startsWithAscii("TX1E")) {
@@ -388,6 +407,8 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
     private fun exchange(
         wire: ByteArray,
         forcedQtype: Int? = null,
+        maxResolvers: Int = 4,
+        retrySame: Boolean = false,
         accept: ((ByteArray) -> Boolean)? = null
     ): ByteArray {
         val qtype = forcedQtype ?: qtypeCodes[qi % qtypeCodes.size]
@@ -404,7 +425,7 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
             else -> listOf(false, true) // auto / on
         }
         var last: Exception? = null
-        for (resolver in resolvers.sortedByDescending { it.score }.take(4)) {
+        resolverLoop@ for (resolver in resolvers.sortedByDescending { it.score }.take(maxResolvers)) {
             for (tcp in tcpModes) {
                 if (stopping) throw IOException("engine stopping")
                 try {
@@ -418,14 +439,27 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                         queries.incrementAndGet()
                         return down
                     }
-                    // Empty or bogus (hijacked) answer: penalize and fall
-                    // through to TCP / next resolver.
+                    // Empty or bogus (hijacked) answer: penalize. For pump
+                    // polls do not resend the identical wire to TCP / the
+                    // next resolver: the server may already have consumed
+                    // its downstream queue for this query. Only the TC bit
+                    // (explicit truncation) or handshake retrySame may
+                    // fall through; otherwise let the pump repoll fresh.
                     last = IOException(
                         if (down.isEmpty()) "empty answer from ${resolver.address}"
                         else "unexpected answer from ${resolver.address}")
                     resolver.fails++
                     resolver.score = max(0.05, resolver.score * 0.7)
+                    val truncated = resp.size >= 4 && (u16be(resp, 2) and 0x0200) != 0
+                    if (!retrySame && !(truncated && !tcp)) {
+                        throw last!!
+                    }
                 } catch (e: Exception) {
+                    if (!retrySame && e === last &&
+                        (e.message?.startsWith("empty answer") == true ||
+                            e.message?.startsWith("unexpected answer") == true)) {
+                        throw e
+                    }
                     last = e
                     resolver.fails++
                     resolver.score = max(0.05, resolver.score * 0.7)
@@ -626,12 +660,15 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 sleepQuiet(100)
                 continue
             }
-            val wires = mutableListOf<ByteArray>()
+            val queued = mutableListOf<ByteArray>()
             synchronized(stateLock) {
-                wires.addAll(outQueue)
+                queued.addAll(outQueue)
                 outQueue.clear()
             }
-            wires.addAll(currentPeer.retransmits(rtoMs = 1500))
+            val wires = mutableListOf<ByteArray>()
+            for (w in queued + currentPeer.retransmits(rtoMs = 1500)) {
+                if (wires.none { it.contentEquals(w) }) wires.add(w)
+            }
 
             val payload = ByteArrayOutputStream()
             payload.write(currentSid)
@@ -643,7 +680,7 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                     payload.write((w.size ushr 8) and 0xFF)
                     payload.write(w.size and 0xFF)
                     payload.write(w)
-                } else {
+                } else if (queued.any { it.contentEquals(w) }) {
                     rest.add(w)
                 }
             }
@@ -656,6 +693,23 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 continue
             }
             idle = 0
+            // Fresh ACK frame (sentinel seq, loss is harmless) so the
+            // server learns downstream acks and stops retransmitting.
+            val ackWire = currentPeer.ackOnly()
+            if (payload.size() + 2 + ackWire.size <= packLimit) {
+                payload.write((ackWire.size ushr 8) and 0xFF)
+                payload.write(ackWire.size and 0xFF)
+                payload.write(ackWire)
+            }
+            // Nonce padding: a bare sid poll has an identical qname and
+            // minimum-TTL resolvers would answer from cache without
+            // forwarding our ack. 0xFFFF length stops server parsing.
+            if (payload.size() + 6 <= packLimit) {
+                val nonce = ByteArray(4).also { random.nextBytes(it) }
+                payload.write(0xFF)
+                payload.write(0xFF)
+                payload.write(nonce)
+            }
             try {
                 val up = payload.toByteArray()
                 val down = exchange(up)
@@ -959,8 +1013,11 @@ private class Peer(
 
     fun make(ftype: Int, stream: Int, payload: ByteArray, reliable: Boolean = true): ByteArray {
         synchronized(lock) {
-            val mySeq = seq
-            seq = (seq + 1) and 0xFFFFFFFFL
+            // Unreliable (ACK-only) frames carry a sentinel seq outside
+            // the ordered stream: they are never retransmitted, so a
+            // lost ACK must not wedge recvNext forever.
+            val mySeq = if (reliable) seq else 0xFFFFFFFFL
+            if (reliable) seq = (seq + 1) and 0xFFFFFFFFL
             counter++
             val ctr = counter
             val plain = ByteArrayOutputStream().apply {
@@ -1008,6 +1065,9 @@ private class Peer(
                     ((ackBits ushr (s - ack).toInt()) and 1L) == 1L)
             }
             for (s in done) unacked.remove(s)
+            if (frameSeq == 0xFFFFFFFFL) {
+                return listOf(Frame(ftype, stream, payload))
+            }
             // Ordered delivery with a bounded reorder window. (Seq is u32;
             // wrap after 4B frames is not handled, same as the reference.)
             if (frameSeq >= recvNext && frameSeq - recvNext <= 4096 &&
