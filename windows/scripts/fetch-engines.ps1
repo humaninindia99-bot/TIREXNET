@@ -12,9 +12,20 @@
 #>
 param(
   [Parameter(Mandatory = $true)][string]$Stage,
+  # Target Windows architecture. Default x64 = previous behaviour exactly.
+  # x86 = 32-bit, arm64 = Windows on ARM. Every engine is fetched/built for
+  # this architecture; nothing is dropped from the x64 package.
+  [ValidateSet('x64', 'x86', 'arm64')][string]$Arch = 'x64',
   # SlipNet is a required runtime. This switch exists only for local developer builds without Go; CI never passes it.
   [switch]$AllowMissingSlipNet
 )
+# Per-architecture naming used by the upstreams:
+#   Go GOARCH:        amd64 / 386 / arm64
+#   Wintun bin folder: amd64 / x86 / arm64
+#   MSI asset token:   amd64 / x86 / arm64  (WireGuard, AmneziaWG, OpenVPN)
+$goArch = @{ x64 = 'amd64'; x86 = '386'; arm64 = 'arm64' }[$Arch]
+$archToken = @{ x64 = 'amd64'; x86 = 'x86'; arm64 = 'arm64' }[$Arch]
+Write-Host "Fetching TIREXNET engines for Windows $Arch (GOARCH=$goArch)"
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls13
@@ -89,16 +100,19 @@ $x = $lock.xray
 $xDir = Join-Path $engines 'xray'
 New-Item -ItemType Directory -Force -Path $xDir | Out-Null
 $xBase = "https://github.com/XTLS/Xray-core/releases/download/$($x.version)"
-$xZip = Join-Path $work $x.asset
-Get-Remote "$xBase/$($x.asset)" $xZip
-$xDgst = Join-Path $work ($x.asset + '.dgst')
+# XTLS asset names: Xray-windows-64.zip / Xray-windows-32.zip / Xray-windows-arm64-v8a.zip
+$xAsset = $x.asset -replace 'windows-64', (@{ x64 = 'windows-64'; x86 = 'windows-32'; arm64 = 'windows-arm64-v8a' }[$Arch])
+$xSha = if ($Arch -eq 'x64') { $x.sha256 } else { '' }
+$xZip = Join-Path $work $xAsset
+Get-Remote "$xBase/$xAsset" $xZip
+$xDgst = Join-Path $work ($xAsset + '.dgst')
 $xUp = ''
 try {
-  Get-Remote "$xBase/$($x.asset).dgst" $xDgst
+  Get-Remote "$xBase/$xAsset.dgst" $xDgst
   $m = [regex]::Match((Get-Content $xDgst -Raw), 'SHA2-256=\s*([0-9a-fA-F]{64})')
   if ($m.Success) { $xUp = $m.Groups[1].Value }
 } catch { Write-Warning "No upstream digest for Xray: $_" }
-Confirm-Hash "Xray-core $($x.version)" $xZip $x.sha256 $xUp
+Confirm-Hash "Xray-core $($x.version) $Arch" $xZip $xSha $xUp
 $xTmp = Join-Path $work 'xray'
 if (Test-Path $xTmp) { Remove-Item $xTmp -Recurse -Force }
 Expand-Archive -Path $xZip -DestinationPath $xTmp -Force
@@ -113,27 +127,50 @@ Get-License "https://raw.githubusercontent.com/XTLS/Xray-core/$($x.version)/LICE
 $t = $lock.tun2socks
 $tDir = Join-Path $engines 'tun2socks'
 New-Item -ItemType Directory -Force -Path $tDir | Out-Null
-$tBase = "https://github.com/xjasonlyu/tun2socks/releases/download/$($t.version)"
-$tZip = Join-Path $work $t.asset
-Get-Remote "$tBase/$($t.asset)" $tZip
-$tUp = ''
-foreach ($name in @('checksums.txt', "$($t.asset).sha256", 'tun2socks.sha256sum')) {
+if ($Arch -eq 'x64') {
+  $tBase = "https://github.com/xjasonlyu/tun2socks/releases/download/$($t.version)"
+  $tZip = Join-Path $work $t.asset
+  Get-Remote "$tBase/$($t.asset)" $tZip
+  $tUp = ''
+  foreach ($name in @('checksums.txt', "$($t.asset).sha256", 'tun2socks.sha256sum')) {
+    try {
+      $cs = Join-Path $work 'tun2socks-checksums.txt'
+      Invoke-WebRequest -Uri "$tBase/$name" -OutFile $cs -UseBasicParsing -ErrorAction Stop
+      $line = (Get-Content $cs) | Where-Object { $_ -match [regex]::Escape($t.asset) } | Select-Object -First 1
+      if (-not $line) { $line = (Get-Content $cs | Select-Object -First 1) }
+      $m = [regex]::Match($line, '([0-9a-fA-F]{64})')
+      if ($m.Success) { $tUp = $m.Groups[1].Value; break }
+    } catch { }
+  }
+  Confirm-Hash "tun2socks $($t.version)" $tZip $t.sha256 $tUp
+  $tTmp = Join-Path $work 'tun2socks'
+  if (Test-Path $tTmp) { Remove-Item $tTmp -Recurse -Force }
+  Expand-Archive -Path $tZip -DestinationPath $tTmp -Force
+  $exe = Get-ChildItem $tTmp -Recurse -Filter '*.exe' | Select-Object -First 1
+  if (-not $exe) { throw 'No executable was found in the tun2socks archive.' }
+  Copy-Item $exe.FullName (Join-Path $tDir 'tun2socks.exe') -Force
+} else {
+  # No pinned/upstream checksum exists for the windows-386/arm64 zips, so
+  # build the same pinned release tag from source for this architecture.
+  $tSrc = Join-Path $work 'tun2socks-source'
+  if (Test-Path $tSrc) { Remove-Item $tSrc -Recurse -Force }
+  git clone --quiet --depth 1 --branch $t.version https://github.com/xjasonlyu/tun2socks.git $tSrc
+  if ($LASTEXITCODE -ne 0) { throw 'tun2socks git clone failed.' }
+  Push-Location $tSrc
   try {
-    $cs = Join-Path $work 'tun2socks-checksums.txt'
-    Invoke-WebRequest -Uri "$tBase/$name" -OutFile $cs -UseBasicParsing -ErrorAction Stop
-    $line = (Get-Content $cs) | Where-Object { $_ -match [regex]::Escape($t.asset) } | Select-Object -First 1
-    if (-not $line) { $line = (Get-Content $cs | Select-Object -First 1) }
-    $m = [regex]::Match($line, '([0-9a-fA-F]{64})')
-    if ($m.Success) { $tUp = $m.Groups[1].Value; break }
-  } catch { }
+    $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = $goArch; $env:GOTOOLCHAIN = 'auto'
+    go mod download
+    if ($LASTEXITCODE -ne 0) { throw 'tun2socks go mod download failed.' }
+    go build -trimpath -ldflags '-s -w' -o (Join-Path $tDir 'tun2socks.exe') .
+    if ($LASTEXITCODE -ne 0) { throw "tun2socks Windows $Arch build failed." }
+  }
+  finally {
+    Pop-Location
+    Remove-Item Env:\GOOS, Env:\GOARCH, Env:\CGO_ENABLED, Env:\GOTOOLCHAIN -ErrorAction SilentlyContinue
+  }
+  if (-not (Test-Path (Join-Path $tDir 'tun2socks.exe'))) { throw 'tun2socks.exe was not built.' }
+  $report.Add("- tun2socks $($t.version): built from pinned source tag for Windows $Arch (no verifiable upstream checksum for this architecture).")
 }
-Confirm-Hash "tun2socks $($t.version)" $tZip $t.sha256 $tUp
-$tTmp = Join-Path $work 'tun2socks'
-if (Test-Path $tTmp) { Remove-Item $tTmp -Recurse -Force }
-Expand-Archive -Path $tZip -DestinationPath $tTmp -Force
-$exe = Get-ChildItem $tTmp -Recurse -Filter '*.exe' | Select-Object -First 1
-if (-not $exe) { throw 'No executable was found in the tun2socks archive.' }
-Copy-Item $exe.FullName (Join-Path $tDir 'tun2socks.exe') -Force
 Get-License "https://raw.githubusercontent.com/xjasonlyu/tun2socks/$($t.version)/LICENSE" 'tun2socks-MIT.txt'
 
 # ------------------------------------------------------------------ Wintun
@@ -144,8 +181,8 @@ Confirm-Hash "Wintun $($w.version)" $wZip $w.sha256 ''
 $wTmp = Join-Path $work 'wintun'
 if (Test-Path $wTmp) { Remove-Item $wTmp -Recurse -Force }
 Expand-Archive -Path $wZip -DestinationPath $wTmp -Force
-$dll = Join-Path $wTmp 'wintun\bin\amd64\wintun.dll'
-if (-not (Test-Path $dll)) { throw 'wintun.dll (amd64) was not found in the Wintun archive.' }
+$dll = Join-Path $wTmp "wintun\bin\$archToken\wintun.dll"
+if (-not (Test-Path $dll)) { throw "wintun.dll ($archToken) was not found in the Wintun archive." }
 $sig = Get-AuthenticodeSignature $dll
 if ($sig.Status -ne 'Valid') { throw "wintun.dll has no valid Authenticode signature (status: $($sig.Status))." }
 $report.Add("- wintun.dll: Authenticode signature valid ($($sig.SignerCertificate.Subject))")
@@ -156,8 +193,9 @@ Get-ChildItem $wTmp -Recurse -Filter 'LICENSE*' | Select-Object -First 1 | ForEa
 $g = $lock.wireguard
 $gDir = Join-Path $engines 'wireguard'
 New-Item -ItemType Directory -Force -Path $gDir | Out-Null
-$gMsi = Join-Path $work $g.asset
-Get-Remote "https://download.wireguard.com/windows-client/$($g.asset)" $gMsi
+$gAsset = $g.asset -replace 'amd64', $archToken
+$gMsi = Join-Path $work $gAsset
+Get-Remote "https://download.wireguard.com/windows-client/$gAsset" $gMsi
 Confirm-Hash "WireGuard $($g.version)" $gMsi $g.sha256 '' -SignatureOnly
 $gsig = Get-AuthenticodeSignature $gMsi
 if ($gsig.Status -ne 'Valid' -or $gsig.SignerCertificate.Subject -notmatch 'WireGuard') {
@@ -180,9 +218,11 @@ Get-License "https://raw.githubusercontent.com/WireGuard/wireguard-windows/v$($g
 $a = $lock.amneziawg
 $aDir = Join-Path $engines 'amneziawg'
 New-Item -ItemType Directory -Force -Path $aDir | Out-Null
-$aMsi = Join-Path $work $a.asset
-Get-Remote "https://github.com/amnezia-vpn/amneziawg-windows-client/releases/download/$($a.version)/$($a.asset)" $aMsi
-Confirm-Hash "AmneziaWG $($a.version)" $aMsi $a.sha256 ''
+$aAsset = $a.asset -replace 'amd64', $archToken
+$aSha = if ($Arch -eq 'x64') { $a.sha256 } elseif ($Arch -eq 'arm64') { $a.sha256_arm64 } else { $a.sha256_x86 }
+$aMsi = Join-Path $work $aAsset
+Get-Remote "https://github.com/amnezia-vpn/amneziawg-windows-client/releases/download/$($a.version)/$aAsset" $aMsi
+Confirm-Hash "AmneziaWG $($a.version) $Arch" $aMsi $aSha ''
 $asig = Get-AuthenticodeSignature $aMsi
 if ($asig.Status -ne 'Valid') { throw "The AmneziaWG installer signature is not valid (status: $($asig.Status))." }
 $report.Add("- AmneziaWG MSI: Authenticode signature valid ($($asig.SignerCertificate.Subject))")
@@ -207,8 +247,9 @@ $o = $lock.openvpn
 $oDir = Join-Path $engines 'openvpn'
 $oBin = Join-Path $oDir 'bin'
 New-Item -ItemType Directory -Force -Path $oBin | Out-Null
-$oMsi = Join-Path $work $o.asset
-Get-Remote "https://swupdate.openvpn.org/community/releases/$($o.asset)" $oMsi
+$oAsset = $o.asset -replace 'amd64', $archToken
+$oMsi = Join-Path $work $oAsset
+Get-Remote "https://swupdate.openvpn.org/community/releases/$oAsset" $oMsi
 Confirm-Hash "OpenVPN $($o.version)" $oMsi $o.sha256 '' -SignatureOnly
 $osig = Get-AuthenticodeSignature $oMsi
 if ($osig.Status -ne 'Valid' -or $osig.SignerCertificate.Subject -notmatch 'OpenVPN') {
@@ -324,7 +365,7 @@ try {
   try {
     $env:CGO_ENABLED = '0'
     $env:GOOS = 'windows'
-    $env:GOARCH = 'amd64'
+    $env:GOARCH = $goArch
     $env:GOTOOLCHAIN = 'auto'
 
     go mod download
@@ -369,7 +410,7 @@ try {
     Copy-Item (Join-Path $PSScriptRoot 'soar-cli\main.go') (Join-Path $soarCmd 'main.go') -Force
     Push-Location $soarDir
     try {
-      $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = 'amd64'; $env:GOTOOLCHAIN = 'auto'
+      $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = $goArch; $env:GOTOOLCHAIN = 'auto'
       go mod download
       if ($LASTEXITCODE -ne 0) { throw 'Soar go mod download failed.' }
       go build -trimpath -ldflags '-s -w' -o (Join-Path $snDir 'tirex-soar.exe') ./cmd/tirex-soar
@@ -398,7 +439,13 @@ try {
       $env:CARGO_TERM_COLOR = 'never'
       Push-Location $ssSrc
       try {
-        cargo build -p slipstream-client --release
+        if ($Arch -eq 'x64') {
+          cargo build -p slipstream-client --release
+        } else {
+          $rustTarget = @{ x86 = 'i686-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }[$Arch]
+          rustup target add $rustTarget
+          cargo build -p slipstream-client --release --target $rustTarget
+        }
         if ($LASTEXITCODE -ne 0) { throw 'cargo build slipstream-client failed' }
         $built = Get-ChildItem -Path target -Recurse -Filter slipstream-client.exe -ErrorAction SilentlyContinue |
           Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
@@ -474,7 +521,7 @@ function Build-GoRuntime {
     try {
       $env:CGO_ENABLED = '0'
       $env:GOOS = 'windows'
-      $env:GOARCH = 'amd64'
+      $env:GOARCH = $goArch
       $env:GOTOOLCHAIN = 'auto'
 
       go mod download
@@ -534,7 +581,8 @@ function Build-GoRuntime {
     if ($Name -eq 'SNISPF') {
       $windivertReady = $true
 
-      foreach ($file in @('WinDivert.dll', 'WinDivert64.sys')) {
+      $windivertSys = if ($Arch -eq 'x86') { 'WinDivert32.sys' } else { 'WinDivert64.sys' }
+      foreach ($file in @('WinDivert.dll', $windivertSys)) {
         $sourceFile = Join-Path $src ("resources\WinDivert\" + $file)
 
         if (-not (Test-Path $sourceFile)) {
@@ -557,11 +605,11 @@ function Build-GoRuntime {
         $report.Add("- SNISPF: signed WinDivert files included; wrong_seq prerequisites available.")
       }
       else {
-        $report.Add("- SNISPF: built; wrong_seq requires valid signed WinDivert files and is not enabled in this package.")
+        $report.Add("- SNISPF: built; wrong_seq requires valid signed WinDivert files for Windows $Arch and is not enabled in this package.")
       }
     }
 
-    $report.Add("- ${Name}: built for Windows x64 from pinned commit $($Config.commit).")
+    $report.Add("- ${Name}: built for Windows $Arch from pinned commit $($Config.commit).")
   }
   catch {
     if (Test-Path $dest) {
@@ -577,47 +625,74 @@ foreach ($entry in $lock.additionalRuntimes.PSObject.Properties) {
 }
 
 # ------------------------------------------------------------------
-# MHRV official Windows release (SHA-256 pinned)
+# MHRV: official Windows release for x64 (SHA-256 pinned). Upstream ships
+# no Windows x86/arm64 asset, so those are built from the same pinned tag.
 $m = $lock.mhrv
 $mDir = Join-Path $engines 'mhrv'
-$mZip = Join-Path $work $m.asset
-$mTmp = Join-Path $work 'mhrv-extracted'
-
 if (Test-Path $mDir) {
   Remove-Item $mDir -Recurse -Force
 }
-if (Test-Path $mTmp) {
-  Remove-Item $mTmp -Recurse -Force
+New-Item -ItemType Directory -Force -Path $mDir | Out-Null
+
+if ($Arch -eq 'x64') {
+  $mZip = Join-Path $work $m.asset
+  $mTmp = Join-Path $work 'mhrv-extracted'
+  if (Test-Path $mTmp) {
+    Remove-Item $mTmp -Recurse -Force
+  }
+  New-Item -ItemType Directory -Force -Path $mTmp | Out-Null
+  $mUrl = "https://github.com/therealaleph/MasterHttpRelayVPN-RUST/releases/download/$($m.version)/$($m.asset)"
+  Get-Remote $mUrl $mZip
+  Confirm-Hash "MHRV $($m.version)" $mZip $m.sha256 ''
+  Expand-Archive -Path $mZip -DestinationPath $mTmp -Force
+  # Preserve the complete upstream Windows release contents.
+  Get-ChildItem $mTmp -Force | ForEach-Object {
+    Copy-Item $_.FullName -Destination $mDir -Recurse -Force
+  }
+  $report.Add("- MHRV: official Windows release $($m.version), SHA-256 verified.")
+} else {
+  try {
+    $mSrc = Join-Path $work 'mhrv-source'
+    if (Test-Path $mSrc) { Remove-Item $mSrc -Recurse -Force }
+    git clone --quiet --depth 1 --branch $m.version $m.repo $mSrc
+    if ($LASTEXITCODE -ne 0) { throw 'MHRV git clone failed.' }
+    $rustTarget = @{ x86 = 'i686-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }[$Arch]
+    rustup target add $rustTarget
+    Push-Location $mSrc
+    try {
+      cargo build --release --target $rustTarget
+      if ($LASTEXITCODE -ne 0) { throw "MHRV cargo build for $rustTarget failed." }
+      cargo build --release --features ui --target $rustTarget
+      if ($LASTEXITCODE -ne 0) { Write-Warning 'MHRV UI build failed; CLI only.' }
+    }
+    finally { Pop-Location }
+    $mOut = Join-Path $mSrc "target\$rustTarget\release"
+    foreach ($exe in 'mhrv-rs.exe', 'mhrv-rs-ui.exe') {
+      $builtExe = Join-Path $mOut $exe
+      if (Test-Path $builtExe) { Copy-Item $builtExe (Join-Path $mDir $exe) -Force }
+    }
+    $report.Add("- MHRV: built from pinned tag $($m.version) for Windows $Arch (no official upstream asset for this architecture).")
+  }
+  catch {
+    $global:LASTEXITCODE = 0
+    Write-Warning "MHRV was NOT built for Windows ${Arch}: $_"
+    $report.Add("- MHRV: NOT built for Windows $Arch ($($_.Exception.Message)).")
+  }
 }
 
-New-Item -ItemType Directory -Force -Path $mDir, $mTmp | Out-Null
-
-$mUrl = "https://github.com/therealaleph/MasterHttpRelayVPN-RUST/releases/download/$($m.version)/$($m.asset)"
-
-Get-Remote $mUrl $mZip
-Confirm-Hash "MHRV $($m.version)" $mZip $m.sha256 ''
-
-Expand-Archive -Path $mZip -DestinationPath $mTmp -Force
-
-# Preserve the complete upstream Windows release contents.
-Get-ChildItem $mTmp -Force | ForEach-Object {
-  Copy-Item $_.FullName -Destination $mDir -Recurse -Force
-}
-
-$mCli = Get-ChildItem $mDir -Recurse -Filter 'mhrv-rs.exe' | Select-Object -First 1
+$mCli = Get-ChildItem $mDir -Recurse -Filter 'mhrv-rs.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $mCli) {
-  throw 'MHRV archive did not contain mhrv-rs.exe.'
+  if ($Arch -eq 'x64') { throw 'MHRV archive did not contain mhrv-rs.exe.' }
+  Write-Warning "mhrv-rs.exe is missing for Windows $Arch; the MHRV engine will be unavailable in this package."
 }
 
-$mUi = Get-ChildItem $mDir -Recurse -Filter 'mhrv-rs-ui.exe' | Select-Object -First 1
+$mUi = Get-ChildItem $mDir -Recurse -Filter 'mhrv-rs-ui.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $mUi) {
   Write-Warning 'MHRV desktop UI executable was not found in the release archive.'
 }
 
 Get-License "https://raw.githubusercontent.com/therealaleph/MasterHttpRelayVPN-RUST/$($m.version)/LICENSE" `
   'MHRV-MIT-license.txt'
-
-$report.Add("- MHRV: official Windows release $($m.version), SHA-256 verified.")
 
 
 # ------------------------------------------------------------------ report

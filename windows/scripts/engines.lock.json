@@ -23,7 +23,9 @@
   "amneziawg": {
     "version": "3.1.0",
     "asset": "amneziawg-amd64-3.1.0.msi",
-    "sha256": "a1b48ea8699cd347832a3691d832004574ef8ad65bcf887611ac8acb99b7de8b"
+    "sha256": "a1b48ea8699cd347832a3691d832004574ef8ad65bcf887611ac8acb99b7de8b",
+    "sha256_arm64": "3aec023884944890fac151f9cd4be3e92d39f9987c49da248837529c006ea2aa",
+    "sha256_x86": "30861d9f8feaf3a643777b8da3189a275b130bfa6d109708f81c6cd730973347"
   },
   "openvpn": {
     "version": "2.6.19",
@@ -118,5 +120,6 @@
     "sha256": "36fce2bc0977e3d123bb01f61649496fd7d59c0867bed3ebfe5d83b852a21c5c",
     "repo": "https://github.com/therealaleph/MasterHttpRelayVPN-RUST"
   },
-  "_windows_runtime_pack_note": "MasterDNS, CottenDNS, StormDNS and SNISPF are built from immutable upstream commits. MHRV is downloaded from the official v1.9.38 Windows release and checked against its published SHA-256. CottenDNS includes its optional CottenMax/Soar implementation; it is not a standalone Soar client binary. These staged runtimes do not automatically imply TIREXNET EngineCatalog, profile parser, UI or ConnectionManager integration."
+  "_windows_runtime_pack_note": "MasterDNS, CottenDNS, StormDNS and SNISPF are built from immutable upstream commits. MHRV is downloaded from the official v1.9.38 Windows release and checked against its published SHA-256. CottenDNS includes its optional CottenMax/Soar implementation; it is not a standalone Soar client binary. These staged runtimes do not automatically imply TIREXNET EngineCatalog, profile parser, UI or ConnectionManager integration.",
+  "_multiarch_note": "fetch-engines.ps1 -Arch x64|x86|arm64 derives per-architecture asset names from the amd64 asset below (xray: windows-64/32/arm64-v8a, tun2socks: amd64/386/arm64, wireguard/amneziawg/openvpn: amd64/x86/arm64 token). Pinned sha256 values are the x64 ones; amneziawg also pins x86/arm64 (official 3.1.0 release checksums). xray non-x64 is verified against the upstream .dgst; tun2socks and mhrv have no official non-x64 Windows asset/checksum, so those are built from the pinned upstream source/tag."
 }

@@ -9,6 +9,21 @@
 #ifndef AppVersion
   #define AppVersion "1.0.0"
 #endif
+; Target architecture: x64 (default, unchanged), x86 or arm64.
+;   ISCC.exe /DArch=x86 ...  /  /DArch=arm64 ...
+#ifndef Arch
+  #define Arch "x64"
+#endif
+#if Arch == "x64"
+  #define ArchAllowed "x64"
+  #define Arch64BitMode "x64"
+#elif Arch == "arm64"
+  #define ArchAllowed "arm64"
+  #define Arch64BitMode "arm64"
+#else
+  #define ArchAllowed "x86compatible"
+  #define Arch64BitMode ""
+#endif
 
 [Setup]
 AppId={{6F0B8E52-7A3D-4C1E-9B57-A1B2C3D4E5F6}
@@ -19,11 +34,13 @@ DefaultDirName={autopf}\TIREXNET
 DefaultGroupName=TIREXNET
 DisableProgramGroupPage=yes
 OutputDir={#OutputDir}
-OutputBaseFilename=TIREXNET-Windows-x64-Setup
+OutputBaseFilename=TIREXNET-Windows-{#Arch}-Setup
 Compression=lzma2/max
 SolidCompression=yes
-ArchitecturesAllowed=x64
-ArchitecturesInstallIn64BitMode=x64
+ArchitecturesAllowed={#ArchAllowed}
+#if Arch64BitMode != ""
+ArchitecturesInstallIn64BitMode={#Arch64BitMode}
+#endif
 PrivilegesRequired=admin
 ChangesAssociations=yes
 MinVersion=10.0

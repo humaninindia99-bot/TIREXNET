@@ -1,4 +1,4 @@
-name: TIREXNET Windows x64 Build
+name: TIREXNET Windows Build (x86 + x64 + arm64 + universal)
 
 on:
   push:
@@ -20,8 +20,27 @@ concurrency:
 
 jobs:
   build:
+    # One job per architecture: win-x86 (32-bit), win-x64 (64-bit, the
+    # previous build, same asset names) and win-arm64. A universal bundle
+    # containing all three is assembled by the universal job below.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            arch: x64
+            platform: x64
+            machine: '0x8664'
+          - rid: win-x86
+            arch: x86
+            platform: x86
+            machine: '0x14C'
+          - rid: win-arm64
+            arch: arm64
+            platform: ARM64
+            machine: '0xAA64'
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -68,16 +87,16 @@ jobs:
         with:
           dotnet-version: '8.0.x'
 
-      - name: Restore
+      - name: Restore (${{ matrix.rid }})
         shell: pwsh
         working-directory: windows
-        run: dotnet restore TIREXNET.sln
+        run: dotnet restore TIREXNET.sln -r ${{ matrix.rid }}
 
-      - name: Build Core library (Release)
+      - name: Build Core library (Release, ${{ matrix.rid }})
         shell: pwsh
         working-directory: windows
         run: |
-          dotnet build src/TIREXNET.Core/TIREXNET.Core.csproj -c Release --no-restore
+          dotnet build src/TIREXNET.Core/TIREXNET.Core.csproj -c Release -r ${{ matrix.rid }} -p:PlatformTarget=${{ matrix.platform }} --no-restore
           if ($LASTEXITCODE -ne 0) { throw 'Core build failed.' }
 
       - name: Generate application icon
@@ -102,14 +121,17 @@ jobs:
           if ($count -ne 6)    { throw "Invalid ICO: ImageCount=$count (expected 6)" }
           Write-Host "Valid ICO written ($len bytes, $count images)."
 
-      - name: Build WPF application (Release, x64)
+      - name: Build WPF application (Release, ${{ matrix.rid }})
         shell: pwsh
         working-directory: windows
         run: |
-          dotnet build src/TIREXNET.App/TIREXNET.App.csproj -c Release --no-restore
+          dotnet build src/TIREXNET.App/TIREXNET.App.csproj -c Release -r ${{ matrix.rid }} -p:PlatformTarget=${{ matrix.platform }} --no-restore
           if ($LASTEXITCODE -ne 0) { throw 'WPF application build failed.' }
 
+      # Tests run on the x64 job (the runner architecture); the x86/arm64
+      # jobs build and package the same source for their architecture.
       - name: Unit tests (parsers, validation, process lifecycle)
+        if: matrix.arch == 'x64'
         shell: pwsh
         working-directory: windows
         run: |
@@ -119,19 +141,19 @@ jobs:
       # Test results are published with the release assets at the end of
       # the job (artifact storage quota is exhausted).
 
-      - name: Publish TIREXNET.exe (win-x64, self-contained)
+      - name: Publish TIREXNET.exe (${{ matrix.rid }}, self-contained)
         shell: pwsh
         working-directory: windows
         run: |
-          dotnet publish src/TIREXNET.App/TIREXNET.App.csproj -c Release -r win-x64 --self-contained true `
-            -p:Version=$env:APP_VERSION -p:PlatformTarget=x64 -o ../dist/stage/app
+          dotnet publish src/TIREXNET.App/TIREXNET.App.csproj -c Release -r ${{ matrix.rid }} --self-contained true `
+            -p:Version=$env:APP_VERSION -p:PlatformTarget=${{ matrix.platform }} -o ../dist/stage/app
           if ($LASTEXITCODE -ne 0) { throw 'dotnet publish failed.' }
           if (-not (Test-Path ../dist/stage/app/TIREXNET.exe)) { throw 'TIREXNET.exe was not produced.' }
 
       - name: Fetch, verify and stage engine runtimes
         shell: pwsh
         working-directory: windows
-        run: ./scripts/fetch-engines.ps1 -Stage ../dist/stage
+        run: ./scripts/fetch-engines.ps1 -Stage ../dist/stage -Arch ${{ matrix.arch }}
 
       - name: Add notices, icon and documentation
         shell: pwsh
@@ -154,9 +176,14 @@ jobs:
             'engines/cottendns/cottendns-client.exe',
             'engines/stormdns/stormdns-client.exe',
             'engines/snispf/snispf.exe',
-            'engines/mhrv/mhrv-rs.exe',
             'THIRD_PARTY_NOTICES.md'
           )
+          # MHRV is mandatory on x64 (official release). On x86/arm64 it is
+          # built from source best-effort (no official upstream asset).
+          if ('${{ matrix.arch }}' -eq 'x64') { $required += 'engines/mhrv/mhrv-rs.exe' }
+          elseif (-not (Test-Path (Join-Path $s 'engines/mhrv/mhrv-rs.exe'))) {
+            Write-Warning 'mhrv-rs.exe missing for ${{ matrix.arch }}; MHRV engine unavailable in this package.'
+          }
           foreach ($r in $required) {
             $p = Join-Path $s $r
             if (-not (Test-Path $p)) { throw "Missing from package: $r" }
@@ -167,10 +194,20 @@ jobs:
           $pe = [System.IO.File]::ReadAllBytes((Resolve-Path "$s/app/TIREXNET.exe"))
           $peOffset = [BitConverter]::ToInt32($pe, 0x3C)
           $machine = [BitConverter]::ToUInt16($pe, $peOffset + 4)
-          if ($machine -ne 0x8664) { throw ('TIREXNET.exe is not x64 (machine type 0x{0:X})' -f $machine) }
-          Write-Host 'TIREXNET.exe is a genuine x64 PE executable.'
-          & "$s/engines/xray/xray.exe" version
-          if ($LASTEXITCODE -ne 0) { throw 'xray.exe did not run.' }
+          $wantMachine = [Convert]::ToUInt16('${{ matrix.machine }}', 16)
+          if ($machine -ne $wantMachine) { throw ('TIREXNET.exe is not ${{ matrix.arch }} (machine type 0x{0:X}, expected 0x{1:X})' -f $machine, $wantMachine) }
+          Write-Host 'TIREXNET.exe is a genuine ${{ matrix.arch }} PE executable.'
+          # The x64 runner can execute x64 and x86 (WOW64) binaries, not arm64.
+          if ('${{ matrix.arch }}' -ne 'arm64') {
+            & "$s/engines/xray/xray.exe" version
+            if ($LASTEXITCODE -ne 0) { throw 'xray.exe did not run.' }
+          } else {
+            $xpe = [System.IO.File]::ReadAllBytes((Resolve-Path "$s/engines/xray/xray.exe"))
+            $xoff = [BitConverter]::ToInt32($xpe, 0x3C)
+            $xmachine = [BitConverter]::ToUInt16($xpe, $xoff + 4)
+            if ($xmachine -ne 0xAA64) { throw ('xray.exe is not arm64 (machine type 0x{0:X})' -f $xmachine) }
+            Write-Host 'xray.exe is a genuine arm64 PE executable (not executed on the x64 runner).'
+          }
           Write-Host "Licenses: $($lic.Name -join ', ')"
 
       - name: Build portable ZIP
@@ -183,8 +220,11 @@ jobs:
           Copy-Item dist/stage/engines $portable -Recurse -Force
           Copy-Item dist/stage/licenses $portable -Recurse -Force
           Copy-Item dist/stage/THIRD_PARTY_NOTICES.md, dist/stage/README.md $portable -Force
-          Compress-Archive -Path "$portable" -DestinationPath dist/out/TIREXNET-Windows-x64-Portable.zip -Force
-          Copy-Item dist/stage/app/TIREXNET.exe dist/out/TIREXNET.exe -Force
+          Compress-Archive -Path "$portable" -DestinationPath "dist/out/TIREXNET-Windows-${{ matrix.arch }}-Portable.zip" -Force
+          if ('${{ matrix.arch }}' -eq 'x64') {
+            Copy-Item dist/stage/app/TIREXNET.exe dist/out/TIREXNET.exe -Force
+          }
+          Copy-Item dist/stage/app/TIREXNET.exe "dist/out/TIREXNET-${{ matrix.arch }}.exe" -Force
 
       - name: Build installer (Inno Setup)
         shell: pwsh
@@ -213,14 +253,17 @@ jobs:
           Write-Host "Using ISCC: $iscc"
           $src = (Resolve-Path dist/stage).Path
           $out = (Resolve-Path dist/out).Path
-          & $iscc "/DSourceDir=$src" "/DOutputDir=$out" "/DAppVersion=$env:APP_VERSION" windows/installer/TIREXNET.iss
+          & $iscc "/DSourceDir=$src" "/DOutputDir=$out" "/DAppVersion=$env:APP_VERSION" "/DArch=${{ matrix.arch }}" windows/installer/TIREXNET.iss
           if ($LASTEXITCODE -ne 0) { throw 'Inno Setup failed.' }
-          if (-not (Test-Path "$out/TIREXNET-Windows-x64-Setup.exe")) { throw 'The installer was not produced.' }
+          if (-not (Test-Path "$out/TIREXNET-Windows-${{ matrix.arch }}-Setup.exe")) { throw 'The installer was not produced.' }
 
+      # The x64 runner can install the x64 and x86 setups; the arm64 setup
+      # (ArchitecturesAllowed=arm64) correctly refuses to install here.
       - name: Smoke-test installer (silent install, check files, silent uninstall)
+        if: matrix.arch != 'arm64'
         shell: pwsh
         run: |
-          $setup = (Resolve-Path dist/out/TIREXNET-Windows-x64-Setup.exe).Path
+          $setup = (Resolve-Path "dist/out/TIREXNET-Windows-${{ matrix.arch }}-Setup.exe").Path
           $dir = Join-Path $env:RUNNER_TEMP 'TIREXNET-install-test'
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Silent install failed with exit code $($p.ExitCode)" }
@@ -238,11 +281,13 @@ jobs:
       - name: Checksums
         shell: pwsh
         run: |
-          Get-ChildItem dist/out -File | ForEach-Object {
+          $sums = Get-ChildItem dist/out -File | ForEach-Object {
             $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($_.Name)"
-          } | Tee-Object -FilePath dist/out/SHA256SUMS.txt
-          Get-Content dist/out/SHA256SUMS.txt | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+          $sums | Set-Content -Path "dist/out/SHA256SUMS-${{ matrix.arch }}.txt"
+          if ('${{ matrix.arch }}' -eq 'x64') { $sums | Set-Content -Path dist/out/SHA256SUMS.txt }
+          $sums | Add-Content $env:GITHUB_STEP_SUMMARY
 
       # Release assets do not count against the Actions artifact storage
       # quota, so the full build output is delivered as a rolling
@@ -254,22 +299,88 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = 'windows-latest'
-          foreach ($f in 'dist/out/TIREXNET-Windows-x64-Portable.zip', 'dist/out/TIREXNET-Windows-x64-Setup.exe', 'dist/stage/engines-verification.txt') {
+          foreach ($f in 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Portable.zip', 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Setup.exe', 'dist/stage/engines-verification.txt') {
             if (-not (Test-Path $f)) { throw "Missing build output: $f" }
           }
+          Copy-Item dist/stage/engines-verification.txt "dist/out/engines-verification-${{ matrix.arch }}.txt" -Force
+          if ('${{ matrix.arch }}' -eq 'x64') {
+            Copy-Item dist/stage/engines-verification.txt dist/out/engines-verification.txt -Force
+          }
           $files = @(Get-ChildItem dist/out -File | ForEach-Object { $_.FullName })
-          $files += (Resolve-Path 'dist/stage/engines-verification.txt').Path
           if (Test-Path 'test-results') {
             $files += @(Get-ChildItem 'test-results/*.trx' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
           }
-          $notes = "Latest TIREXNET Windows x64 build. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
-          gh release view $tag *> $null
-          if ($LASTEXITCODE -ne 0) {
+          $notes = "Latest TIREXNET Windows build: x86 (32-bit), x64 (64-bit), arm64 and universal bundle. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
+          # Matrix jobs publish in parallel to the same rolling release;
+          # each uploads only its own architecture's files (--clobber).
+          for ($i = 1; $i -le 5; $i++) {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { break }
             gh release create $tag --prerelease --target "${{ github.sha }}" --title "TIREXNET Windows (latest build)" --notes $notes
-            if ($LASTEXITCODE -ne 0) { throw 'gh release create failed.' }
+            if ($LASTEXITCODE -eq 0) { break }
+            Write-Host "Release create raced with another matrix job; retry $i/5"
+            Start-Sleep -Seconds (5 * $i)
           }
           gh release upload $tag @files --clobber
           if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
           gh release edit $tag --prerelease --title "TIREXNET Windows (latest build)" --notes $notes
-          if ($LASTEXITCODE -ne 0) { throw 'gh release edit failed.' }
+          if ($LASTEXITCODE -ne 0) { Write-Warning 'gh release edit failed (likely a parallel matrix job); assets are uploaded.' }
           "Windows build: https://github.com/${{ github.repository }}/releases/tag/$tag" | Add-Content $env:GITHUB_STEP_SUMMARY
+
+  universal:
+    # Universal/portable bundle: one zip containing the x86, x64 and arm64
+    # portable packages side by side. Assembled from the release assets the
+    # matrix jobs just published (artifact storage quota is exhausted, so
+    # the rolling release is the transfer channel, as with the APKs).
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Download per-architecture portable packages
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dl, bundle/TIREXNET-Universal | Out-Null
+          foreach ($arch in 'x64', 'x86', 'arm64') {
+            gh release download windows-latest --repo "${{ github.repository }}" `
+              --pattern "TIREXNET-Windows-$arch-Portable.zip" --dir dl --clobber
+            if ($LASTEXITCODE -ne 0) { throw "Downloading the $arch portable package failed." }
+            Expand-Archive -Path "dl/TIREXNET-Windows-$arch-Portable.zip" `
+              -DestinationPath "bundle/TIREXNET-Universal/$arch" -Force
+            # Portable zips contain a top-level TIREXNET folder; flatten it.
+            if (Test-Path "bundle/TIREXNET-Universal/$arch/TIREXNET/TIREXNET.exe") {
+              Get-ChildItem "bundle/TIREXNET-Universal/$arch/TIREXNET" -Force |
+                Move-Item -Destination "bundle/TIREXNET-Universal/$arch" -Force
+              Remove-Item "bundle/TIREXNET-Universal/$arch/TIREXNET" -Recurse -Force
+            }
+            if (-not (Test-Path "bundle/TIREXNET-Universal/$arch/TIREXNET.exe")) {
+              throw "Universal bundle is missing the $arch TIREXNET.exe"
+            }
+          }
+          @"
+          TIREXNET for Windows - universal bundle
+
+          Pick the folder for your PC:
+            x64\TIREXNET.exe    64-bit Intel/AMD (most PCs)
+            x86\TIREXNET.exe    32-bit Windows
+            arm64\TIREXNET.exe  Windows on ARM (Snapdragon etc.)
+
+          Each folder is the complete portable package for that architecture.
+          "@ | Set-Content bundle/TIREXNET-Universal/README.txt
+          Compress-Archive -Path bundle/TIREXNET-Universal `
+            -DestinationPath TIREXNET-Windows-Universal-Portable.zip -Force
+          $h = (Get-FileHash TIREXNET-Windows-Universal-Portable.zip -Algorithm SHA256).Hash.ToLower()
+          "$h  TIREXNET-Windows-Universal-Portable.zip" | Set-Content SHA256SUMS-universal.txt
+
+      - name: Publish universal bundle to GitHub Release (windows-latest)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload windows-latest --repo "${{ github.repository }}" `
+            TIREXNET-Windows-Universal-Portable.zip SHA256SUMS-universal.txt --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Universal bundle upload failed.' }
+          "Universal bundle: https://github.com/${{ github.repository }}/releases/tag/windows-latest" |
+            Add-Content $env:GITHUB_STEP_SUMMARY
