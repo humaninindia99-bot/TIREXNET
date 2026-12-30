@@ -15,7 +15,8 @@ backend contract, the profile formats and the visual identity.
 | AmneziaWG | Real: official `amneziawg.exe` tunnel service with Jc/Jmin/Jmax, S1-S4, H1-H4, I1-I5. Needs administrator rights |
 | OpenVPN | **Not shipped** (by decision): profiles are recognised and explained; no OpenVPN runtime is downloaded, bundled, installed or started |
 | SlipNet | Real: upstream CLI (DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH) as local SOCKS5, optionally full VPN via tun2socks |
-| Profiles | Import from clipboard, link, file (`.conf`, `.json`, `.txt`, subscription bodies); rename, edit, export, delete, select. Stored with Windows DPAPI (current user) |
+| Profiles | Import from clipboard, link, file (`.conf`, `.json`, `.txt`, subscription bodies) or **QR scan** (image file, clipboard image, webcam); rename, edit, export, delete, select. Stored with Windows DPAPI (current user) |
+| Structured decoder | Every format (VLESS, VMess, Trojan, Shadowsocks, WireGuard/AmneziaWG, SlipNet, Soar, MasterDNS, StormDNS, CottenDNS, MHRV, Patterniha, DNS Changer, TIREXNET DNS, `tirexnet://share/`, OpenVPN, Xray JSON) opens as separate editable fields; unknown/extra parts are preserved under "Advanced / Preserved fields" and survive a rebuild (round-trip tests) |
 | Account | Login / account / subscription / config sync with the existing backend (see below) |
 | DNS, MTU, bypass networks | DNS (Xray resolver, WireGuard `DNS`, tunnel adapter DNS), MTU (tun2socks adapter, WireGuard `MTU`), bypass IPv4 CIDRs in Xray VPN mode |
 | Tray | Minimize-to-tray, tray connect/disconnect, clean shutdown |

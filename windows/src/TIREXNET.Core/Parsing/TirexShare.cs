@@ -43,6 +43,8 @@ public static class TirexShare
         public long CreatedAt { get; init; }
         /// <summary>The creator asked for a locked profile (no edit, copy or re-share). Application-level lock only.</summary>
         public bool Protected { get; init; }
+        /// <summary>Unknown top-level JSON fields, kept verbatim (JSON text) so editing a share link drops nothing.</summary>
+        public Dictionary<string, string> Extra { get; init; } = new();
     }
 
     private static byte[] AppKey()
@@ -142,6 +144,11 @@ public static class TirexShare
             var custom = new Dictionary<string, string>();
             if (r.TryGetProperty("custom", out var cEl) && cEl.ValueKind == JsonValueKind.Object)
                 foreach (var p in cEl.EnumerateObject()) custom[p.Name] = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString() ?? "" : p.Value.ToString();
+            var known = new HashSet<string> { "v", "name", "engine", "raw", "origin", "dns", "selDns", "custom", "country", "prot", "ts" };
+            var extra = new Dictionary<string, string>();
+            foreach (var prop in r.EnumerateObject())
+                if (!known.Contains(prop.Name))
+                    extra[prop.Name] = prop.Value.GetRawText();
             var name = Str(r, "name");
             return new Payload
             {
@@ -156,6 +163,7 @@ public static class TirexShare
                 Country = Str(r, "country"),
                 CreatedAt = r.TryGetProperty("ts", out var ts) && ts.ValueKind == JsonValueKind.Number && ts.TryGetInt64(out var tl) ? tl : 0,
                 Protected = prot,
+                Extra = extra,
             };
         }
         catch (JsonException)
@@ -192,6 +200,12 @@ public static class TirexShare
             w.WriteString("country", p.Country.Length > 40 ? p.Country[..40] : p.Country);
             w.WriteBoolean("prot", p.Protected);
             w.WriteNumber("ts", p.CreatedAt != 0 ? p.CreatedAt : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            foreach (var kv in p.Extra)
+            {
+                w.WritePropertyName(kv.Key);
+                try { using var doc = JsonDocument.Parse(kv.Value); doc.RootElement.WriteTo(w); }
+                catch (JsonException) { w.WriteStringValue(kv.Value); }
+            }
             w.WriteEndObject();
         }
         byte[] gz;

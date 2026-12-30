@@ -110,8 +110,8 @@
         </Border.RenderTransform>
         <Grid>
           <Border x:Name="hl" CornerRadius="6" Background="{DynamicResource TextBrush}" Opacity="0" />
-          <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
-                            TextElement.Foreground="{TemplateBinding Foreground}" />
+          <TextBlock Text="{TemplateBinding Content}" Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                     TextWrapping="Wrap" TextAlignment="Center" Foreground="{TemplateBinding Foreground}" />
         </Grid>
       </Border>
       <ControlTemplate.Triggers>
@@ -162,6 +162,7 @@
       <Setter Property="BorderThickness" Value="0" />
       <Setter Property="FontWeight" Value="SemiBold" />
       <Setter Property="Padding" Value="18,9" />
+      <Setter Property="MinHeight" Value="38" />
       <Setter Property="Margin" Value="0,0,8,8" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -174,6 +175,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource StrokeBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Padding" Value="15,8" />
+      <Setter Property="MinHeight" Value="38" />
       <Setter Property="Margin" Value="0,0,8,8" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -186,6 +188,7 @@
       <Setter Property="BorderBrush" Value="{DynamicResource DangerStrokeBrush}" />
       <Setter Property="BorderThickness" Value="1" />
       <Setter Property="Padding" Value="15,8" />
+      <Setter Property="MinHeight" Value="38" />
       <Setter Property="Margin" Value="0,0,8,8" />
       <Setter Property="Cursor" Value="Hand" />
       <Setter Property="FocusVisualStyle" Value="{x:Null}" />
@@ -221,7 +224,7 @@
                 <Path x:Name="ico" Width="18" Height="18" Stretch="Uniform" Stroke="{TemplateBinding Foreground}" StrokeThickness="1.8"
                       StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
                       Data="{Binding Path=(local:Ico.Data), RelativeSource={RelativeSource TemplatedParent}}" />
-                <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
+                <TextBlock Text="{TemplateBinding Content}" Margin="12,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{TemplateBinding Foreground}" />
               </StackPanel>
             </Border>
             <ControlTemplate.Triggers>
@@ -251,7 +254,7 @@
         <Setter.Value>
           <ControlTemplate TargetType="RadioButton">
             <Border x:Name="bd" CornerRadius="6" Padding="20,8" Background="Transparent">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
+              <TextBlock Text="{TemplateBinding Content}" HorizontalAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{TemplateBinding Foreground}" />
             </Border>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
@@ -288,7 +291,7 @@
               <Border x:Name="track" Width="42" Height="24" CornerRadius="4" Background="{DynamicResource GhostFillBrush}" BorderBrush="{DynamicResource StrokeBrush}" BorderThickness="2" VerticalAlignment="Center">
                 <Ellipse x:Name="knob" Width="16" Height="16" Fill="{DynamicResource TextBrush}" HorizontalAlignment="Left" Margin="3,0,0,0" />
               </Border>
-              <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}" />
+              <TextBlock Text="{TemplateBinding Content}" Margin="12,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="{TemplateBinding Foreground}" />
             </StackPanel>
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
@@ -311,6 +314,8 @@
 
     <!-- ============================================================ text fields -->
     <Style TargetType="TextBox">
+      <Setter Property="MinHeight" Value="38" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
       <Setter Property="Foreground" Value="{DynamicResource TextBrush}" />
       <Setter Property="CaretBrush" Value="White" />
       <Setter Property="Background" Value="{DynamicResource FieldBrush}" />

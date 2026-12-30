@@ -19,6 +19,9 @@ public sealed class FieldSpec
     public Func<IReadOnlyDictionary<string, string>, bool>? ShowWhen { get; init; }
     /// <summary>Goes into the collapsed "Advanced" section.</summary>
     public bool Advanced { get; init; }
+    /// <summary>An unknown/extra field of the original config, preserved verbatim and editable
+    /// in the "Advanced / Preserved fields" section of the structured decoder.</summary>
+    public bool Preserved { get; init; }
 }
 
 public sealed record ManualProtocol(string Id, string Label, string Group);
@@ -58,11 +61,15 @@ public static partial class ManualProfile
         new ManualProtocol("slipnet-vaydns-ssh", "VayDNS + SSH", "SlipNet"),
         new ManualProtocol("slipnet-soar", "Soar", "SlipNet"),
         new ManualProtocol("slipnet-soar-ssh", "Soar + SSH", "SlipNet"),
+        new ManualProtocol("tirexnetdns", "TIREXNET DNS", "DNS Tunnel"),
         new ManualProtocol("masterdns", "MasterDNS", "DNS Tunnel"),
         new ManualProtocol("stormdns", "StormDNS", "DNS Tunnel"),
         new ManualProtocol("cottendns", "CottenDNS", "DNS Tunnel"),
         new ManualProtocol("patterniha", "Patterniha (rootless SNI)", "Other"),
         new ManualProtocol("mhrv", "MHRV", "Other"),
+        new ManualProtocol("dnschanger", "DNS Changer", "Other"),
+        new ManualProtocol("openvpn", "OpenVPN", "VPN"),
+        new ManualProtocol("xray-json", "Xray JSON", "Xray"),
     };
 
     public static readonly string[] SsMethods =

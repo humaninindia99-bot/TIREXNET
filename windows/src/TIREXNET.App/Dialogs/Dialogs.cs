@@ -21,7 +21,7 @@ namespace TIREXNET.UI
     /// Glass dialogs in the TIREXNET look (info, error, confirm and text prompt). They replace the native MessageBox so
     /// that every dialog uses the same palette, corner radii and animations as the main window.
     /// </summary>
-    internal static class Dialogs
+    internal static partial class Dialogs
     {
         private enum Kind { Info, Error, Question }
 
@@ -46,7 +46,9 @@ namespace TIREXNET.UI
             private readonly Dictionary<string, Control> _inputs = new Dictionary<string, Control>(StringComparer.Ordinal);
             private readonly StackPanel _main = new StackPanel();
             private readonly StackPanel _adv = new StackPanel();
+            private readonly StackPanel _preserved = new StackPanel();
             private readonly Expander _expander;
+            private readonly Expander _preservedExpander;
             private bool _loading;
 
             public UIElement Root { get; }
@@ -55,23 +57,36 @@ namespace TIREXNET.UI
             {
                 _readOnly = readOnly;
                 _expander = new Expander { Header = "Advanced", Foreground = B("MutedBrush"), Margin = new Thickness(0, 6, 0, 0), Content = _adv };
+                _preservedExpander = new Expander
+                {
+                    Header = "Advanced / Preserved fields",
+                    Foreground = B("MutedBrush"),
+                    Margin = new Thickness(0, 6, 0, 0),
+                    Content = _preserved,
+                };
                 var root = new StackPanel();
                 root.Children.Add(_main);
                 root.Children.Add(_expander);
+                root.Children.Add(_preservedExpander);
                 Root = root;
             }
 
-            public void Load(string protocol, Dictionary<string, string> values)
+            public void Load(string protocol, Dictionary<string, string> values) =>
+                Load(protocol, values, null);
+
+            public void Load(string protocol, Dictionary<string, string> values, IReadOnlyList<FieldSpec>? fieldsOverride)
             {
                 _loading = true;
                 _original = new Dictionary<string, string>(values, StringComparer.Ordinal);
                 _main.Children.Clear();
                 _adv.Children.Clear();
+                _preserved.Children.Clear();
                 _rows.Clear();
                 _inputs.Clear();
                 _specs.Clear();
                 var anyAdvanced = false;
-                foreach (var spec in ManualProfile.Fields(protocol))
+                var anyPreserved = false;
+                foreach (var spec in fieldsOverride ?? ManualProfile.Fields(protocol))
                 {
                     _specs[spec.Key] = spec;
                     var value = values.TryGetValue(spec.Key, out var v) ? v ?? "" : spec.Default;
@@ -81,6 +96,7 @@ namespace TIREXNET.UI
                         Text = spec.Label + (spec.Required ? " *" : ""),
                         Foreground = B("MutedBrush"),
                         FontSize = 12,
+                        TextWrapping = TextWrapping.Wrap,
                         Margin = new Thickness(0, 0, 0, 4),
                     });
                     Control input;
@@ -88,7 +104,7 @@ namespace TIREXNET.UI
                     {
                         var items = spec.Choices.ToList();
                         if (!items.Contains(value)) items.Add(value);
-                        var combo = new ComboBox { ItemsSource = items, SelectedItem = value, IsEnabled = !_readOnly };
+                        var combo = new ComboBox { ItemsSource = items, SelectedItem = value, IsEnabled = !_readOnly, MinHeight = 38 };
                         combo.SelectionChanged += (_, _) => OnChanged();
                         input = combo;
                     }
@@ -100,13 +116,18 @@ namespace TIREXNET.UI
                             Text = masked ? "••••••••" : value,
                             IsReadOnly = _readOnly,
                             FontSize = 13,
+                            MinHeight = 38,
+                            TextWrapping = TextWrapping.Wrap,
+                            VerticalContentAlignment = VerticalAlignment.Center,
                             FontFamily = new FontFamily("Segoe UI"),
                         };
                         if (spec.Kind == FieldKind.Multiline)
                         {
                             box.AcceptsReturn = true;
                             box.TextWrapping = TextWrapping.Wrap;
-                            box.Height = 72;
+                            box.MinHeight = 72;
+                            box.MaxHeight = 180;
+                            box.VerticalContentAlignment = VerticalAlignment.Top;
                             box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                         }
                         if (!string.IsNullOrEmpty(spec.Hint)) box.ToolTip = spec.Hint;
@@ -115,14 +136,17 @@ namespace TIREXNET.UI
                     }
                     panel.Children.Add(input);
                     if (!string.IsNullOrEmpty(spec.Hint) && spec.Kind != FieldKind.Choice && !_readOnly)
-                        panel.Children.Add(new TextBlock { Text = spec.Hint, Foreground = B("DimBrush"), FontSize = 11, Margin = new Thickness(0, 3, 0, 0) });
-                    (spec.Advanced ? _adv : _main).Children.Add(panel);
+                        panel.Children.Add(new TextBlock { Text = spec.Hint, Foreground = B("DimBrush"), FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+                    (spec.Preserved ? _preserved : spec.Advanced ? _adv : _main).Children.Add(panel);
                     _rows[spec.Key] = panel;
                     _inputs[spec.Key] = input;
-                    if (spec.Advanced) anyAdvanced = true;
+                    if (spec.Preserved) anyPreserved = true;
+                    else if (spec.Advanced) anyAdvanced = true;
                 }
                 _expander.Visibility = anyAdvanced ? Visibility.Visible : Visibility.Collapsed;
                 _expander.IsExpanded = false;
+                _preservedExpander.Visibility = anyPreserved ? Visibility.Visible : Visibility.Collapsed;
+                _preservedExpander.IsExpanded = false;
                 _loading = false;
                 Refresh();
             }
@@ -162,7 +186,8 @@ namespace TIREXNET.UI
             {
                 if (key == null || !_inputs.TryGetValue(key, out var input)) return;
                 input.BorderBrush = B("RedBrush");
-                if (_specs[key].Advanced) _expander.IsExpanded = true;
+                if (_specs[key].Preserved) _preservedExpander.IsExpanded = true;
+                else if (_specs[key].Advanced) _expander.IsExpanded = true;
                 input.Focus();
                 input.BringIntoView();
             }
@@ -254,7 +279,7 @@ namespace TIREXNET.UI
             stack.Children.Add(flag);
             stack.Children.Add(country);
             stack.Children.Add(error);
-            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 560 };
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Min(560, Math.Max(240, SystemParameters.WorkArea.Height - 230)) };
 
             LoadProtocol(current);
             RebuildChips();
@@ -297,7 +322,7 @@ namespace TIREXNET.UI
             var stack = new StackPanel();
             stack.Children.Add(form.Root);
             stack.Children.Add(error);
-            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 500 };
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Min(560, Math.Max(240, SystemParameters.WorkArea.Height - 230)) };
 
             string? result = null;
             var win = CreateShell(owner, readOnly ? "Profile details" : "Edit profile", 580, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
@@ -324,6 +349,74 @@ namespace TIREXNET.UI
                         return;
                     }
                     result = r.Raw;
+                    closeWith(true);
+                };
+                buttons.Children.Add(cancel);
+                buttons.Children.Add(save);
+            }
+            win.ShowDialog();
+            return result;
+        }
+
+
+        /// <summary>
+        /// Structured decoder editor for every format: each part of the config is its own
+        /// field, unknown parts live under "Advanced / Preserved fields" and are kept on save.
+        /// Returns the rebuilt config, or null when cancelled.
+        /// </summary>
+        public static ManualResult? EditStructured(Window? owner, DecodedProfile decoded, bool readOnly,
+            string saveLabel = "Save", string? title = null)
+        {
+            var form = new ManualForm(readOnly);
+            form.Load(decoded.ProtocolId, new Dictionary<string, string>(decoded.Values), decoded.Fields);
+            var error = new TextBlock { Foreground = B("RedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
+            var stack = new StackPanel();
+            var head = Caption(decoded.Label + " — every part of this config is shown below. " +
+                "Unknown or extra parts are kept under \"Advanced / Preserved fields\".");
+            head.Margin = new Thickness(0, 0, 0, 12);
+            stack.Children.Add(head);
+            if (!string.IsNullOrEmpty(decoded.Note))
+            {
+                var note = Caption(decoded.Note);
+                note.Margin = new Thickness(0, 0, 0, 12);
+                stack.Children.Add(note);
+            }
+            stack.Children.Add(form.Root);
+            stack.Children.Add(error);
+            var scroller = new ScrollViewer
+            {
+                Content = stack,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                MaxHeight = Math.Min(600, Math.Max(260, SystemParameters.WorkArea.Height - 230)),
+            };
+
+            ManualResult? result = null;
+            var win = CreateShell(owner,
+                title ?? (readOnly ? "Profile details · " + decoded.Label : "Edit profile · " + decoded.Label),
+                640, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
+            if (readOnly)
+            {
+                var ok = new Button { Content = "Close", MinWidth = 96, Style = St("NeonButton"), IsDefault = true, IsCancel = true };
+                ok.Click += (_, _) => closeWith(true);
+                buttons.Children.Add(ok);
+            }
+            else
+            {
+                var cancel = new Button { Content = "Cancel", MinWidth = 96, Style = St("GhostButton"), IsCancel = true };
+                var save = new Button { Content = saveLabel, MinWidth = 120, Style = St("NeonButton") };
+                cancel.Click += (_, _) => closeWith(false);
+                save.Click += (_, _) =>
+                {
+                    form.ClearErrors();
+                    var r = decoded.Rebuild(form.Values());
+                    if (!r.Ok)
+                    {
+                        error.Text = r.Error ?? "The values are not valid.";
+                        error.Visibility = Visibility.Visible;
+                        form.MarkError(r.ErrorKey);
+                        return;
+                    }
+                    result = r;
                     closeWith(true);
                 };
                 buttons.Children.Add(cancel);
@@ -456,7 +549,7 @@ namespace TIREXNET.UI
             stack.Children.Add(note);
             stack.Children.Add(actions);
             stack.Children.Add(qrHost);
-            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 560 };
+            var scroller = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Min(560, Math.Max(240, SystemParameters.WorkArea.Height - 230)) };
 
             win = CreateShell(owner, "Share profile", 600, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
             var close = new Button { Content = "Close", MinWidth = 96, Style = St("GhostButton"), IsCancel = true, IsDefault = true };
@@ -494,7 +587,7 @@ namespace TIREXNET.UI
                 Grid.SetRow(box, i); Grid.SetColumn(box, 1); grid.Children.Add(box);
                 boxes[key] = box;
             }
-            var scroller = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 420 };
+            var scroller = new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = Math.Min(560, Math.Max(240, SystemParameters.WorkArea.Height - 230)) };
             string? result = null;
             var win = CreateShell(owner, readOnly ? "SlipNet details" : "Edit SlipNet fields", 560, double.NaN, Kind.Info, scroller, out var buttons, out var closeWith);
             if (readOnly)
@@ -645,7 +738,7 @@ namespace TIREXNET.UI
         }
 
         private static Window CreateShell(Window? owner, string title, double width, double height, Kind kind, UIElement content,
-            out StackPanel buttons, out Action<bool> closeWith)
+            out WrapPanel buttons, out Action<bool> closeWith)
         {
             var accent = kind switch { Kind.Error => "RedBrush", Kind.Question => "AmberBrush", _ => "CyanBrush" };
             var accentBrush = B(accent);
@@ -660,7 +753,8 @@ namespace TIREXNET.UI
                 ResizeMode = ResizeMode.NoResize,
                 Title = title,
                 FontFamily = new FontFamily("Segoe UI"),
-                Width = width + 36,
+                Width = Math.Min(width + 36, SystemParameters.WorkArea.Width - 24),
+                MaxHeight = SystemParameters.WorkArea.Height - 24,
                 SizeToContent = double.IsNaN(height) ? SizeToContent.Height : SizeToContent.Manual,
                 WindowStartupLocation = WindowStartupLocation.CenterScreen,
             };
@@ -730,6 +824,7 @@ namespace TIREXNET.UI
             header.Children.Add(new TextBlock
             {
                 Text = title,
+                TextWrapping = TextWrapping.Wrap,
                 Foreground = B("TextBrush"),
                 FontSize = 17,
                 FontWeight = FontWeights.SemiBold,
@@ -746,7 +841,7 @@ namespace TIREXNET.UI
             Grid.SetRow((FrameworkElement)content, 1);
             grid.Children.Add(content);
 
-            buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+            buttons = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
             Grid.SetRow(buttons, 2);
             grid.Children.Add(buttons);
             card.Child = grid;

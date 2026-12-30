@@ -27,6 +27,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="QRCoder" Version="1.6.0" />
+    <PackageReference Include="FlashCap" Version="1.14.0" />
     <ProjectReference Include="..\TIREXNET.Core\TIREXNET.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -54,3 +54,9 @@ The release pack must retain the upstream notices and license files.
 
 ## QRCoder 1.6.0
 MIT License — https://github.com/codebude/QRCoder. Used to draw the QR code of a TIREXNET share link (Share / Export).
+
+## ZXing.Net 0.16.11
+Apache License 2.0 — https://github.com/micjahn/ZXing.Net. Used to decode QR codes when adding a profile by scanning an image or the webcam.
+
+## FlashCap 1.14.0
+MIT License — https://github.com/kekyo/FlashCap. Used to capture webcam frames for QR scanning (no frames leave the device).

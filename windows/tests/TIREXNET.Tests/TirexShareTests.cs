@@ -294,32 +294,42 @@ public class UriActivationTests
 public class AndroidOnlyLinkTests
 {
     [Theory]
-    [InlineData("masterdns://eyJhIjoxfQ", "Master DNS")]
-    [InlineData("cottendns://eyJhIjoxfQ", "Cotton")]
-    [InlineData("stormdns://eyJhIjoxfQ", "StormDNS")]
-    [InlineData("snispoof://eyJhIjoxfQ", "Pattern")]
-    [InlineData("mhrv-rs://eyJhIjoxfQ", "MHR")]
-    [InlineData("dnschanger://eyJhIjoxfQ", "DNS changer")]
-    [InlineData("soar://eyJhIjoxfQ", "Soar")]
-    [InlineData("slipnet-bundle-enc://abc", "SlipNet encrypted bundle")]
-    public void AndroidOnlyLinks_AreIdentifiedExactly_AndNeverImportedAsAnotherType(string link, string engine)
+    [InlineData("masterdns://eyJhIjoxfQ")]
+    [InlineData("cottendns://eyJhIjoxfQ")]
+    [InlineData("stormdns://eyJhIjoxfQ")]
+    [InlineData("snispoof://eyJhIjoxfQ")]
+    [InlineData("mhrv-rs://eyJhIjoxfQ")]
+    [InlineData("dnschanger://eyJhIjoxfQ")]
+    [InlineData("soar://eyJhIjoxfQ")]
+    public void SupportedLinks_WithBrokenPayloads_AreRejectedWithAReason_NotImportedAsAnotherType(string link)
     {
+        // These formats all have Windows engines now; a damaged payload is an error,
+        // never a silent import as something else and never "cannot run on Windows".
         var r = ProfileParser.ParseText(link);
         Assert.Empty(r.Profiles);
         var err = Assert.Single(r.Errors);
-        Assert.Contains(engine, err);
+        Assert.DoesNotContain("cannot run on Windows yet", err);
+    }
+
+    [Fact]
+    public void SlipNetEncryptedBundle_IsStillExplainedExactly()
+    {
+        var r = ProfileParser.ParseText("slipnet-bundle-enc://abc");
+        Assert.Empty(r.Profiles);
+        var err = Assert.Single(r.Errors);
+        Assert.Contains("SlipNet encrypted bundle", err);
         Assert.Contains("cannot run on Windows yet", err);
     }
 
     [Fact]
     public void ShareCarryingAnAndroidOnlyProfile_ExplainsWhichEngineItNeeds()
     {
-        var link = TirexShare.Encode(new TirexShare.Payload { Name = "My MasterDNS", Engine = "MASTERDNS", Raw = "masterdns://eyJhIjoxfQ" });
+        var link = TirexShare.Encode(new TirexShare.Payload { Name = "My bundle", Engine = "SLIPNET", Raw = "slipnet-bundle-enc://abc" });
         var r = ProfileParser.ParseText(link);
         Assert.Empty(r.Profiles);
         var err = Assert.Single(r.Errors);
-        Assert.Contains("MASTERDNS", err);
-        Assert.Contains("Master DNS", err);
+        Assert.Contains("SLIPNET", err);
+        Assert.Contains("SlipNet encrypted bundle", err);
     }
 
     [Fact]

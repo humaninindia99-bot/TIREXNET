@@ -643,7 +643,7 @@ namespace TIREXNET.UI
 
         private void OnImportUri(object sender, RoutedEventArgs e)
         {
-            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Protected/panel profiles stay non-editable.", "", true);
+            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Protected/panel profiles stay non-editable.", "", true);
             if (text != null) ImportText(text, null);
         }
 
@@ -771,67 +771,86 @@ namespace TIREXNET.UI
             var p = PickedProfile();
             if (p == null) return;
             if (p.Protected) { ShowProtectedInfo(p); return; }
-            // SlipNet: decrypt-on-parse already made Raw plain slipnet://; show field boxes.
-            if (p.Engine == EngineKind.SlipNet && SlipNetProfile.TryParse(p.Raw, out var sn, out _) && sn != null && !sn.Encrypted)
+            // Every format opens in the structured decoder: each part is its own field and
+            // unknown parts are preserved under "Advanced / Preserved fields".
+            if (!StructuredDecoder.TryDecode(p.Raw, null, out var decoded, out var decodeError) || decoded == null)
             {
-                if (p.ReadOnly || p.Protected)
-                {
-                    Dialogs.EditSlipNetFields(this, sn, readOnly: true);
-                    return;
-                }
-                var updatedSn = Dialogs.EditSlipNetFields(this, sn, readOnly: false);
-                if (string.IsNullOrWhiteSpace(updatedSn) || updatedSn.Trim() == p.Raw.Trim()) return;
-                var parsedSn = ProfileParser.ParseText(updatedSn, null);
-                if (parsedSn.Profiles.Count != 1 || parsedSn.Profiles[0].Engine != EngineKind.SlipNet)
-                {
-                    Dialogs.Error(this, parsedSn.Errors.FirstOrDefault() ?? "Could not apply SlipNet fields.");
-                    return;
-                }
-                var nps = parsedSn.Profiles[0];
-                var probs = ConfigValidator.Validate(nps);
-                if (probs.Count > 0) { Dialogs.Error(this, probs[0]); return; }
-                p.Raw = nps.Raw; p.Protocol = nps.Protocol; p.Server = nps.Server; p.Name = string.IsNullOrWhiteSpace(nps.Name) ? p.Name : nps.Name;
-                AppServices.Profiles.Update(p);
+                Dialogs.Error(this, decodeError);
                 return;
             }
-            // Prefer Android-style field boxes for Xray URI profiles.
-            if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
+            if (p.ReadOnly)
             {
-                if (p.ReadOnly)
-                {
-                    Dialogs.EditXrayFields(this, ep, readOnly: true);   // synced from the account: secrets are masked
-                    return;
-                }
-                var updated = Dialogs.EditXrayFields(this, ep, readOnly: false);
-                if (string.IsNullOrWhiteSpace(updated) || updated.Trim() == p.Raw.Trim()) return;
-                var parsed = ProfileParser.ParseText(updated, null);
-                if (parsed.Profiles.Count != 1 || parsed.Profiles[0].Engine != p.Engine)
-                {
-                    Dialogs.Error(this, parsed.Errors.FirstOrDefault() ?? "Could not apply the edited fields.");
-                    return;
-                }
-                var np = parsed.Profiles[0];
-                var problems = ConfigValidator.Validate(np);
-                if (problems.Count > 0) { Dialogs.Error(this, problems[0]); return; }
-                p.Raw = np.Raw; p.Protocol = np.Protocol; p.Server = np.Server; p.Port = np.Port; p.Name = string.IsNullOrWhiteSpace(np.Name) ? p.Name : np.Name;
-                AppServices.Profiles.Update(p);
+                Dialogs.EditStructured(this, decoded, readOnly: true);   // synced from the account: secrets are masked
                 return;
             }
-            if (p.Protected) { Dialogs.Info(this, "This profile was shared as protected: it can be connected, disconnected and deleted, but not edited."); return; }
-            if (p.ReadOnly) { Dialogs.Info(this, "Profiles synced from your account are read-only. Import a copy to customize it."); return; }
-            var text = Dialogs.Prompt(this, "Edit profile", "Edit the configuration. It is shown here in clear text and stored encrypted.", p.Raw, true);
-            if (text == null || text.Trim() == p.Raw.Trim()) return;
-            var parsedRaw = ProfileParser.ParseText(text, null);
-            if (parsedRaw.Profiles.Count != 1 || parsedRaw.Profiles[0].Engine != p.Engine)
+            var result = Dialogs.EditStructured(this, decoded, readOnly: false);
+            if (result == null || string.IsNullOrWhiteSpace(result.Raw) || result.Raw.Trim() == p.Raw.Trim()) return;
+            var parsed = ProfileParser.ParseText(result.Raw,
+                string.IsNullOrEmpty(result.FileName) ? null : result.FileName);
+            if (parsed.Profiles.Count != 1)
             {
-                Dialogs.Error(this, parsedRaw.Errors.FirstOrDefault() ?? "The edited text must contain exactly one profile of the same type.");
+                if (result.Kind == "link")
+                {
+                    // Valid link this Windows runtime cannot run: keep the edit, say so plainly.
+                    p.Raw = result.Raw.Trim();
+                    AppServices.Profiles.Update(p);
+                    Dialogs.Info(this, result.Note, "Profile updated");
+                    return;
+                }
+                Dialogs.Error(this, parsed.Errors.FirstOrDefault() ?? "Could not apply the edited fields.");
                 return;
             }
-            var npr = parsedRaw.Profiles[0];
-            var problems2 = ConfigValidator.Validate(npr);
-            if (problems2.Count > 0) { Dialogs.Error(this, problems2[0]); return; }
-            p.Raw = npr.Raw; p.Protocol = npr.Protocol; p.Server = npr.Server; p.Port = npr.Port;
+            var np = parsed.Profiles[0];
+            var problems = ConfigValidator.Validate(np);
+            if (problems.Count > 0) { Dialogs.Error(this, problems[0]); return; }
+            p.Raw = np.Raw;
+            p.Engine = np.Engine;
+            p.Protocol = np.Protocol;
+            p.Server = np.Server;
+            p.Port = np.Port;
+            p.Name = string.IsNullOrWhiteSpace(np.Name) ? p.Name : np.Name;
             AppServices.Profiles.Update(p);
+            if (result.Kind == "link" && result.Note.Length > 0)
+                Dialogs.Info(this, result.Note, "Profile updated");
+        }
+
+        private void OnScanQr(object sender, RoutedEventArgs e)
+        {
+            var text = Dialogs.ScanQr(this);
+            if (string.IsNullOrWhiteSpace(text)) return;
+            PreviewAndImport(text.Trim());
+        }
+
+        /// <summary>
+        /// After a QR scan the full structured decoder is shown before anything is saved,
+        /// so every part of the config can be checked and edited first.
+        /// </summary>
+        private void PreviewAndImport(string text)
+        {
+            if (StructuredDecoder.TryDecode(text, null, out var decoded, out var decodeError) && decoded != null)
+            {
+                var result = Dialogs.EditStructured(this, decoded, readOnly: false,
+                    saveLabel: "Save profile", title: "Scanned config · " + decoded.Label);
+                if (result == null || string.IsNullOrWhiteSpace(result.Raw)) return;
+                if (result.Kind == "link")
+                {
+                    try { Clipboard.SetText(result.Raw); } catch (COMException) { /* clipboard busy */ }
+                    Dialogs.Info(this, result.Note + "\n\nThe link was copied to the clipboard.", "Profile created");
+                    return;
+                }
+                ImportText(result.Raw, string.IsNullOrEmpty(result.FileName) ? null : result.FileName);
+                return;
+            }
+            var parsed = ProfileParser.ParseText(text, null);
+            if (parsed.Profiles.Count > 1)
+            {
+                if (Dialogs.Confirm(this,
+                        $"This QR code contains {parsed.Profiles.Count} profiles. Import all of them?",
+                        "Scan QR code"))
+                    ImportText(text, null);
+                return;
+            }
+            Dialogs.Error(this, parsed.Errors.FirstOrDefault() ?? decodeError);
         }
 
         private void OnExport(object sender, RoutedEventArgs e)

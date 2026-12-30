@@ -28,6 +28,8 @@ public static class EngineCatalog
             "CottenDNS Windows client", "Local SOCKS5 proxy"),
         new EngineInfo(EngineKind.StormDns, "StormDNS", "Encrypted DNS tunnel", true, false,
             "StormDNS Windows client", "Local SOCKS5 proxy"),
+        new EngineInfo(EngineKind.DnsChanger, "DNS Changer", "System DNS resolvers (dnschanger://)", false, true,
+            "Built-in (Windows netsh)", "Adapter DNS settings"),
         new EngineInfo(EngineKind.TirexNetDns, "TIREXNET DNS", "Encrypted DNS tunnel · tirexnet:// (built-in engine)", true, false,
             "Built-in TIREXNET DNS engine (no external runtime)", "Local SOCKS5 proxy"),
     };
@@ -48,6 +50,7 @@ public static class EngineCatalog
         EngineKind.CottenDns => File.Exists(AppPaths.CottenDnsExe),
         EngineKind.StormDns => File.Exists(AppPaths.StormDnsExe),
         EngineKind.TirexNetDns => true, // built into the app: TirexNet.Dns.TirexNetDnsEngine
+        EngineKind.DnsChanger => DnsChangerEngine.IsRuntimeAvailable,
         _ => false,
     };
 
@@ -90,6 +93,7 @@ public static class EngineCatalog
         EngineKind.Mhrv => new MhrvEngine(),
         EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns => new DnsTunnelEngine(kind),
         EngineKind.TirexNetDns => new TirexNetDnsAuxEngine(),
+        EngineKind.DnsChanger => new DnsChangerEngine(),
         _ => new XrayEngine(),
     };
 

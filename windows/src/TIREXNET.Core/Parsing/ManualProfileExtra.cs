@@ -12,7 +12,7 @@ public static partial class ManualProfile
     private static readonly string[] SlipNetModes = { "ss", "ss_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "soar", "soar_ssh" };
 
     public static bool IsExtra(string protocol) =>
-        protocol.StartsWith("slipnet-", StringComparison.Ordinal) || protocol is "masterdns" or "stormdns" or "cottendns" or "patterniha" or "mhrv";
+        protocol.StartsWith("slipnet-", StringComparison.Ordinal) || protocol is "masterdns" or "stormdns" or "cottendns" or "patterniha" or "mhrv" or "tirexnetdns" or "dnschanger" or "openvpn" or "xray-json";
 
     private static string SlipMode(string protocol) => protocol["slipnet-".Length..].Replace('-', '_');
 
@@ -20,6 +20,10 @@ public static partial class ManualProfile
     {
         var name = new FieldSpec { Key = "name", Label = "Profile name", Hint = "Shown in your server list" };
         if (protocol.StartsWith("slipnet-", StringComparison.Ordinal)) return SlipNetFields(SlipMode(protocol), name);
+        if (protocol == "tirexnetdns") return TirexNetDnsFields();
+        if (protocol == "dnschanger") return DnsChangerFields();
+        if (protocol == "openvpn") return OpenVpnFields();
+        if (protocol == "xray-json") return XrayJsonFields();
         var resolvers = new FieldSpec { Key = "resolvers", Label = "DNS resolvers", Kind = FieldKind.Multiline, Required = true, Hint = "One IP, IP:port or CIDR per line", Default = "1.1.1.1:53\n8.8.8.8:53" };
         var domains = new FieldSpec { Key = "domains", Label = "Tunnel domains", Kind = FieldKind.Multiline, Required = true, Hint = "One domain per line; must match the server" };
         var enc = new FieldSpec { Key = "encryption", Label = "Data encryption", Kind = FieldKind.Choice, Choices = new[] { "0", "1", "2", "3", "4", "5" }, Default = protocol == "cottendns" ? "3" : "1" };
@@ -134,6 +138,10 @@ public static partial class ManualProfile
         if (protocol.StartsWith("slipnet-", StringComparison.Ordinal)) return BuildSlipNet(SlipMode(protocol), v);
         return protocol switch
         {
+            "tirexnetdns" => BuildTirexNetDns(v),
+            "dnschanger" => BuildDnsChanger(v),
+            "openvpn" => BuildOpenVpn(v),
+            "xray-json" => BuildXrayJson(v),
             "masterdns" => BuildMasterDns(v),
             "stormdns" => BuildTomlTunnel("stormdns", v),
             "cottendns" => BuildTomlTunnel("cottendns", v),
