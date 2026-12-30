@@ -32,6 +32,21 @@ jobs:
       - name: Checkout TIREXNET
         uses: actions/checkout@v4
 
+      # The multi-ABI native build filled the hosted runner disk
+      # ("No space left on device" in runs 49/52, missing APKs in
+      # 50/51). Remove preinstalled toolchains this build never uses;
+      # nothing from the project is removed.
+      - name: Free runner disk space
+        shell: bash
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/26* \
+            /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost /usr/share/swift /usr/local/share/powershell \
+            /opt/microsoft /usr/local/lib/node_modules 2>/dev/null || true
+          sudo apt-get clean || true
+          df -h /
+
       - name: Checkout SlipNet source
         uses: actions/checkout@v4
         with:
@@ -1050,6 +1065,14 @@ jobs:
             echo "::endgroup::"
           }
 
+          clean_gradle_intermediates() {
+            # APKs are already copied to dist-apk; dropping intermediates
+            # keeps the four Gradle runs from filling the runner disk.
+            rm -rf app/build/intermediates app/build/generated \
+              app/build/tmp ~/.gradle/caches/transforms-* 2>/dev/null || true
+            df -h / | tail -1
+          }
+
           # 1) arm64-v8a (64-bit) + legacy debug/release names.
           if [ "$VARIANT" = "release" ]; then
             gradle --no-daemon --stacktrace -PtirexAbis=arm64-v8a assembleDebug assembleRelease
@@ -1068,6 +1091,8 @@ jobs:
             echo "TIREXNET Debug APK build completed (Release skipped: no signing secrets)."
           fi
 
+          clean_gradle_intermediates
+
           # 2) armeabi-v7a (32-bit) and x86_64 (emulators / ChromeOS).
           for abi in armeabi-v7a x86_64; do
             build_abi "$abi" "$abi"
@@ -1080,6 +1105,8 @@ jobs:
               fi
             fi
           done
+
+          clean_gradle_intermediates
 
           # 3) Universal APK: every ABI in one file.
           build_abi "armeabi-v7a,arm64-v8a,x86_64" "universal"
@@ -1112,18 +1139,6 @@ jobs:
       # the fixed android-latest prerelease (stable download links).
       # Same APK files, nothing removed. Short artifact retention keeps
       # the artifact storage quota from filling up again.
-      - name: Upload APKs as artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          overwrite: true
-          name: TIREXNET-ANDROID-APKS
-          path: dist-apk/*.apk
-          if-no-files-found: error
-          retention-days: 3
-          compression-level: 6
-
-
       - name: Publish APKs to GitHub Release (android-latest)
         if: always() && github.event_name != 'pull_request'
         env:
@@ -1144,6 +1159,19 @@ jobs:
             --title "TIREXNET Android (latest build)" --notes "$notes"
           echo "APKs: https://github.com/${{ github.repository }}/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
           ls -lh dist-apk >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APKs as artifact
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          overwrite: true
+          name: TIREXNET-ANDROID-APKS
+          path: dist-apk/*.apk
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 6
+
 
       - name: Verify every ABI APK was produced
         if: always()
