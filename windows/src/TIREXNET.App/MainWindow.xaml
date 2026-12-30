@@ -74,16 +74,9 @@
         <DockPanel Margin="16,24,16,16">
           <StackPanel DockPanel.Dock="Top" Margin="8,0,0,26">
             <StackPanel Orientation="Horizontal">
-              <Grid Width="30" Height="30">
-                <Ellipse>
-                  <Ellipse.Fill>
-                    <RadialGradientBrush GradientOrigin="0.35,0.3">
-                      <GradientStop Color="#D94F7A" Offset="0" />
-                      <GradientStop Color="#8E1F47" Offset="0.7" />
-                      <GradientStop Color="#5E122E" Offset="1" />
-                    </RadialGradientBrush>
-                  </Ellipse.Fill>
-                </Ellipse>
+              <Grid Width="34" Height="34">
+                <Polygon Points="17,1 31,9 31,25 17,33 3,25 3,9" Fill="#8E1F47" Stroke="#D94F7A" StrokeThickness="1.5" />
+                <TextBlock Text="T" FontSize="17" FontWeight="Bold" Foreground="#F2F0E9" HorizontalAlignment="Center" VerticalAlignment="Center" />
               </Grid>
               <TextBlock Text="TIREXNET" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
             </StackPanel>
