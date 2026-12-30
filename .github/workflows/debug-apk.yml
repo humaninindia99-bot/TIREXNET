@@ -1,10 +1,10 @@
 name: TIREXNET Debug APK (Full SlipNet Runtime)
 
 on:
+  # Manual only: this duplicates build-apk.yml's debug APK and uploads via
+  # actions/upload-artifact, which is quota-blocked; running it on every
+  # push only added a guaranteed red run. Capability kept via dispatch.
   workflow_dispatch:
-  push:
-    branches:
-      - main
 
 permissions:
   contents: read

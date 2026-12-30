@@ -2,6 +2,18 @@ name: "TIREXNET Android Build (Full SlipNet Runtime, multi-ABI 32/64/x86_64/univ
 
 on:
   push:
+    # Only Android-relevant changes queue the long multi-ABI build;
+    # Windows-only pushes no longer stack stale Android runs.
+    paths:
+      - 'app/**'
+      - 'scripts/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/build-apk.yml'
   workflow_dispatch:
 
 permissions:
@@ -9,7 +21,7 @@ permissions:
 
 concurrency:
   group: tirexnet-android-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
