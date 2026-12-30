@@ -87,6 +87,7 @@ import com.tirexnet.app.engine.TrafficMonitor
 import com.tirexnet.app.engine.StormDnsEngine
 import com.tirexnet.app.engine.MasterDnsEngine
 import com.tirexnet.app.engine.CottenDnsEngine
+import com.tirexnet.app.engine.TirexNetDnsAuxEngine
 import com.tirexnet.app.engine.SniSpoofEngine
 import com.tirexnet.app.engine.WgTunnelEngine
 import com.tirexnet.app.engine.XrayVpnService
@@ -1786,6 +1787,7 @@ col.addView(panelCard, lp(MATCH, WRAP, 14))
             ConfigEngine.DNS_TUNNEL -> "StormDNS"
             ConfigEngine.MASTERDNS -> "MasterDNS"
             ConfigEngine.COTTENDNS -> "CottenDNS"
+            ConfigEngine.TIREXNET_DNS -> "TIREXNET DNS"
             ConfigEngine.SNI_SPOOF -> "Patterniha SNI"
             else -> "Tunnel"
         }
@@ -1796,6 +1798,7 @@ col.addView(panelCard, lp(MATCH, WRAP, 14))
                 ConfigEngine.DNS_TUNNEL -> StormDnsEngine.start(this, raw)
                 ConfigEngine.MASTERDNS -> MasterDnsEngine.start(this, raw)
                 ConfigEngine.COTTENDNS -> CottenDnsEngine.start(this, raw)
+                ConfigEngine.TIREXNET_DNS -> TirexNetDnsAuxEngine.start(this, raw)
                 ConfigEngine.SNI_SPOOF -> SniSpoofEngine.start(this, raw)
                 else -> "Unsupported auxiliary engine."
             }
@@ -1841,6 +1844,7 @@ col.addView(panelCard, lp(MATCH, WRAP, 14))
             ConfigEngine.DNS_TUNNEL -> StormDnsEngine.stop()
             ConfigEngine.MASTERDNS -> MasterDnsEngine.stop()
             ConfigEngine.COTTENDNS -> CottenDnsEngine.stop()
+            ConfigEngine.TIREXNET_DNS -> TirexNetDnsAuxEngine.stop()
             ConfigEngine.SNI_SPOOF -> SniSpoofEngine.stop()
             else -> Unit
         }
@@ -2945,7 +2949,7 @@ col.addView(panelCard, lp(MATCH, WRAP, 14))
         }
         val regionServers = servers.filter { regionFilter == "ALL" || it.country.equals(regionFilter, true) }
         val candidates = (if (prefs.getString("connection_mode", "vpn") == "proxy")
-            regionServers.filter { it.engine in setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.SNI_SPOOF) }
+            regionServers.filter { it.engine in setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.TIREXNET_DNS, ConfigEngine.SNI_SPOOF) }
         else regionServers.filter { it.engine != ConfigEngine.SLIPNET && it.meta.host.isNotBlank() }).take(60)
         if (candidates.isEmpty()) {
             cancelSmartConnect(false)
@@ -3376,7 +3380,7 @@ private fun buildLogin(): View {
         val proxyMode = prefs.getString("connection_mode", "vpn") == "proxy"
         if (
             proxyMode &&
-            engine !in setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.SNI_SPOOF) &&
+            engine !in setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.TIREXNET_DNS, ConfigEngine.SNI_SPOOF) &&
             !(engine == ConfigEngine.SLIPNET && prefs.getBoolean("slipnet_proxy_only", false))
         ) {
             toast("Local proxy mode supports Xray, MHRV, StormDNS, MasterDNS, CottenDNS, Patterniha SNI, or SlipNet proxy-only profiles.")
@@ -3559,7 +3563,7 @@ private fun buildLogin(): View {
      */
     private fun stopConflictingEngines(target: ConfigEngine): Boolean {
         var stopped = false
-        val xrayFamily = setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.SNI_SPOOF)
+        val xrayFamily = setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.TIREXNET_DNS, ConfigEngine.SNI_SPOOF)
         val wgFamily = setOf(ConfigEngine.WIREGUARD, ConfigEngine.AMNEZIAWG)
         if (target !in xrayFamily && XrayVpnService.isActive) {
             startService(Intent(this, XrayVpnService::class.java).setAction(XrayVpnService.ACTION_STOP)); stopped = true
@@ -3579,7 +3583,7 @@ private fun buildLogin(): View {
         return stopped
     }
 
-    private val xrayFamily = setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.SNI_SPOOF)
+    private val xrayFamily = setOf(ConfigEngine.XRAY, ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.TIREXNET_DNS, ConfigEngine.SNI_SPOOF)
 
     /** True when a non-Xray engine is running or starting, so Xray status broadcasts must not touch the UI state. */
     private fun otherEngineOwnsTunnel(): Boolean {
@@ -3647,7 +3651,7 @@ private fun buildLogin(): View {
                     }
                 }
             }
-            ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.SNI_SPOOF -> startAuxiliaryProxyEngine(pendingEngine, pendingRaw)
+            ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.TIREXNET_DNS, ConfigEngine.SNI_SPOOF -> startAuxiliaryProxyEngine(pendingEngine, pendingRaw)
             ConfigEngine.SLIPNET -> startSlipNetRuntime(pendingRaw)
             ConfigEngine.DNS_CHANGER -> {
                 applyStatus("Starting DNS Changer…", false)
@@ -3691,7 +3695,7 @@ private fun buildLogin(): View {
             issued = true
             startService(Intent(this, DnsChangerVpnService::class.java).setAction(DnsChangerVpnService.ACTION_STOP))
         }
-        if (engine in setOf("XRAY", "MHRV", "DNS_TUNNEL", "MASTERDNS", "COTTENDNS", "SNI_SPOOF") || XrayVpnService.isActive) {
+        if (engine in setOf("XRAY", "MHRV", "DNS_TUNNEL", "MASTERDNS", "COTTENDNS", "TIREXNET_DNS", "SNI_SPOOF") || XrayVpnService.isActive) {
             issued = true
             startService(Intent(this, XrayVpnService::class.java).setAction(XrayVpnService.ACTION_STOP))
         }
@@ -3703,6 +3707,7 @@ private fun buildLogin(): View {
                 StormDnsEngine.stop()
                 MasterDnsEngine.stop()
                 CottenDnsEngine.stop()
+                TirexNetDnsAuxEngine.stop()
                 SniSpoofEngine.stop()
             }
         }, 900L)
@@ -4291,6 +4296,7 @@ private fun buildLogin(): View {
         ConfigEngine.DNS_TUNNEL -> "STORMDNS"
         ConfigEngine.MASTERDNS -> "MASTERDNS"
         ConfigEngine.COTTENDNS -> "COTTENDNS"
+        ConfigEngine.TIREXNET_DNS -> "TIREXNET_DNS"
         ConfigEngine.DNS_CHANGER -> "DNS CHANGER"
         ConfigEngine.SNI_SPOOF -> "PATTERNIHA SNI"
         ConfigEngine.SLIPNET -> "SLIPNET"

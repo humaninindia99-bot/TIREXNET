@@ -36,6 +36,9 @@ object XrayConfigBuilder {
                 val profile = EngineProfiles.decodeCottenDns(raw) ?: throw IllegalArgumentException("CottenDNS profile is invalid.")
                 return localSocksBridge(profile.port)
             }
+            ConfigEngine.TIREXNET_DNS -> {
+                return localSocksBridge(TirexNetDnsAuxEngine.SOCKS_PORT)
+            }
             else -> Unit
         }
 

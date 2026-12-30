@@ -233,6 +233,7 @@ class XrayVpnService : VpnService() {
         MhrvEngine.stop()
         StormDnsEngine.stop()
         CottenDnsEngine.stop()
+        TirexNetDnsAuxEngine.stop()
         MasterDnsEngine.stop()
     }
 
@@ -374,7 +375,7 @@ class XrayVpnService : VpnService() {
         private const val TAG = "TirexXray"
 
         /** Engines that run inside this service (ConfigEngine names). */
-        private val XRAY_FAMILY = setOf("XRAY", "MHRV", "DNS_TUNNEL", "MASTERDNS", "COTTENDNS", "SNI_SPOOF")
+        private val XRAY_FAMILY = setOf("XRAY", "MHRV", "DNS_TUNNEL", "MASTERDNS", "COTTENDNS", "TIREXNET_DNS", "SNI_SPOOF")
 
         private const val STARTUP_TIMEOUT_SECONDS = 10L
 

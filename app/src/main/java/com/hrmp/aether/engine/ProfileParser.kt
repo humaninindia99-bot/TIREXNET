@@ -56,6 +56,11 @@ object ProfileParser {
                     host = profile?.host.orEmpty()
                     port = 53
                 }
+                engine == ConfigEngine.TIREXNET_DNS -> {
+                    name = "TIREXNET DNS"
+                    host = runCatching { tirexnet.dns.TirexNetDnsEngine.parseUri(raw).domain }.getOrDefault("")
+                    port = 53
+                }
                 engine == ConfigEngine.DNS_CHANGER -> {
                     name = DnsChangerProfiles.decode(raw)?.name.orEmpty().ifBlank { "DNS Profile" }
                     host = ""
