@@ -7,6 +7,14 @@ plugins {
     id 'org.mozilla.rust-android-gradle.rust-android'
 }
 
+// Multi-ABI: -PtirexAbis=armeabi-v7a,arm64-v8a,x86_64 selects the ABIs
+// (32-bit, 64-bit, x86_64). Default is all three, with ABI splits and a
+// universal APK. CI builds arm64-v8a first on its own so the legacy
+// arm64 APK is never blocked by another ABI.
+def tirexAbis = (project.findProperty('tirexAbis') ?: 'armeabi-v7a,arm64-v8a,x86_64')
+        .toString().split(',').collect { it.trim() }.findAll { it }
+def tirexCargoTargets = ['armeabi-v7a': 'arm', 'arm64-v8a': 'arm64', 'x86_64': 'x86_64', 'x86': 'x86']
+
 android {
     namespace 'com.tirexnet.app'
 
@@ -24,9 +32,10 @@ android {
         versionCode 7
         versionName '3.3.1'
 
-        ndk {
-            abiFilters 'arm64-v8a'
-        }
+        // NOTE: no ndk.abiFilters here on purpose: AGP rejects abiFilters
+        // combined with splits.abi ("Conflicting configuration"). The
+        // splits block below selects the ABIs for packaging and for the
+        // ndkBuild external native build.
 
         buildConfigField 'boolean', 'INCLUDE_TOR', 'true'
         buildConfigField 'boolean', 'INCLUDE_NAIVE', 'true'
@@ -92,6 +101,17 @@ android {
             path file('src/main/cpp/Android.mk')
         }
     }
+
+    // One APK per ABI plus, when several ABIs are selected, a universal
+    // APK containing all of them.
+    splits {
+        abi {
+            enable true
+            reset()
+            include(*tirexAbis)
+            universalApk tirexAbis.size() > 1
+        }
+    }
 }
 
 kotlin {
@@ -117,6 +137,8 @@ def opensslAbiDir = new File(
     'arm64-v8a'
 )
 
+def opensslDirFor = { String abi -> new File(opensslBaseDir, abi) }
+
 def cargoProfile = 'release'
 
 def configEncryptionKey =
@@ -141,31 +163,27 @@ tasks.register('verifySlipNetOpenSsl') {
 
     doLast {
 
-        ['libssl.a', 'libcrypto.a'].each { lib ->
-
-            def libraryFile = new File(
-                opensslAbiDir,
-                "lib/${lib}"
-            )
-
-            if (!libraryFile.isFile()) {
-
-                throw new GradleException(
-                    "Missing SlipNet OpenSSL file: ${libraryFile}"
-                )
+        tirexAbis.each { abi ->
+            def abiDir = opensslDirFor(abi)
+            ['libssl.a', 'libcrypto.a'].each { lib ->
+                def libraryFile = new File(abiDir, "lib/${lib}")
+                if (!libraryFile.isFile()) {
+                    if (abi == 'arm64-v8a') {
+                        throw new GradleException(
+                            "Missing SlipNet OpenSSL file: ${libraryFile}"
+                        )
+                    }
+                    println "WARNING: missing SlipNet OpenSSL for ${abi}: ${libraryFile}"
+                }
             }
-        }
-
-        def opensslHeaders = new File(
-            opensslAbiDir,
-            'include/openssl'
-        )
-
-        if (!opensslHeaders.isDirectory()) {
-
-            throw new GradleException(
-                "Missing SlipNet OpenSSL headers under ${opensslAbiDir}/include"
-            )
+            if (!new File(abiDir, 'include/openssl').isDirectory()) {
+                if (abi == 'arm64-v8a') {
+                    throw new GradleException(
+                        "Missing SlipNet OpenSSL headers under ${abiDir}/include"
+                    )
+                }
+                println "WARNING: missing SlipNet OpenSSL headers for ${abi}"
+            }
         }
     }
 }
@@ -183,7 +201,7 @@ cargo {
     module = 'src/main/rust/slipstream-rust'
     libname = 'slipstream'
 
-    targets = ['arm64']
+    targets = tirexAbis.collect { tirexCargoTargets[it] }
 
     profile = cargoProfile
     rustupChannel = 'stable'
@@ -197,6 +215,15 @@ cargo {
     ]
 
     exec = { spec, toolchain ->
+
+        // Multi-ABI: map the Rust target triple back to the Android ABI so
+        // OpenSSL / picoquic paths are per-ABI, not hardcoded arm64-v8a.
+        def toolchainTarget = toolchain.target.toString()
+        def abi = toolchainTarget.startsWith('aarch64') ? 'arm64-v8a' :
+                  toolchainTarget.startsWith('armv7') ? 'armeabi-v7a' :
+                  toolchainTarget.startsWith('x86_64') ? 'x86_64' :
+                  toolchainTarget.startsWith('i686') ? 'x86' : 'arm64-v8a'
+        def abiOpensslDir = opensslDirFor(abi)
 
         def currentPath = System.getenv('PATH') ?: ''
 
@@ -230,12 +257,12 @@ cargo {
             android.ndkDirectory.absolutePath
         )
 
-        spec.environment('ANDROID_ABI', 'arm64-v8a')
+        spec.environment('ANDROID_ABI', abi)
         spec.environment('ANDROID_PLATFORM', 'android-26')
 
         spec.environment(
             'PICOQUIC_BUILD_DIR',
-            "$projectDir/src/main/rust/slipstream-rust/.picoquic-build/arm64-v8a"
+            "$projectDir/src/main/rust/slipstream-rust/.picoquic-build/${abi}"
         )
 
         spec.environment('PICOQUIC_AUTO_BUILD', '1')
@@ -243,28 +270,28 @@ cargo {
 
         spec.environment(
             'OPENSSL_DIR',
-            opensslAbiDir.absolutePath
+            abiOpensslDir.absolutePath
         )
 
         spec.environment(
             'OPENSSL_LIB_DIR',
-            new File(opensslAbiDir, 'lib').absolutePath
+            new File(abiOpensslDir, 'lib').absolutePath
         )
 
         spec.environment(
             'OPENSSL_INCLUDE_DIR',
-            new File(opensslAbiDir, 'include').absolutePath
+            new File(abiOpensslDir, 'include').absolutePath
         )
 
         spec.environment(
             'OPENSSL_ROOT_DIR',
-            opensslAbiDir.absolutePath
+            abiOpensslDir.absolutePath
         )
 
         spec.environment(
             'OPENSSL_CRYPTO_LIBRARY',
             new File(
-                opensslAbiDir,
+                abiOpensslDir,
                 'lib/libcrypto.a'
             ).absolutePath
         )
@@ -272,7 +299,7 @@ cargo {
         spec.environment(
             'OPENSSL_SSL_LIBRARY',
             new File(
-                opensslAbiDir,
+                abiOpensslDir,
                 'lib/libssl.a'
             ).absolutePath
         )
@@ -329,7 +356,7 @@ cargo {
 
 tasks.configureEach { task ->
 
-    if (task.name == 'cargoBuildArm64') {
+    if (task.name.startsWith('cargoBuild')) {
         task.dependsOn('verifySlipNetOpenSsl')
     }
 

@@ -1,4 +1,4 @@
-name: TIREXNET Android Build (Full SlipNet Runtime)
+name: "TIREXNET Android Build (Full SlipNet Runtime, multi-ABI 32/64/x86_64/universal)"
 
 on:
   push:
@@ -14,7 +14,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Checkout TIREXNET
@@ -117,13 +117,29 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Stage SlipNet source and resources
         shell: bash
         run: |
           set -euo pipefail
           bash scripts/integrate-slipnet.sh .native-src/slipnet
+
+          # Multi-ABI: integrate-slipnet.sh stages the arm64-v8a prebuilt
+          # full-edition binaries (NaiveProxy/Tor/obfs4proxy). If upstream
+          # SlipNet ships other ABI folders, stage them too; if it does not,
+          # those engines simply have no prebuilt binary for that ABI and
+          # the per-ABI APKs rely on the engines built from source below.
+          for abi in armeabi-v7a x86_64 x86; do
+            if [ -d ".native-src/slipnet/app/src/full/jniLibs/$abi" ]; then
+              mkdir -p "app/src/main/jniLibs/$abi"
+              cp -a ".native-src/slipnet/app/src/full/jniLibs/$abi/." "app/src/main/jniLibs/$abi/"
+              echo "Staged upstream prebuilt jniLibs for $abi"
+            else
+              echo "::warning::Upstream SlipNet has no prebuilt full-edition jniLibs for $abi (NaiveProxy/Tor/obfs4proxy prebuilts are arm64-only upstream)."
+            fi
+          done
+          find app/src/main/jniLibs -type f | sort
 
       - name: Verify combined TIREXNET, SlipNet and Xray staging
         shell: bash
@@ -245,6 +261,39 @@ jobs:
 
           test -s "$HOME/android-openssl/android-ssl/arm64-v8a/lib/libssl.a"
           test -s "$HOME/android-openssl/android-ssl/arm64-v8a/lib/libcrypto.a"
+
+          # Multi-ABI: the upstream script builds arm64-v8a. Build the same
+          # OpenSSL version for armeabi-v7a and x86_64 too (needed by the
+          # Rust slipstream build for those ABIs). Best effort per ABI: a
+          # failure here only loses that ABI's slipstream build later, it
+          # must never break the arm64 build above.
+          for pair in "armeabi-v7a android-arm" "x86_64 android-x86_64"; do
+            set -- $pair; abi="$1"; target="$2"
+            if [ -s "$HOME/android-openssl/android-ssl/$abi/lib/libssl.a" ]; then
+              echo "OpenSSL for $abi already present"; continue
+            fi
+            echo "::group::OpenSSL $OPENSSL_VERSION for $abi ($target)"
+            if (
+              set -e
+              cd "$RUNNER_TEMP"
+              [ -f "openssl-$OPENSSL_VERSION.tar.gz" ] || curl -fsSL -o "openssl-$OPENSSL_VERSION.tar.gz" "https://www.openssl.org/source/openssl-$OPENSSL_VERSION.tar.gz"
+              rm -rf "openssl-$OPENSSL_VERSION-$abi"
+              mkdir "openssl-$OPENSSL_VERSION-$abi"
+              tar -xzf "openssl-$OPENSSL_VERSION.tar.gz" -C "openssl-$OPENSSL_VERSION-$abi" --strip-components=1
+              cd "openssl-$OPENSSL_VERSION-$abi"
+              export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+              export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
+              ./Configure "$target" -D__ANDROID_API__=26 no-shared no-tests --prefix="$HOME/android-openssl/android-ssl/$abi"
+              make -j"$(nproc)" build_sw
+              make install_sw
+            ); then
+              test -s "$HOME/android-openssl/android-ssl/$abi/lib/libssl.a" && echo "OpenSSL for $abi OK"
+            else
+              echo "::warning::OpenSSL build for $abi failed; slipstream for $abi will be unavailable."
+            fi
+            echo "::endgroup::"
+          done
+          ls "$HOME/android-openssl/android-ssl" || true
 
       - name: Resolve Go version required by SlipNet and Xray
         id: gover
@@ -372,6 +421,19 @@ jobs:
             export GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$NDK_CC"
           }
 
+          # Multi-ABI: the same Xray package must also load for
+          # armeabi-v7a (GOARCH=arm) and x86_64 (GOARCH=amd64).
+          for pair in "arm armv7a-linux-androideabi24-clang" "amd64 x86_64-linux-android24-clang"; do
+            set -- $pair
+            echo "::group::Xray package as loaded for android/$1"
+            (
+              export GOOS=android GOARCH="$1" CGO_ENABLED=1 CC="$NDK_BIN/$2"
+              [ "$1" != "arm" ] || export GOARM=7
+              go list -e -f 'Name={{.Name}} GoFiles={{len .GoFiles}} Error={{if .Error}}{{.Error}}{{end}}' "$XRAY_MODULE"
+            ) || echo "::warning::Xray package does not load for android/$1; that ABI may lose the Xray/SlipNet Go runtime."
+            echo "::endgroup::"
+          done
+
           echo "::group::Xray package as loaded for android/arm64"
           (
             export_android_env
@@ -442,10 +504,12 @@ jobs:
                   1,
               )
 
-          text = text.replace(
-              "android/arm,android/arm64,android/amd64",
-              "android/arm64",
-          )
+          # Multi-ABI: keep every gomobile target upstream declares
+          # (android/arm = armeabi-v7a 32-bit, android/arm64 = arm64-v8a,
+          # android/amd64 = x86_64) so libgojni.so exists for all ABIs.
+          # The build step below falls back gracefully if a target fails.
+          if "android/arm,android/arm64,android/amd64" not in text:
+              print("WARNING: upstream gomobile target list not found verbatim; leaving Makefile targets as-is.")
 
           def add_flag(line):
               if "checklinkname" in line:
@@ -486,7 +550,26 @@ jobs:
           # 4. Build combined AAR.
           # --------------------------------------------------
 
-          make build-full
+          # Multi-ABI build with a fallback ladder: all ABIs first; if a
+          # Go dependency cannot build for 32-bit arm (some QUIC stacks are
+          # 64-bit only), retry without it, then arm64-only exactly as
+          # before. arm64 must never be lost because another ABI failed.
+          if make build-full; then
+            echo "Combined AAR built for all gomobile targets."
+          else
+            echo "::warning::gomobile build-full failed for the full target list; retrying arm64+amd64."
+            rm -f ../app/libs/golibs-full.aar
+            sed -i 's#android/arm,android/arm64,android/amd64#android/arm64,android/amd64#' Makefile
+            if make build-full; then
+              echo "::warning::Combined AAR has no armeabi-v7a libgojni.so (32-bit Go runtime unavailable)."
+            else
+              echo "::warning::gomobile build-full failed for arm64+amd64; retrying arm64-only (previous behaviour)."
+              rm -f ../app/libs/golibs-full.aar
+              sed -i 's#android/arm64,android/amd64#android/arm64#' Makefile
+              make build-full
+              echo "::warning::Combined AAR is arm64-only; armeabi-v7a/x86_64 APKs will lack the SlipNet+Xray Go runtime."
+            fi
+          fi
 
           mkdir -p "$GITHUB_WORKSPACE/app/libs"
 
@@ -551,6 +634,13 @@ jobs:
             echo "::error::Expected exactly one jni/arm64-v8a/libgojni.so, found $GOJNI_ARM64"
             exit 1
           }
+          for abi in armeabi-v7a x86_64; do
+            if grep -qx "jni/$abi/libgojni.so" "$RUNNER_TEMP/golibs-aar.txt"; then
+              echo "libgojni.so present for $abi"
+            else
+              echo "::warning::golibs-full.aar has no jni/$abi/libgojni.so"
+            fi
+          done
 
           echo "Combined SlipNet + Xray AAR verified."
 
@@ -674,29 +764,38 @@ jobs:
 
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
 
-          rustup target add aarch64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
           cargo install cargo-ndk --locked
 
           cd .native-src/mhrv
 
-          cargo ndk \
-            -t arm64-v8a \
-            -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" \
-            build --release --lib
-
-          ABI_DIR="$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a"
-
-          test -s "$ABI_DIR/libmhrv_rs.so"
-
-          shopt -s nullglob
-          TUN2PROXY_LIBS=("$ABI_DIR"/libtun2proxy-*.so)
-
-          if [ "${#TUN2PROXY_LIBS[@]}" -gt 0 ]; then
-            cp "${TUN2PROXY_LIBS[0]}" "$ABI_DIR/libtun2proxy.so"
-            rm -f "${TUN2PROXY_LIBS[@]}"
-          fi
-
-          test -s "$ABI_DIR/libtun2proxy.so"
+          # arm64-v8a is mandatory (previous behaviour); armeabi-v7a and
+          # x86_64 are built too and only warn on failure.
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            echo "::group::MHRV cargo-ndk $abi"
+            if cargo ndk -t "$abi" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" build --release --lib; then
+              ABI_DIR="$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+              shopt -s nullglob
+              TUN2PROXY_LIBS=("$ABI_DIR"/libtun2proxy-*.so)
+              if [ "${#TUN2PROXY_LIBS[@]}" -gt 0 ]; then
+                cp "${TUN2PROXY_LIBS[0]}" "$ABI_DIR/libtun2proxy.so"
+                rm -f "${TUN2PROXY_LIBS[@]}"
+              fi
+              shopt -u nullglob
+              if [ -s "$ABI_DIR/libmhrv_rs.so" ] && [ -s "$ABI_DIR/libtun2proxy.so" ]; then
+                echo "MHRV OK for $abi"
+              elif [ "$abi" = "arm64-v8a" ]; then
+                echo "::error::MHRV libraries missing for arm64-v8a"; exit 1
+              else
+                echo "::warning::MHRV libraries incomplete for $abi"
+              fi
+            elif [ "$abi" = "arm64-v8a" ]; then
+              echo "::error::MHRV build failed for arm64-v8a"; exit 1
+            else
+              echo "::warning::MHRV build failed for $abi; that ABI's APK will lack MHRV."
+            fi
+            echo "::endgroup::"
+          done
 
       - name: Setup Go for existing engines
         uses: actions/setup-go@v6
@@ -710,23 +809,36 @@ jobs:
           ref: a9a8e92a51f08c3030d7a1656cafd3bf07c9903b
           path: .native-src/stormdns
 
-      - name: Build StormDNS Android ARM64 client
+      - name: Build StormDNS Android client (arm64-v8a + armeabi-v7a + x86_64)
         shell: bash
         run: |
           set -euo pipefail
 
-          mkdir -p app/src/main/jniLibs/arm64-v8a
+          # Multi-ABI Go engine build: arm64-v8a mandatory, armeabi-v7a
+          # (GOARCH=arm, GOARM=7) and x86_64 (GOARCH=amd64) best effort.
+          # Usage: build_go_engine <libname.so> <package>
+          build_go_engine() {
+            local lib="$1" pkg="$2" abi goarch
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+              set -- $pair; abi="$1"; goarch="$2"
+              mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+              echo "::group::$lib for $abi (GOARCH=$goarch)"
+              if CGO_ENABLED=0 GOOS=android GOARCH="$goarch" GOARM=7 go build \
+                   -trimpath -buildmode=pie -ldflags='-s -w' \
+                   -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" "$pkg"; then
+                test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" && echo "$lib OK for $abi"
+              elif [ "$abi" = "arm64-v8a" ]; then
+                echo "::error::$lib build failed for arm64-v8a"; return 1
+              else
+                echo "::warning::$lib build failed for $abi; that ABI's APK will lack this engine."
+                rm -f "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib"
+              fi
+              echo "::endgroup::"
+            done
+          }
+
           cd .native-src/stormdns
-
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
-            go build \
-              -trimpath \
-              -buildmode=pie \
-              -ldflags='-s -w' \
-              -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstormdns.so" \
-              ./cmd/client
-
-          test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libstormdns.so"
+          build_go_engine libstormdns.so ./cmd/client
 
       - name: Checkout MasterDnsVPN
         uses: actions/checkout@v4
@@ -736,7 +848,7 @@ jobs:
           ref: main
           path: .native-src/masterdnsvpn
 
-      - name: Build MasterDnsVPN Android ARM64 client
+      - name: Build MasterDnsVPN Android client (arm64-v8a + armeabi-v7a + x86_64)
         shell: bash
         run: |
           set -euo pipefail
@@ -754,15 +866,31 @@ jobs:
             exit 1
           fi
 
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
-            go build \
-              -trimpath \
-              -buildmode=pie \
-              -ldflags='-s -w' \
-              -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libmasterdnsvpn.so" \
-              "$PKG"
 
-          test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libmasterdnsvpn.so"
+          # Multi-ABI Go engine build: arm64-v8a mandatory, armeabi-v7a
+          # (GOARCH=arm, GOARM=7) and x86_64 (GOARCH=amd64) best effort.
+          # Usage: build_go_engine <libname.so> <package>
+          build_go_engine() {
+            local lib="$1" pkg="$2" abi goarch
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+              set -- $pair; abi="$1"; goarch="$2"
+              mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+              echo "::group::$lib for $abi (GOARCH=$goarch)"
+              if CGO_ENABLED=0 GOOS=android GOARCH="$goarch" GOARM=7 go build \
+                   -trimpath -buildmode=pie -ldflags='-s -w' \
+                   -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" "$pkg"; then
+                test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" && echo "$lib OK for $abi"
+              elif [ "$abi" = "arm64-v8a" ]; then
+                echo "::error::$lib build failed for arm64-v8a"; return 1
+              else
+                echo "::warning::$lib build failed for $abi; that ABI's APK will lack this engine."
+                rm -f "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib"
+              fi
+              echo "::endgroup::"
+            done
+          }
+
+          build_go_engine libmasterdnsvpn.so "$PKG"
 
           # Keep the upstream license/copyright notice with the shipped binary.
           for f in LICENSE LICENSE.txt LICENSE.md COPYING; do
@@ -777,7 +905,7 @@ jobs:
           ref: v2026.10.21.140901-0a7a241
           path: .native-src/cottendns
 
-      - name: Build CottenDNS Android ARM64 client
+      - name: Build CottenDNS Android client (arm64-v8a + armeabi-v7a + x86_64)
         shell: bash
         run: |
           set -euo pipefail
@@ -787,15 +915,31 @@ jobs:
 
           test -d cmd/client
 
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
-            go build \
-              -trimpath \
-              -buildmode=pie \
-              -ldflags='-s -w' \
-              -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libcottendns.so" \
-              ./cmd/client
 
-          test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libcottendns.so"
+          # Multi-ABI Go engine build: arm64-v8a mandatory, armeabi-v7a
+          # (GOARCH=arm, GOARM=7) and x86_64 (GOARCH=amd64) best effort.
+          # Usage: build_go_engine <libname.so> <package>
+          build_go_engine() {
+            local lib="$1" pkg="$2" abi goarch
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+              set -- $pair; abi="$1"; goarch="$2"
+              mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+              echo "::group::$lib for $abi (GOARCH=$goarch)"
+              if CGO_ENABLED=0 GOOS=android GOARCH="$goarch" GOARM=7 go build \
+                   -trimpath -buildmode=pie -ldflags='-s -w' \
+                   -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" "$pkg"; then
+                test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" && echo "$lib OK for $abi"
+              elif [ "$abi" = "arm64-v8a" ]; then
+                echo "::error::$lib build failed for arm64-v8a"; return 1
+              else
+                echo "::warning::$lib build failed for $abi; that ABI's APK will lack this engine."
+                rm -f "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib"
+              fi
+              echo "::endgroup::"
+            done
+          }
+
+          build_go_engine libcottendns.so ./cmd/client
 
           cp LICENSE "$GITHUB_WORKSPACE/app/src/main/assets/third_party/COTTENDNS-MIT.txt"
           for f in SOAR_LICENSE.txt QUIC_GO_LICENSE.txt QPACK_LICENSE.txt THIRD_PARTY_NOTICES.md; do
@@ -817,15 +961,30 @@ jobs:
 
           cd .native-src/snispf/engine
 
-          CGO_ENABLED=0 GOOS=android GOARCH=arm64 \
-            go build \
-              -trimpath \
-              -buildmode=pie \
-              -ldflags='-s -w' \
-              -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsnispf.so" \
-              ./cmd/snispf
+          # Multi-ABI Go engine build: arm64-v8a mandatory, armeabi-v7a
+          # (GOARCH=arm, GOARM=7) and x86_64 (GOARCH=amd64) best effort.
+          # Usage: build_go_engine <libname.so> <package>
+          build_go_engine() {
+            local lib="$1" pkg="$2" abi goarch
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+              set -- $pair; abi="$1"; goarch="$2"
+              mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
+              echo "::group::$lib for $abi (GOARCH=$goarch)"
+              if CGO_ENABLED=0 GOOS=android GOARCH="$goarch" GOARM=7 go build \
+                   -trimpath -buildmode=pie -ldflags='-s -w' \
+                   -o "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" "$pkg"; then
+                test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib" && echo "$lib OK for $abi"
+              elif [ "$abi" = "arm64-v8a" ]; then
+                echo "::error::$lib build failed for arm64-v8a"; return 1
+              else
+                echo "::warning::$lib build failed for $abi; that ABI's APK will lack this engine."
+                rm -f "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi/$lib"
+              fi
+              echo "::endgroup::"
+            done
+          }
 
-          test -s "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libsnispf.so"
+          build_go_engine libsnispf.so ./cmd/snispf
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -853,36 +1012,96 @@ jobs:
           printf 'CONFIG_ENCRYPTION_KEY=%s\n' "$KEY" > local.properties
           unset KEY SLIPNET_CONFIG_ENCRYPTION_KEY
 
+          # Multi-ABI: app/build.gradle reads -PtirexAbis and enables ABI
+          # splits. Build arm64-v8a first exactly as before (legacy asset
+          # names), then armeabi-v7a (32-bit) and x86_64, then one
+          # universal APK containing every ABI. A non-arm64 failure is
+          # recorded and reported at the end; it never blocks publishing
+          # the APKs that did build.
+          mkdir -p dist-apk
+          : > "$RUNNER_TEMP/apk-failures.txt"
           if [ "${TIREXNET_SKIP_RELEASE:-0}" = "1" ]; then
-            gradle --no-daemon --stacktrace assembleDebug
-            test -s app/build/outputs/apk/debug/app-debug.apk
-            echo "TIREXNET Debug APK build completed (Release skipped: no signing secrets)."
+            VARIANT=debug; TASK=assembleDebug
           else
-            gradle --no-daemon --stacktrace assembleDebug assembleRelease
-            test -s app/build/outputs/apk/release/app-release.apk
-            test -s app/build/outputs/apk/debug/app-debug.apk
-            echo "TIREXNET APK build completed (Debug + Release)."
+            VARIANT=release; TASK=assembleRelease
           fi
+
+          build_abi() {
+            local abis="$1" label="$2"
+            echo "::group::Gradle $TASK for $label (-PtirexAbis=$abis)"
+            if gradle --no-daemon --stacktrace "-PtirexAbis=$abis" "$TASK"; then
+              echo "Gradle $TASK OK for $label"
+            else
+              echo "::warning::Gradle $TASK failed for $label"
+              echo "$label" >> "$RUNNER_TEMP/apk-failures.txt"
+            fi
+            echo "::endgroup::"
+          }
+
+          # 1) arm64-v8a (64-bit) + legacy debug/release names.
+          if [ "$VARIANT" = "release" ]; then
+            gradle --no-daemon --stacktrace -PtirexAbis=arm64-v8a assembleDebug assembleRelease
+            test -s "app/build/outputs/apk/release/app-arm64-v8a-release.apk"
+            test -s "app/build/outputs/apk/debug/app-arm64-v8a-debug.apk"
+            cp app/build/outputs/apk/release/app-arm64-v8a-release.apk dist-apk/TIREXNET.apk
+            cp app/build/outputs/apk/release/app-arm64-v8a-release.apk dist-apk/app-release.apk
+            cp app/build/outputs/apk/release/app-arm64-v8a-release.apk dist-apk/TIREXNET-arm64-v8a.apk
+            cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk dist-apk/app-debug.apk
+            cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk dist-apk/TIREXNET-arm64-v8a-debug.apk
+          else
+            gradle --no-daemon --stacktrace -PtirexAbis=arm64-v8a assembleDebug
+            test -s "app/build/outputs/apk/debug/app-arm64-v8a-debug.apk"
+            cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk dist-apk/app-debug.apk
+            cp app/build/outputs/apk/debug/app-arm64-v8a-debug.apk dist-apk/TIREXNET-arm64-v8a-debug.apk
+            echo "TIREXNET Debug APK build completed (Release skipped: no signing secrets)."
+          fi
+
+          # 2) armeabi-v7a (32-bit) and x86_64 (emulators / ChromeOS).
+          for abi in armeabi-v7a x86_64; do
+            build_abi "$abi" "$abi"
+            out="app/build/outputs/apk/$VARIANT/app-$abi-$VARIANT.apk"
+            if [ -s "$out" ]; then
+              if [ "$VARIANT" = "release" ]; then
+                cp "$out" "dist-apk/TIREXNET-$abi.apk"
+              else
+                cp "$out" "dist-apk/TIREXNET-$abi-debug.apk"
+              fi
+            fi
+          done
+
+          # 3) Universal APK: every ABI in one file.
+          build_abi "armeabi-v7a,arm64-v8a,x86_64" "universal"
+          out="app/build/outputs/apk/$VARIANT/app-universal-$VARIANT.apk"
+          if [ -s "$out" ]; then
+            if [ "$VARIANT" = "release" ]; then
+              cp "$out" dist-apk/TIREXNET-universal.apk
+            else
+              cp "$out" dist-apk/TIREXNET-universal-debug.apk
+            fi
+          fi
+
+          echo "APKs produced:"
+          ls -lh dist-apk
+          for apk in dist-apk/*.apk; do
+            echo "--- $apk native ABIs:"
+            unzip -Z1 "$apk" | grep -oE '^lib/[^/]+' | sort -u || true
+          done
+          echo "TIREXNET APK build completed (arm64-v8a + armeabi-v7a + x86_64 + universal, $VARIANT)."
 
       # Release assets do not count against the Actions artifact storage
       # quota, so builds are delivered as a rolling prerelease instead of
       # artifact uploads. Same files, nothing removed.
       - name: Publish APKs to GitHub Release (android-latest)
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           tag="android-latest"
-          files=()
-          if [ "${TIREXNET_SKIP_RELEASE:-0}" != "1" ]; then
-            test -s app/build/outputs/apk/release/app-release.apk
-            cp app/build/outputs/apk/release/app-release.apk TIREXNET.apk
-            files+=(TIREXNET.apk app/build/outputs/apk/release/app-release.apk)
-          fi
-          test -s app/build/outputs/apk/debug/app-debug.apk
-          files+=(app/build/outputs/apk/debug/app-debug.apk)
-          notes="Latest TIREXNET Android build. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
+          ls dist-apk/*.apk >/dev/null
+          files=(dist-apk/*.apk)
+          notes="Latest TIREXNET Android build (arm64-v8a 64-bit, armeabi-v7a 32-bit, x86_64, universal). Actions run ${{ github.run_number }}, commit ${{ github.sha }}. TIREXNET.apk / app-release.apk / app-debug.apk are the arm64-v8a builds, as before."
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --prerelease --target "${{ github.sha }}" \
               --title "TIREXNET Android (latest build)" --notes "$notes"
@@ -891,3 +1110,25 @@ jobs:
           gh release edit "$tag" --prerelease \
             --title "TIREXNET Android (latest build)" --notes "$notes"
           echo "APKs: https://github.com/${{ github.repository }}/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh dist-apk >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify every ABI APK was produced
+        if: always()
+        shell: bash
+        run: |
+          set -uo pipefail
+          missing=0
+          if [ "${TIREXNET_SKIP_RELEASE:-0}" = "1" ]; then suffix="-debug"; else suffix=""; fi
+          for name in "TIREXNET-arm64-v8a$suffix.apk" "TIREXNET-armeabi-v7a$suffix.apk" "TIREXNET-x86_64$suffix.apk" "TIREXNET-universal$suffix.apk"; do
+            # arm64 release is published without the -debug suffix name too
+            if [ -s "dist-apk/$name" ] || { [ "$name" = "TIREXNET-arm64-v8a.apk" ] && [ -s dist-apk/TIREXNET.apk ]; }; then
+              echo "OK: $name"
+            else
+              echo "::error::Missing APK: $name"; missing=1
+            fi
+          done
+          if [ -s "$RUNNER_TEMP/apk-failures.txt" ]; then
+            echo "::error::Gradle failed for: $(tr '\n' ' ' < "$RUNNER_TEMP/apk-failures.txt")"
+            missing=1
+          fi
+          exit $missing
