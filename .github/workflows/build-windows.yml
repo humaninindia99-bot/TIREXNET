@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: tirexnet-windows-${{ github.ref }}
@@ -293,10 +293,10 @@ jobs:
           if ('${{ matrix.arch }}' -eq 'x64') { $sums | Set-Content -Path dist/out/SHA256SUMS.txt }
           $sums | Add-Content $env:GITHUB_STEP_SUMMARY
 
-      # Builds are delivered as Actions artifacts (user request): each
-      # architecture uploads its own artifact, so the matrix jobs never
-      # race each other publishing to one rolling release. Same files,
-      # nothing removed. Short retention protects the storage quota.
+      # Builds are delivered BOTH as per-architecture Actions artifacts
+      # and as assets on the fixed windows-latest prerelease (stable
+      # download links). Same files, nothing removed. Short artifact
+      # retention protects the storage quota.
       - name: Stage engines verification with the outputs
         shell: pwsh
         run: |
@@ -329,6 +329,38 @@ jobs:
           path: test-results/*.trx
           if-no-files-found: warn
           retention-days: 3
+
+
+      - name: Publish Windows ${{ matrix.arch }} to GitHub Release (windows-latest)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = 'windows-latest'
+          foreach ($f in 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Portable.zip', 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Setup.exe', 'dist/out/engines-verification-${{ matrix.arch }}.txt') {
+            if (-not (Test-Path $f)) { throw "Missing build output: $f" }
+          }
+          $files = @(Get-ChildItem dist/out -File | ForEach-Object { $_.FullName })
+          if (Test-Path 'test-results') {
+            $files += @(Get-ChildItem 'test-results/*.trx' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          }
+          $notes = "Latest TIREXNET Windows build: x86 (32-bit), x64 (64-bit), arm64 and universal bundle. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
+          # Matrix jobs publish in parallel to the same rolling release;
+          # each uploads only its own architecture's files (--clobber).
+          for ($i = 1; $i -le 5; $i++) {
+            gh release view $tag *> $null
+            if ($LASTEXITCODE -eq 0) { break }
+            gh release create $tag --prerelease --target "${{ github.sha }}" --title "TIREXNET Windows (latest build)" --notes $notes
+            if ($LASTEXITCODE -eq 0) { break }
+            Write-Host "Release create raced with another matrix job; retry $i/5"
+            Start-Sleep -Seconds (5 * $i)
+          }
+          gh release upload $tag @files --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
+          gh release edit $tag --prerelease --title "TIREXNET Windows (latest build)" --notes $notes
+          if ($LASTEXITCODE -ne 0) { Write-Warning 'gh release edit failed (likely a parallel matrix job); assets are uploaded.' }
+          "Windows build: https://github.com/${{ github.repository }}/releases/tag/$tag" | Add-Content $env:GITHUB_STEP_SUMMARY
 
   universal:
     # Universal/portable bundle: one zip containing the x86, x64 and arm64
@@ -417,6 +449,19 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 6
+
+
+      - name: Publish universal bundle to GitHub Release (windows-latest)
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload windows-latest --repo "${{ github.repository }}" `
+            TIREXNET-Windows-Universal-Portable.zip SHA256SUMS-universal.txt --clobber
+          if ($LASTEXITCODE -ne 0) { throw 'Universal bundle upload failed.' }
+          "Universal bundle: https://github.com/${{ github.repository }}/releases/tag/windows-latest" |
+            Add-Content $env:GITHUB_STEP_SUMMARY
 
       - name: Verify all Windows architectures built (x86 + x64 + arm64 + universal)
         if: always() && !cancelled()
