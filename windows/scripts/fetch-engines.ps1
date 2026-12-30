@@ -159,53 +159,26 @@ if (-not (Test-Path (Join-Path $xDir 'xray.exe'))) { throw 'xray.exe was not fou
 Get-License "https://raw.githubusercontent.com/XTLS/Xray-core/$($x.version)/LICENSE" 'Xray-core-MPL-2.0.txt'
 
 # ------------------------------------------------------------------ tun2socks
+# Official upstream release asset for every architecture (windows-amd64 /
+# windows-386 / windows-arm64), SHA-256 pinned in engines.lock.json.
+# Building v2.5.2 from source is not an option: its pinned gVisor snapshot
+# (2023-06) no longer compiles with current Go (undefined goready/gopark/
+# semacquire in gvisor/pkg/sync), which is what failed the x86/arm64 jobs.
 $t = $lock.tun2socks
 $tDir = Join-Path $engines 'tun2socks'
 New-Item -ItemType Directory -Force -Path $tDir | Out-Null
-if ($Arch -eq 'x64') {
-  $tBase = "https://github.com/xjasonlyu/tun2socks/releases/download/$($t.version)"
-  $tZip = Join-Path $work $t.asset
-  Get-Remote "$tBase/$($t.asset)" $tZip
-  $tUp = ''
-  foreach ($name in @('checksums.txt', "$($t.asset).sha256", 'tun2socks.sha256sum')) {
-    try {
-      $cs = Join-Path $work 'tun2socks-checksums.txt'
-      Invoke-WebRequest -Uri "$tBase/$name" -OutFile $cs -UseBasicParsing -ErrorAction Stop
-      $line = (Get-Content $cs) | Where-Object { $_ -match [regex]::Escape($t.asset) } | Select-Object -First 1
-      if (-not $line) { $line = (Get-Content $cs | Select-Object -First 1) }
-      $m = [regex]::Match($line, '([0-9a-fA-F]{64})')
-      if ($m.Success) { $tUp = $m.Groups[1].Value; break }
-    } catch { }
-  }
-  Confirm-Hash "tun2socks $($t.version)" $tZip $t.sha256 $tUp
-  $tTmp = Join-Path $work 'tun2socks'
-  if (Test-Path $tTmp) { Remove-Item $tTmp -Recurse -Force }
-  Expand-Archive -Path $tZip -DestinationPath $tTmp -Force
-  $exe = Get-ChildItem $tTmp -Recurse -Filter '*.exe' | Select-Object -First 1
-  if (-not $exe) { throw 'No executable was found in the tun2socks archive.' }
-  Copy-Item $exe.FullName (Join-Path $tDir 'tun2socks.exe') -Force
-} else {
-  # No pinned/upstream checksum exists for the windows-386/arm64 zips, so
-  # build the same pinned release tag from source for this architecture.
-  $tSrc = Join-Path $work 'tun2socks-source'
-  if (Test-Path $tSrc) { Remove-Item $tSrc -Recurse -Force }
-  git clone --quiet --depth 1 --branch $t.version https://github.com/xjasonlyu/tun2socks.git $tSrc
-  if ($LASTEXITCODE -ne 0) { throw 'tun2socks git clone failed.' }
-  Push-Location $tSrc
-  try {
-    $env:CGO_ENABLED = '0'; $env:GOOS = 'windows'; $env:GOARCH = $goArch; $env:GOTOOLCHAIN = 'auto'
-    go mod download
-    if ($LASTEXITCODE -ne 0) { throw 'tun2socks go mod download failed.' }
-    go build -trimpath -ldflags '-s -w' -o (Join-Path $tDir 'tun2socks.exe') .
-    if ($LASTEXITCODE -ne 0) { throw "tun2socks Windows $Arch build failed." }
-  }
-  finally {
-    Pop-Location
-    Remove-Item Env:\GOOS, Env:\GOARCH, Env:\CGO_ENABLED, Env:\GOTOOLCHAIN -ErrorAction SilentlyContinue
-  }
-  if (-not (Test-Path (Join-Path $tDir 'tun2socks.exe'))) { throw 'tun2socks.exe was not built.' }
-  $report.Add("- tun2socks $($t.version): built from pinned source tag for Windows $Arch (no verifiable upstream checksum for this architecture).")
-}
+$tAsset = if ($Arch -eq 'x64') { $t.asset } else { "tun2socks-windows-$goArch.zip" }
+$tSha = if ($Arch -eq 'x64') { $t.sha256 } elseif ($Arch -eq 'arm64') { $t.sha256_arm64 } else { $t.sha256_386 }
+$tBase = "https://github.com/xjasonlyu/tun2socks/releases/download/$($t.version)"
+$tZip = Join-Path $work $tAsset
+Get-Remote "$tBase/$tAsset" $tZip
+Confirm-Hash "tun2socks $($t.version) $Arch" $tZip $tSha ''
+$tTmp = Join-Path $work 'tun2socks'
+if (Test-Path $tTmp) { Remove-Item $tTmp -Recurse -Force }
+Expand-Archive -Path $tZip -DestinationPath $tTmp -Force
+$exe = Get-ChildItem $tTmp -Recurse -Filter '*.exe' | Select-Object -First 1
+if (-not $exe) { throw 'No executable was found in the tun2socks archive.' }
+Copy-Item $exe.FullName (Join-Path $tDir 'tun2socks.exe') -Force
 Get-License "https://raw.githubusercontent.com/xjasonlyu/tun2socks/$($t.version)/LICENSE" 'tun2socks-MIT.txt'
 
 # ------------------------------------------------------------------ Wintun
