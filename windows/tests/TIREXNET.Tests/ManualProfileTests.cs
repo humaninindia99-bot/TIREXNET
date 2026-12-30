@@ -230,7 +230,7 @@ public class ShareExportTests
             File.WriteAllText(Path.Combine(dir, "settings.json"),
                 JsonSerializer.Serialize(new { UpdateManifestUrl = "https://github.com/HRMPMADEUA/HRMP-AETHER/releases/latest/download/windows-update.json" }));
             var store = new SettingsStore(dir);
-            Assert.Contains("Humanham36521455/TIREXNET", store.Current.UpdateManifestUrl);
+            Assert.Contains("humaninindia99-bot/TIREXNET", store.Current.UpdateManifestUrl);
         }
         finally { Directory.Delete(dir, true); }
     }

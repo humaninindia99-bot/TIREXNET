@@ -179,7 +179,7 @@ jobs:
             'engines/cottendns/cottendns-client.exe',
             'engines/stormdns/stormdns-client.exe',
             'engines/snispf/snispf.exe', 'engines/amneziawg/amneziawg.exe',
-            'engines/openvpn/openvpn.exe',
+            'engines/openvpn/bin/openvpn.exe',
             'THIRD_PARTY_NOTICES.md'
           )
           # MHRV is mandatory on x64 (official release). On x86/arm64 it is
@@ -342,6 +342,10 @@ jobs:
           $tag = 'windows-latest'
           foreach ($f in 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Portable.zip', 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Setup.exe', 'dist/out/engines-verification-${{ matrix.arch }}.txt') {
             if (-not (Test-Path $f)) { throw "Missing build output: $f" }
+          }
+          if ('${{ matrix.arch }}' -eq 'x64') {
+            $ver = ([xml](Get-Content windows/Directory.Build.props)).Project.PropertyGroup.Version
+            & windows/scripts/make-update-manifest.ps1 -Installer 'dist/out/TIREXNET-Windows-x64-Setup.exe' -Version $ver -Channel stable -BaseUrl "https://github.com/${{ github.repository }}/releases/download/windows-latest" -Out 'dist/out/windows-update.json'
           }
           $files = @(Get-ChildItem dist/out -File | ForEach-Object { $_.FullName })
           if (Test-Path 'test-results') {

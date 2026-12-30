@@ -39,7 +39,8 @@ public sealed class RemoteConfig
 /// </summary>
 public sealed class ApiClient : IDisposable
 {
-    public const string DefaultBaseUrl = "https://netherrap.extraservices.ir";
+    // :8444 is the nginx TLS vhost in front of the API (same as Android ApiConfig.IRAN_BASE); :443 is owned by Xray and does not answer API requests.
+    public const string DefaultBaseUrl = "https://netherrap.extraservices.ir:8444";
     public const string PanelPasarGuard = "pasarguard";
     public const string PanelAliPanel = "alipanel";
 

@@ -198,6 +198,7 @@ namespace TirexNet.Dns
         private readonly List<byte[]> _outQueue = new List<byte[]>(); // _stateLock
         private int _nextStreamId = 1;                                  // _stateLock
         private int _qi;                                                // qtype rotation
+        private int _handshakeAttempt;                                  // handshake qtype fallback
 
         private readonly ConcurrentDictionary<int, TcpClient> _streams =
             new ConcurrentDictionary<int, TcpClient>();
@@ -267,7 +268,23 @@ namespace TirexNet.Dns
             {
                 if (IsConnected && CurrentSession != null) return CurrentSession;
                 _stopping = false;
-                SessionInfo info = Handshake();
+                SessionInfo? info = null;
+                Exception? lastError = null;
+                for (int attempt = 0; attempt < 10; attempt++)
+                {
+                    try
+                    {
+                        info = Handshake();
+                        break;
+                    }
+                    catch (Exception e)
+                    {
+                        if (e.Message.Contains("server rejected")) throw;
+                        lastError = e;
+                    }
+                }
+                if (info == null)
+                    throw lastError ?? new IOException("handshake failed");
                 _alive = true;
                 if (_pumpThread == null || !_pumpThread.IsAlive)
                 {
@@ -383,8 +400,17 @@ namespace TirexNet.Dns
                     wire = ms.ToArray();
                 }
 
-                byte[] down = Exchange(wire, QTypes["TXT"],
-                    d => StartsWithAscii(d, "TX1A") || StartsWithAscii(d, "TX1E"));
+                string[] handshakeQtypes =
+                {
+                    "TXT", "HTTPS", "AAAA", "TXT", "HTTPS",
+                    "CNAME", "MX", "SRV", "A", "TXT"
+                };
+                string handshakeQtype =
+                    handshakeQtypes[_handshakeAttempt % handshakeQtypes.Length];
+                _handshakeAttempt++;
+                byte[] down = Exchange(wire, QTypes[handshakeQtype],
+                    d => StartsWithAscii(d, "TX1A") || StartsWithAscii(d, "TX1E"),
+                    maxResolvers: _resolvers.Count, retrySame: true);
                 if (StartsWithAscii(down, "TX1E"))
                     throw new IOException("server rejected handshake: " +
                         Encoding.UTF8.GetString(down));
@@ -477,7 +503,8 @@ namespace TirexNet.Dns
         /// best-scored resolvers in order, UDP then TCP/53 per dns_tcp mode.
         /// </summary>
         private byte[] Exchange(byte[] wire, int? forcedQtype = null,
-            Func<byte[], bool>? accept = null)
+            Func<byte[], bool>? accept = null,
+            int maxResolvers = 4, bool retrySame = false)
         {
             int qtype = forcedQtype ?? _qtypeCodes[_qi % _qtypeCodes.Count];
             _qi++;
@@ -499,7 +526,7 @@ namespace TirexNet.Dns
 
             Exception? last = null;
             foreach (Resolver resolver in _resolvers
-                         .OrderByDescending(r => r.Score).Take(4))
+                         .OrderByDescending(r => r.Score).Take(maxResolvers))
             {
                 foreach (bool tcp in tcpModes)
                 {
@@ -519,16 +546,27 @@ namespace TirexNet.Dns
                             Interlocked.Increment(ref _queries);
                             return down;
                         }
-                        // Empty or bogus (hijacked) answer: penalize and
-                        // fall through to TCP / next resolver.
+                        // Empty or bogus (hijacked) answer: penalize. For
+                        // pump polls do not resend the identical wire to
+                        // TCP / the next resolver: the server may already
+                        // have consumed its downstream queue. Only the TC
+                        // bit or handshake retrySame may fall through.
                         last = new IOException(down.Length == 0
                             ? $"empty answer from {resolver.Address}"
                             : $"unexpected answer from {resolver.Address}");
                         resolver.Fails++;
                         resolver.Score = Math.Max(0.05, resolver.Score * 0.7);
+                        bool truncated = resp.Length >= 4 &&
+                            (U16BE(resp, 2) & 0x0200) != 0;
+                        if (!retrySame && !(truncated && !tcp))
+                            throw last;
                     }
                     catch (Exception e)
                     {
+                        if (!retrySame && ReferenceEquals(e, last) &&
+                            (e.Message.StartsWith("empty answer") ||
+                             e.Message.StartsWith("unexpected answer")))
+                            throw;
                         last = e;
                         resolver.Fails++;
                         resolver.Score = Math.Max(0.05, resolver.Score * 0.7);
@@ -782,13 +820,18 @@ namespace TirexNet.Dns
                     SleepQuiet(100);
                     continue;
                 }
-                var wires = new List<byte[]>();
+                var queued = new List<byte[]>();
                 lock (_stateLock)
                 {
-                    wires.AddRange(_outQueue);
+                    queued.AddRange(_outQueue);
                     _outQueue.Clear();
                 }
-                wires.AddRange(currentPeer.Retransmits(rtoMs: 1500));
+                var wires = new List<byte[]>();
+                foreach (byte[] w in queued.Concat(
+                             currentPeer.Retransmits(rtoMs: 1500)))
+                {
+                    if (!wires.Any(x => x.SequenceEqual(w))) wires.Add(w);
+                }
 
                 byte[] up;
                 var rest = new List<byte[]>();
@@ -806,10 +849,30 @@ namespace TirexNet.Dns
                             ms.WriteByte((byte)w.Length);
                             ms.Write(w, 0, w.Length);
                         }
-                        else
+                        else if (queued.Any(x => x.SequenceEqual(w)))
                         {
                             rest.Add(w);
                         }
+                    }
+                    // Fresh ACK frame (sentinel seq, loss is harmless) so
+                    // the server learns downstream acks.
+                    byte[] ackWire = currentPeer.AckOnly();
+                    if (ms.Length + 2 + ackWire.Length <= _packLimit)
+                    {
+                        ms.WriteByte((byte)(ackWire.Length >> 8));
+                        ms.WriteByte((byte)ackWire.Length);
+                        ms.Write(ackWire, 0, ackWire.Length);
+                    }
+                    // Nonce padding: a bare sid poll has an identical
+                    // qname and minimum-TTL resolvers would answer from
+                    // cache. 0xFFFF length stops server parsing there.
+                    if (ms.Length + 6 <= _packLimit)
+                    {
+                        var nonce = new byte[4];
+                        _rng.GetBytes(nonce);
+                        ms.WriteByte(0xFF);
+                        ms.WriteByte(0xFF);
+                        ms.Write(nonce, 0, nonce.Length);
                     }
                     up = ms.ToArray();
                 }
@@ -817,7 +880,7 @@ namespace TirexNet.Dns
                 {
                     lock (_stateLock) { _outQueue.InsertRange(0, rest); }
                 }
-                if (up.Length == 4 && idle < 2)
+                if (wires.Count == 0 && idle < 2)
                 {
                     idle++;
                     SleepQuiet(50);
@@ -1249,8 +1312,11 @@ namespace TirexNet.Dns
             {
                 lock (_lock)
                 {
-                    long mySeq = _seq;
-                    _seq = (_seq + 1) & 0xFFFFFFFFL;
+                    // Unreliable (ACK-only) frames carry a sentinel seq
+                    // outside the ordered stream: never retransmitted, so
+                    // a lost ACK must not wedge _recvNext forever.
+                    long mySeq = reliable ? _seq : 0xFFFFFFFFL;
+                    if (reliable) _seq = (_seq + 1) & 0xFFFFFFFFL;
                     _counter++;
                     long ctr = _counter;
                     byte[] plain;
@@ -1313,6 +1379,12 @@ namespace TirexNet.Dns
                         (s >= ack && s < ack + 32 &&
                          ((ackBits >> (int)(s - ack)) & 1L) == 1L)).ToList();
                     foreach (long s in done) _unacked.Remove(s);
+
+                    if (frameSeq == 0xFFFFFFFFL)
+                        return new List<Frame>
+                        {
+                            new Frame(ftype, stream, payload)
+                        };
 
                     // Ordered delivery, bounded reorder window. (Seq is u32;
                     // wrap after 4B frames is not handled, as in reference.)

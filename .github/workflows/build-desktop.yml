@@ -1,0 +1,168 @@
+name: TIREXNET Linux and macOS Build
+
+# Builds the Avalonia desktop app (desktop/) for Linux x64 and macOS (Intel + Apple silicon), runs its tests, bundles the
+# official Xray-core and uploads one artifact per platform. Run it by hand with a release tag to attach the files to a
+# GitHub Release.
+on:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'windows/src/TIREXNET.Core/**'
+      - '.github/workflows/build-desktop.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'windows/src/TIREXNET.Core/**'
+      - '.github/workflows/build-desktop.yml'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Attach the builds to this GitHub Release tag (for example desktop-v1.0.0). Leave empty for a normal build.'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tirexnet-desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  APP_VERSION: '1.0.0'
+  # Same Xray-core release the Windows app ships (windows/scripts/engines.lock.json).
+  XRAY_VERSION: 'v26.10.21'
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - name: Test
+        run: dotnet test desktop/tests/TIREXNET.Desktop.Tests/TIREXNET.Desktop.Tests.csproj -c Release --logger "trx;LogFileName=results.trx"
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-test-results
+          path: desktop/tests/TIREXNET.Desktop.Tests/TestResults/*.trx
+          if-no-files-found: ignore
+
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-latest
+            rid: linux-x64
+            xray_asset: Xray-linux-64.zip
+          - name: macos-arm64
+            os: macos-14
+            rid: osx-arm64
+            xray_asset: Xray-macos-arm64-v8a.zip
+          - name: macos-x64
+            os: macos-14   # cross-built: Intel runners are being retired, dotnet publishes osx-x64 from Apple silicon
+            rid: osx-x64
+            xray_asset: Xray-macos-64.zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Publish (self-contained)
+        run: >
+          dotnet publish desktop/src/TIREXNET.Desktop/TIREXNET.Desktop.csproj -c Release -r ${{ matrix.rid }}
+          --self-contained true -p:Version=${{ env.APP_VERSION }} -p:DebugType=none -o publish
+
+      - name: Download and verify Xray-core
+        shell: bash
+        run: |
+          set -euo pipefail
+          base="https://github.com/XTLS/Xray-core/releases/download/${XRAY_VERSION}"
+          mkdir -p xray-dl && cd xray-dl
+          curl -fsSL --retry 3 -o xray.zip "${base}/${{ matrix.xray_asset }}"
+          curl -fsSL --retry 3 -o xray.zip.dgst "${base}/${{ matrix.xray_asset }}.dgst"
+          want=$(grep -i 'SHA2-256' xray.zip.dgst | head -1 | sed -E 's/.*=[[:space:]]*([0-9a-fA-F]{64}).*/\1/' | tr 'A-F' 'a-f')
+          if [ -z "$want" ]; then echo "No upstream SHA-256 digest found for the Xray archive"; exit 1; fi
+          if command -v sha256sum >/dev/null; then have=$(sha256sum xray.zip | cut -d' ' -f1); else have=$(shasum -a 256 xray.zip | cut -d' ' -f1); fi
+          echo "expected $want"; echo "actual   $have"
+          [ "$want" = "$have" ] || { echo "Xray archive checksum mismatch"; exit 1; }
+          mkdir -p ../publish/engines/xray
+          unzip -q -o xray.zip -d x
+          cp x/xray ../publish/engines/xray/xray
+          for f in geoip.dat geosite.dat LICENSE; do [ -f "x/$f" ] && cp "x/$f" ../publish/engines/xray/ || true; done
+          chmod +x ../publish/engines/xray/xray
+          if [ "${{ matrix.name }}" != "macos-x64" ]; then ../publish/engines/xray/xray version | head -1; fi
+
+      - name: Package for Linux
+        if: startsWith(matrix.name, 'linux')
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="TIREXNET-${APP_VERSION}-linux-x64"
+          mkdir -p "dist/$out"
+          cp -r publish/. "dist/$out/"
+          cp desktop/packaging/linux/install.sh desktop/packaging/linux/tirexnet.desktop "dist/$out/"
+          cp desktop/src/TIREXNET.Desktop/Assets/tirexnet.png "dist/$out/tirexnet.png"
+          chmod +x "dist/$out/TIREXNET" "dist/$out/install.sh"
+          tar -C dist -czf "dist/${out}.tar.gz" "$out"
+          (cd dist && sha256sum "${out}.tar.gz" > "${out}.tar.gz.sha256")
+          ls -la dist
+
+      - name: Package for macOS
+        if: startsWith(matrix.name, 'macos')
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="TIREXNET-${APP_VERSION}-${{ matrix.name }}"
+          bash desktop/packaging/macos/make-app.sh publish "dist/TIREXNET.app" "${APP_VERSION}"
+          # Ad-hoc signature: required for arm64 binaries to launch; it is NOT a notarised Apple Developer ID signature.
+          codesign --force --deep --sign - "dist/TIREXNET.app" || echo "::warning::ad-hoc codesign failed; the app may need 'xattr -cr' to start"
+          (cd dist && ditto -c -k --keepParent TIREXNET.app "${out}.zip" && shasum -a 256 "${out}.zip" > "${out}.zip.sha256")
+          ls -la dist
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: TIREXNET-${{ matrix.name }}
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          pattern: TIREXNET-*
+          merge-multiple: true
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ls -la assets
+          gh release view "$TAG" >/dev/null 2>&1 \
+            && gh release upload "$TAG" assets/* --clobber \
+            || gh release create "$TAG" assets/* --title "TIREXNET desktop $TAG" --notes "Linux x64 and macOS (Apple silicon / Intel) builds. macOS builds are ad-hoc signed, not notarised: first launch needs right-click > Open (see desktop/README.md)." --target "${{ github.sha }}"

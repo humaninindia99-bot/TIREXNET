@@ -24,7 +24,8 @@ public sealed class SettingsStore
             if (File.Exists(_path))
                 Current = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(_path)) ?? new AppSettings();
             // The original GitHub repository was suspended: an update URL saved by an older version must follow the move.
-            if (Current.UpdateManifestUrl.Contains("HRMPMADEUA/HRMP-AETHER", StringComparison.OrdinalIgnoreCase))
+            if (Current.UpdateManifestUrl.Contains("HRMPMADEUA/HRMP-AETHER", StringComparison.OrdinalIgnoreCase) ||
+                Current.UpdateManifestUrl.Contains("Humanham36521455/TIREXNET", StringComparison.OrdinalIgnoreCase))
                 Current.UpdateManifestUrl = new AppSettings().UpdateManifestUrl;
         }
         catch (Exception ex) when (ex is IOException or JsonException)

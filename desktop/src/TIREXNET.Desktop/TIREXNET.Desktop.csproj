@@ -1,0 +1,48 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>TIREXNET</AssemblyName>
+    <RootNamespace>TIREXNET.Desktop</RootNamespace>
+    <BuiltInComInteropSupport>false</BuiltInComInteropSupport>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <AvaloniaUseCompiledBindingsByDefault>false</AvaloniaUseCompiledBindingsByDefault>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.2.3" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.2.3" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+
+  <!--
+    The platform-independent heart of the Windows client is compiled straight from windows/src/TIREXNET.Core, so profile
+    parsing, validation, the Xray config builder, the panel API client and the encrypted stores behave exactly the same on
+    Windows, Linux and macOS. Only the Windows-bound pieces (DPAPI, registry, job objects, wintun) are replaced by the files
+    in Shim/ and Platform/. The windows/ project itself is not modified.
+  -->
+  <PropertyGroup>
+    <CoreDir>$(MSBuildThisFileDirectory)..\..\..\windows\src\TIREXNET.Core\</CoreDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(CoreDir)Models\Models.cs" Link="Core\Models.cs" />
+    <Compile Include="$(CoreDir)Parsing\*.cs" Link="Core\Parsing\%(Filename)%(Extension)" />
+    <Compile Include="$(CoreDir)Services\ApiClient.cs" Link="Core\ApiClient.cs" />
+    <Compile Include="$(CoreDir)Services\Stores.cs" Link="Core\Stores.cs" />
+    <Compile Include="$(CoreDir)Util\Log.cs" Link="Core\Log.cs" />
+    <Compile Include="$(CoreDir)Util\NetUtil.cs" Link="Core\NetUtil.cs" />
+    <Compile Include="$(CoreDir)Util\ServerResolver.cs" Link="Core\ServerResolver.cs" />
+    <Compile Include="$(CoreDir)Engines\XrayConfigBuilder.cs" Link="Core\XrayConfigBuilder.cs" />
+    <Compile Include="$(CoreDir)Engines\IEngine.cs" Link="Core\IEngine.cs" />
+    <Compile Include="$(CoreDir)Engines\TirexNetDnsEngine.cs" Link="Core\TirexNetDnsEngine.cs" />
+    <Compile Include="$(CoreDir)Engines\TirexNetDnsAuxEngine.cs" Link="Core\TirexNetDnsAuxEngine.cs" />
+    <!-- ConfigValidator calls UpdateService.IsHttps, so the update models come along (the Authenticode check is a stub in Shim/). -->
+    <Compile Include="$(CoreDir)Update\UpdateModels.cs" Link="Core\UpdateModels.cs" />
+    <Compile Include="$(CoreDir)Update\UpdateService.cs" Link="Core\UpdateService.cs" />
+  </ItemGroup>
+</Project>

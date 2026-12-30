@@ -1,0 +1,46 @@
+name: TIREXNET
+options:
+  bundleIdPrefix: app.tirexnet
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""
+targets:
+  TIREXNET:
+    type: application
+    platform: iOS
+    sources:
+      - path: TIREXNET
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.tirexnet.ios
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_CFBundleDisplayName: TIREXNET
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        GENERATE_INFOPLIST_FILE: YES
+  TIREXNETTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: TIREXNETTests
+    dependencies:
+      - target: TIREXNET
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.tirexnet.ios.tests
+schemes:
+  TIREXNET:
+    build:
+      targets:
+        TIREXNET: all
+    test:
+      targets:
+        - TIREXNETTests

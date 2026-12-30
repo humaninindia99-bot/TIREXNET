@@ -28,6 +28,7 @@ namespace TIREXNET.UI
         private readonly DispatcherTimer _timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         private System.Windows.Forms.NotifyIcon? _tray;
         private System.Windows.Forms.ToolStripMenuItem? _trayToggle;
+        private System.Windows.Forms.ToolStripMenuItem? _traySetProxy;
         private System.Drawing.Icon? _icon;
         private bool _exiting;
         private bool _ready;
@@ -47,7 +48,7 @@ namespace TIREXNET.UI
             _ready = true;
             SizeChanged += (_, _) => PlaceStars();
             VersionText.Text = "v" + (typeof(MainWindow).Assembly.GetName().Version?.ToString(3) ?? "1.0.0");
-            AboutVersion.Text = "TIREXNET for Windows " + VersionText.Text + " · https://github.com/Humanham36521455/TIREXNET";
+            AboutVersion.Text = "TIREXNET for Windows " + VersionText.Text + " · https://github.com/humaninindia99-bot/TIREXNET";
             AdminBadge.Text = Elevation.IsAdministrator() ? "Running as administrator" : "Standard user";
             LoadIcon();
             CreateTray();
@@ -108,7 +109,7 @@ namespace TIREXNET.UI
             try
             {
                 var hwnd = new WindowInteropHelper(this).Handle;
-                var on = 1;
+                var on = ThemeManager.IsDark ? 1 : 0;
                 if (DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)) != 0) DwmSetWindowAttribute(hwnd, 19, ref on, sizeof(int));
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -180,6 +181,10 @@ namespace TIREXNET.UI
             _trayToggle = new System.Windows.Forms.ToolStripMenuItem("Connect");
             _trayToggle.Click += async (_, _) => await ToggleConnectionAsync();
             menu.Items.Add(_trayToggle);
+            _traySetProxy = new System.Windows.Forms.ToolStripMenuItem("Set system proxy");
+            _traySetProxy.Click += (_, _) => Dispatcher.BeginInvoke(new Action(() => OnSetSystemProxy(this, new RoutedEventArgs())));
+            menu.Items.Add(_traySetProxy);
+            menu.Items.Add("Clear system proxy", null, (_, _) => Dispatcher.BeginInvoke(new Action(() => OnClearSystemProxy(this, new RoutedEventArgs()))));
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
             menu.Items.Add("Exit", null, (_, _) => ExitApplication());
             _tray = new System.Windows.Forms.NotifyIcon
@@ -243,7 +248,7 @@ namespace TIREXNET.UI
             var profile = AppServices.Profiles.Selected;
             if (profile == null)
             {
-                Dialogs.Error(OwnerOrNull, "Add or select a profile first (see the Servers page).");
+                Dialogs.Error(OwnerOrNull, "Add or select a profile first (see the Profiles page).");
                 return;
             }
             var settings = AppServices.Settings.Current;
@@ -308,7 +313,7 @@ namespace TIREXNET.UI
                     break;
                 default:
                     headline = "Start your connection"; label = "CONNECT"; chip = "OFFLINE"; chipBrush = "MutedBrush";
-                    detail = selected == null ? "Add or select a server to begin." : $"Slide to turn on through {selected.Name}.";
+                    detail = selected == null ? "Add or select a server to begin." : $"Press the orb to connect through {selected.Name}.";
                     break;
             }
             StatusText.Text = headline;
@@ -329,8 +334,7 @@ namespace TIREXNET.UI
             HeroTimer.Visibility = st == ConnectionState.Connected ? Visibility.Visible : Visibility.Collapsed;
 
             var idle = st is ConnectionState.Disconnected or ConnectionState.Error;
-            ModeProxy.IsEnabled = idle;
-            ModeVpn.IsEnabled = idle && XrayEngine.IsVpnRuntimeAvailable;
+            RefreshSystemProxyUi();
             DashProfileList.IsEnabled = idle;
 
             if (_trayToggle != null) _trayToggle.Text = idle ? "Connect" : "Disconnect";
@@ -347,30 +351,25 @@ namespace TIREXNET.UI
             _lastUiState = st;
         }
 
-        /// <summary>Android power ring: flat black-olive disc, burgundy/pink ring per state, no pastel orb.</summary>
+        /// <summary>Flat dial disc per state (mirrors ConnectOrb.kt), tone outline, spinner and halo pulse while busy.</summary>
         private void ApplyOrb(ConnectionState st)
         {
-            System.Windows.Media.Color body, rim, halo;
-            switch (st)
+            // "Signal dial" disc: flat surface + tone outline; solid citron when connected. No gradients.
+            var (fill, rim, glyph, halo) = ThemeManager.Orb(st switch
             {
-                case ConnectionState.Connected:
-                    body = Rgb(34, 38, 28); rim = Rgb(168, 181, 107); halo = Rgb(168, 181, 107, 70); break;
-                case ConnectionState.Connecting:
-                    body = Rgb(41, 44, 36); rim = Rgb(217, 79, 122); halo = Rgb(142, 31, 71, 80); break;
-                case ConnectionState.Disconnecting:
-                    body = Rgb(41, 44, 36); rim = Rgb(232, 160, 180); halo = Rgb(142, 31, 71, 60); break;
-                case ConnectionState.Error:
-                    body = Rgb(47, 36, 35); rim = Rgb(229, 72, 77); halo = Rgb(229, 72, 77, 70); break;
-                default:
-                    body = Rgb(28, 30, 25); rim = Rgb(217, 79, 122); halo = Rgb(142, 31, 71, 55); break;
-            }
-            OrbBody.Fill = new SolidColorBrush(body);
+                ConnectionState.Connected => "connected",
+                ConnectionState.Connecting => "connecting",
+                ConnectionState.Disconnecting => "disconnecting",
+                ConnectionState.Error => "error",
+                _ => "idle",
+            });
+            OrbBody.Fill = new SolidColorBrush(fill);
             OrbRim.Stroke = new SolidColorBrush(rim);
-            var glow = new RadialGradientBrush();
-            glow.GradientStops.Add(new GradientStop(halo, 0.0));
-            glow.GradientStops.Add(new GradientStop(halo, 0.72));
-            glow.GradientStops.Add(new GradientStop(System.Windows.Media.Color.FromArgb(0, halo.R, halo.G, halo.B), 1.0));
-            OrbHalo.Fill = glow;
+            OrbRim.StrokeThickness = 2;
+            var glyphBrush = new SolidColorBrush(glyph);
+            OrbGlyph.Stroke = glyphBrush;
+            ConnectLabel.Foreground = glyphBrush;
+            OrbHalo.Fill = new SolidColorBrush(halo);
 
             var busy = st is ConnectionState.Connecting or ConnectionState.Disconnecting;
             if (busy)
@@ -386,9 +385,6 @@ namespace TIREXNET.UI
                 OrbHalo.BeginAnimation(OpacityProperty, null);
                 OrbHalo.Opacity = 1;
                 OrbSpinner.Visibility = Visibility.Collapsed;
-                // Android tick ring stays visible around the power button.
-                OrbSpinner.Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(150, rim.R, rim.G, rim.B));
-                OrbSpinner.Visibility = Visibility.Visible;
             }
             if (_lastUiState != st)
                 OrbBody.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(320)));
@@ -462,13 +458,58 @@ namespace TIREXNET.UI
             }
         }
 
-        private void OnModeChanged(object sender, RoutedEventArgs e)
+        // ------------------------------------------------------------------ system proxy (like v2rayN)
+
+        private static bool EngineUsesSystemProxy(Profile? p) => p == null || p.Engine is EngineKind.Xray or EngineKind.Mhrv;
+
+        /// <summary>True when Windows is currently pointed at our local HTTP proxy.</summary>
+        private static bool SystemProxyIsOn() => SystemProxy.IsEnabledByUs;
+
+        private void OnSetSystemProxy(object sender, RoutedEventArgs e)
         {
-            if (!_ready || _loading) return;
             var s = AppServices.Settings.Current;
-            s.Mode = ModeVpn.IsChecked == true ? ConnectionMode.Vpn : ConnectionMode.Proxy;
+            var wasHttp = s.EnableHttpProxy;
+            s.SetSystemProxy = true;
+            s.EnableHttpProxy = true;
             AppServices.Settings.Save();
-            UpdateModeHint();
+            var m = AppServices.Manager;
+            try
+            {
+                if (m.State == ConnectionState.Connected && EngineUsesSystemProxy(m.ActiveProfile))
+                {
+                    if (!wasHttp) { ModeHint.Text = "System proxy will be set on the next connection (the HTTP proxy was off)."; }
+                    else { SystemProxy.Enable(s.HttpPort); ModeHint.Text = $"System proxy set to 127.0.0.1:{s.HttpPort}."; }
+                }
+                else
+                {
+                    ModeHint.Text = "System proxy will be set automatically as soon as you connect.";
+                }
+            }
+            catch (Exception ex) when (ex is EngineException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                ModeHint.Text = "Could not set the system proxy: " + Redactor.Redact(ex.Message);
+            }
+            RefreshSystemProxyUi();
+        }
+
+        private void OnClearSystemProxy(object sender, RoutedEventArgs e)
+        {
+            var s = AppServices.Settings.Current;
+            s.SetSystemProxy = false;
+            AppServices.Settings.Save();
+            SystemProxy.RestoreIfNeeded();
+            ModeHint.Text = "System proxy cleared. Programs connect directly (or use their own proxy settings).";
+            RefreshSystemProxyUi();
+        }
+
+        private void RefreshSystemProxyUi()
+        {
+            var s = AppServices.Settings.Current;
+            var on = SystemProxyIsOn();
+            SysProxyState.Text = on ? "ON · 127.0.0.1:" + s.HttpPort : (s.SetSystemProxy ? "AUTO (on connect)" : "OFF");
+            SysProxyState.Foreground = (Brush)FindResource(on ? "MintBrush" : "DimBrush");
+            if (_traySetProxy != null) _traySetProxy.Checked = on;
+            if (SetSysProxy != null && SetSysProxy.IsChecked != s.SetSystemProxy) SetSysProxy.IsChecked = s.SetSystemProxy;
         }
 
         private void UpdateModeHint()
@@ -476,12 +517,44 @@ namespace TIREXNET.UI
             var p = AppServices.Profiles.Selected;
             if (p != null && !EngineCatalog.Get(p.Engine).SupportsVpn)
                 ModeHint.Text = $"{EngineCatalog.Get(p.Engine).Name} profiles run as a local proxy only: SOCKS5 127.0.0.1:{AppServices.Settings.Current.SocksPort}. This is not a full-device VPN.";
-            else if (p != null && p.Engine is not (EngineKind.Xray or EngineKind.SlipNet))
-                ModeHint.Text = $"{EngineCatalog.Get(p.Engine).Name} profiles always run as a full-device VPN with their own tunnel (administrator required).";
-            else if (ModeVpn.IsChecked == true)
-                ModeHint.Text = "Full-device VPN: all IPv4 traffic goes through the tunnel (administrator required).";
+            else if (p != null && !EngineUsesSystemProxy(p))
+                ModeHint.Text = $"{EngineCatalog.Get(p.Engine).Name} profiles run as a full-device VPN with their own tunnel (administrator required). The system proxy is not used.";
             else
-                ModeHint.Text = $"Local proxy only: SOCKS5 127.0.0.1:{AppServices.Settings.Current.SocksPort}. This is not a full-device VPN.";
+                ModeHint.Text = $"Local proxy: SOCKS5 127.0.0.1:{AppServices.Settings.Current.SocksPort}, HTTP 127.0.0.1:{AppServices.Settings.Current.HttpPort}.";
+            RefreshSystemProxyUi();
+        }
+
+        // ------------------------------------------------------------------ theme
+
+        private void OnThemeToggled(object sender, RoutedEventArgs e)
+        {
+            if (!_ready || _loading) return;
+            var dark = SetDark.IsChecked == true;
+            AppServices.Settings.Current.DarkTheme = dark;
+            AppServices.Settings.Save();
+            ApplyTheme(dark);
+        }
+
+        /// <summary>Switches every brush and the title bar; also redraws the colours the code sets by hand (dial, status chip).</summary>
+        public void ApplyTheme(bool dark)
+        {
+            ThemeManager.Apply(dark);
+            SetTitleBarDark(dark);
+            if (_ready && !_loading) UpdateConnectionUi();
+        }
+
+        private void SetTitleBarDark(bool dark)
+        {
+            try
+            {
+                var hwnd = new WindowInteropHelper(this).EnsureHandle();
+                var on = dark ? 1 : 0;
+                if (DwmSetWindowAttribute(hwnd, 20, ref on, sizeof(int)) != 0) DwmSetWindowAttribute(hwnd, 19, ref on, sizeof(int));
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                // Older Windows builds: keep the default title bar.
+            }
         }
 
         // ------------------------------------------------------------------ profiles
@@ -504,7 +577,7 @@ namespace TIREXNET.UI
                 SelectedBadgeText.Text = selected?.ProtocolCode ?? "—";
                 DashEmptyHint.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 ProfilesEmptyHint.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                SelectedInfo.Text = selected == null ? "Add one on the Servers page." : selected.Summary;
+                SelectedInfo.Text = selected == null ? "Add one on the Profiles page." : selected.Summary;
                 ProfileDetail.Text = selected == null ? "" : FormatProfileDetail(selected);
                 UpdateModeHint();
             }
@@ -1006,9 +1079,10 @@ namespace TIREXNET.UI
             SetSlipMode.SelectedIndex = s.SlipResolverMode == "fast" ? 1 : s.SlipResolverMode == "reliable" ? 2 : 0;
             SetSlipTimeout.Text = s.SlipTimeoutSec.ToString(System.Globalization.CultureInfo.InvariantCulture);
             LoadUpdateSettings(s);
-            var vpn = s.Mode == ConnectionMode.Vpn && XrayEngine.IsVpnRuntimeAvailable;
-            ModeVpn.IsChecked = vpn;
-            ModeProxy.IsChecked = !vpn;
+            // Xray / SlipNet now always run as a local proxy plus the Windows system proxy (VPN mode was removed from the UI).
+            if (s.Mode != ConnectionMode.Proxy) { s.Mode = ConnectionMode.Proxy; AppServices.Settings.Save(); }
+            SetDark.IsChecked = s.DarkTheme;
+            UpdateModeHint();
             RefreshEngineStatus();
         }
 
@@ -1062,7 +1136,8 @@ namespace TIREXNET.UI
             }
             var next = new AppSettings
             {
-                Mode = ModeVpn.IsChecked == true ? ConnectionMode.Vpn : ConnectionMode.Proxy,
+                Mode = ConnectionMode.Proxy,
+                DarkTheme = cur.DarkTheme,
                 SocksPort = socks,
                 HttpPort = http,
                 EnableHttpProxy = SetEnableHttp.IsChecked == true,
