@@ -474,7 +474,9 @@ namespace TIREXNET.UI
         private void UpdateModeHint()
         {
             var p = AppServices.Profiles.Selected;
-            if (p != null && p.Engine is not (EngineKind.Xray or EngineKind.SlipNet))
+            if (p != null && !EngineCatalog.Get(p.Engine).SupportsVpn)
+                ModeHint.Text = $"{EngineCatalog.Get(p.Engine).Name} profiles run as a local proxy only: SOCKS5 127.0.0.1:{AppServices.Settings.Current.SocksPort}. This is not a full-device VPN.";
+            else if (p != null && p.Engine is not (EngineKind.Xray or EngineKind.SlipNet))
                 ModeHint.Text = $"{EngineCatalog.Get(p.Engine).Name} profiles always run as a full-device VPN with their own tunnel (administrator required).";
             else if (ModeVpn.IsChecked == true)
                 ModeHint.Text = "Full-device VPN: all IPv4 traffic goes through the tunnel (administrator required).";
@@ -568,7 +570,7 @@ namespace TIREXNET.UI
 
         private void OnImportUri(object sender, RoutedEventArgs e)
         {
-            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, tirexnet://share/v1/…. Each line is a separate profile. Protected/panel profiles stay non-editable.", "", true);
+            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Protected/panel profiles stay non-editable.", "", true);
             if (text != null) ImportText(text, null);
         }
 

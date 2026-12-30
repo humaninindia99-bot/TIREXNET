@@ -30,6 +30,10 @@ public static class ConfigValidator
         else if (p.Engine == EngineKind.AmneziaWG) ValidateWireGuard(p.Raw, errors, amnezia: true);
         else if (p.Engine == EngineKind.OpenVpn) errors.AddRange(OpenVpnConfig.Validate(p.Raw));
         else if (p.Engine == EngineKind.SlipNet) errors.AddRange(SlipNetProfile.Validate(p.Raw));
+        else if (p.Engine == EngineKind.TirexNetDns)
+        {
+            if (!TirexNetDnsProfile.TryDecode(p.Raw, out _, out var tirexError)) errors.Add(tirexError);
+        }
         else if (p.Engine is EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns)
         {
             if (!DnsTunnelProfile.TryDecode(p.Raw, out _, out var dnsError)) errors.Add(dnsError);

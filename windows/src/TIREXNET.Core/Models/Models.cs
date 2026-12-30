@@ -3,7 +3,7 @@ using System.Text.Json.Serialization;
 namespace TIREXNET.Core.Models;
 
 /// <summary>Values are persisted as numbers: only ever append.</summary>
-public enum EngineKind { Xray = 0, WireGuard = 1, AmneziaWG = 2, OpenVpn = 3, SlipNet = 4, MasterDns = 5, CottenDns = 6, StormDns = 7, Mhrv = 8 }
+public enum EngineKind { Xray = 0, WireGuard = 1, AmneziaWG = 2, OpenVpn = 3, SlipNet = 4, MasterDns = 5, CottenDns = 6, StormDns = 7, Mhrv = 8, TirexNetDns = 9 }
 
 public enum ConnectionMode { Proxy, Vpn }
 
@@ -48,6 +48,7 @@ public sealed class Profile
         EngineKind.OpenVpn => "openvpn",
         EngineKind.SlipNet => "slipnet",
         EngineKind.Mhrv => "mhrv",
+        EngineKind.TirexNetDns => "tirexnetdns",
         _ => Protocol,
     }) switch
     {
@@ -64,6 +65,7 @@ public sealed class Profile
         "cottendns" => "CD",
         "stormdns" => "SD",
         "mhrv" => "MH",
+        "tirexnetdns" => "TD",
         "snispoof" => "PT",
         _ => "TX",
     };
@@ -79,6 +81,7 @@ public sealed class Profile
         EngineKind.CottenDns => "CottenDNS",
         EngineKind.StormDns => "StormDNS",
         EngineKind.Mhrv => "MHRV",
+        EngineKind.TirexNetDns => "TIREXNET DNS",
         _ => Protocol == "snispoof" ? "Patterniha" : "Xray",
     };
 

@@ -28,6 +28,8 @@ public static class EngineCatalog
             "CottenDNS Windows client", "Local SOCKS5 proxy"),
         new EngineInfo(EngineKind.StormDns, "StormDNS", "Encrypted DNS tunnel", true, false,
             "StormDNS Windows client", "Local SOCKS5 proxy"),
+        new EngineInfo(EngineKind.TirexNetDns, "TIREXNET DNS", "Encrypted DNS tunnel · tirexnet:// (built-in engine)", true, false,
+            "Built-in TIREXNET DNS engine (no external runtime)", "Local SOCKS5 proxy"),
     };
 
     public static EngineInfo Get(EngineKind kind) =>
@@ -45,6 +47,7 @@ public static class EngineCatalog
         EngineKind.MasterDns => File.Exists(AppPaths.MasterDnsExe),
         EngineKind.CottenDns => File.Exists(AppPaths.CottenDnsExe),
         EngineKind.StormDns => File.Exists(AppPaths.StormDnsExe),
+        EngineKind.TirexNetDns => true, // built into the app: TirexNet.Dns.TirexNetDnsEngine
         _ => false,
     };
 
@@ -52,7 +55,7 @@ public static class EngineCatalog
 
     /// <summary>Engines with a native tunnel always run as a full-device VPN; Xray and SlipNet follow the selected mode.</summary>
     public static ConnectionMode EffectiveMode(Profile p, AppSettings s) =>
-        p.Engine is EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns
+        p.Engine is EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns or EngineKind.TirexNetDns
             ? ConnectionMode.Proxy
             : p.Engine is EngineKind.Xray or EngineKind.SlipNet or EngineKind.Mhrv ? s.Mode : ConnectionMode.Vpn;
 
@@ -86,6 +89,7 @@ public static class EngineCatalog
         EngineKind.SlipNet => new SlipNetEngine(),
         EngineKind.Mhrv => new MhrvEngine(),
         EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns => new DnsTunnelEngine(kind),
+        EngineKind.TirexNetDns => new TirexNetDnsAuxEngine(),
         _ => new XrayEngine(),
     };
 
@@ -102,4 +106,3 @@ public static class EngineCatalog
     }
 }
 
-// TIREXNET DNS: configs starting with tirexnet:// -> TirexNetDnsEngine (SOCKS5 127.0.0.1:1080)

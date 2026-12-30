@@ -15,7 +15,8 @@ public static class ShareExport
         if (p.ReadOnly || !string.Equals(p.Source, "local", StringComparison.OrdinalIgnoreCase))
             return "Profiles synced from your account cannot be shared directly.";
         if (string.IsNullOrWhiteSpace(p.Raw)) return "This profile has no configuration to share.";
-        if (p.Raw.Contains("tirexnet://", StringComparison.OrdinalIgnoreCase)) return "A share link cannot contain another share link.";
+        // A TIREXNET DNS config (tirexnet://…#tirexnet) may be shared; a share link may not wrap another share link.
+        if (p.Raw.Contains("tirexnet://share/", StringComparison.OrdinalIgnoreCase)) return "A share link cannot contain another share link.";
         return null;
     }
 
@@ -33,6 +34,7 @@ public static class ShareExport
             EngineKind.CottenDns => "COTTENDNS",
             EngineKind.StormDns => "STORMDNS",
             EngineKind.Mhrv => "MHRV",
+            EngineKind.TirexNetDns => "TIREXNET_DNS",
             _ => p.Protocol == SniSpoofProfile.ProtocolName ? "SNI_SPOOF" : "XRAY",
         };
     }

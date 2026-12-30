@@ -13,7 +13,7 @@ public sealed class ParseResult
 
 public static class ProfileParser
 {
-    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://" };
+    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://" };
 
     /// <summary>Parses pasted text, a subscription body (plain or base64), an Xray JSON document or a WireGuard .conf.</summary>
     public static ParseResult ParseText(string? text, string? fileName = null)
@@ -27,7 +27,7 @@ public static class ProfileParser
         text = text.Trim().TrimStart('﻿');
         var stem = string.IsNullOrEmpty(fileName) ? null : Path.GetFileNameWithoutExtension(fileName);
 
-        if (text.Contains("tirexnet://", StringComparison.OrdinalIgnoreCase))
+        if (text.Contains("tirexnet://share/", StringComparison.OrdinalIgnoreCase))
         {
             ParseTirexShares(text, result);
             if (result.Profiles.Count > 0 || result.Errors.Count > 0) return result;
@@ -93,7 +93,7 @@ public static class ProfileParser
             else result.Errors.Add(error);
         }
         if (result.Profiles.Count == 0 && result.Errors.Count == 0)
-            result.Errors.Add("No supported profile found. Supported: vless://, vmess://, trojan://, ss://, slipnet://, Xray JSON, WireGuard/AmneziaWG .conf and OpenVPN .ovpn.");
+            result.Errors.Add("No supported profile found. Supported: vless://, vmess://, trojan://, ss://, slipnet://, tirexnet://, Xray JSON, WireGuard/AmneziaWG .conf and OpenVPN .ovpn.");
         return result;
     }
 
@@ -104,7 +104,7 @@ public static class ProfileParser
         var rest = new List<string>();
         foreach (var line in SplitLines(text))
         {
-            var found = System.Text.RegularExpressions.Regex.Matches(line, @"tirexnet://[^\s<>""']+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            var found = System.Text.RegularExpressions.Regex.Matches(line, @"tirexnet://share/[^\s<>""']+", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (found.Count == 0) rest.Add(line);
             else foreach (System.Text.RegularExpressions.Match m in found) links.Add(m.Value);
         }
@@ -114,7 +114,7 @@ public static class ProfileParser
             try { payload = TirexShare.Decode(link); }
             catch (ShareException ex) { result.Errors.Add(ex.Message); continue; }
 
-            if (payload.Raw.Contains("tirexnet://", StringComparison.OrdinalIgnoreCase))
+            if (payload.Raw.Contains("tirexnet://share/", StringComparison.OrdinalIgnoreCase))
             {
                 result.Errors.Add("A share link cannot contain another share link.");
                 continue;
@@ -173,6 +173,8 @@ public static class ProfileParser
             error = androidOnlyMsg;
             return false;
         }
+        if (TirexNetDnsProfile.IsScheme(uri))
+            return TirexNetDnsProfile.TryCreate(uri, out profile, out error);
         if (DnsTunnelProfile.IsDnsScheme(uri))
             return DnsTunnelProfile.TryCreate(uri, out profile, out error);
         if (!TryParseEndpoint(uri, out var ep, out error) || ep == null) return false;
