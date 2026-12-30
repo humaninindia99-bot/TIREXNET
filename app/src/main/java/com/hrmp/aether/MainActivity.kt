@@ -466,7 +466,8 @@ private fun savePanelSession(
     }
 
     /**
-     * tirexnet://share/v1/<payload> opened from a browser, chat app or QR scanner.
+     * tirexnet://share/v1/<payload> share links AND tirexnet://<config>#tirexnet
+     * DNS configs opened from a browser, chat app or QR scanner.
      * The link goes through exactly the same pipeline as Paste / File import
      * (decode -> validate -> de-duplicate -> save -> select), so there is a single import path.
      */
@@ -476,7 +477,8 @@ private fun savePanelSession(
         if (i.action != Intent.ACTION_VIEW || !"tirexnet".equals(data.scheme, ignoreCase = true)) return
         val text = i.dataString.orEmpty().trim()
         i.data = null // consume it: re-creation or a later onNewIntent must not import twice
-        if (!TirexNetShare.isTirexNetShare(text)) {
+        if (!TirexNetShare.isTirexNetShare(text) &&
+            ConfigDetector.detect(text) != ConfigEngine.TIREXNET_DNS) {
             toast("لینک tirexnet:// نامعتبر است.")
             return
         }
@@ -602,7 +604,7 @@ private fun savePanelSession(
         })
         val go = TextView(this).apply {
             text = "Continue"; textSize = 15f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-            setBackgroundColor(Color.rgb(30, 90, 150)); setPadding(0, dpi(14), 0, dpi(14))
+            setBackgroundColor(Color.rgb(142, 31, 71)); setPadding(0, dpi(14), 0, dpi(14))
             setOnClickListener { prefs.edit().remove("last_crash").commit(); recreate() }
         }
         col.addView(go, lp(MATCH, WRAP, 12))
@@ -610,7 +612,7 @@ private fun savePanelSession(
         if (detail.isNotBlank()) {
             col.addView(TextView(this).apply {
                 text = "Copy crash details"; textSize = 13f; setTextColor(Color.WHITE); gravity = Gravity.CENTER
-                setBackgroundColor(Color.rgb(40, 52, 78)); setPadding(0, dpi(12), 0, dpi(12))
+                setBackgroundColor(Color.rgb(41, 44, 36)); setPadding(0, dpi(12), 0, dpi(12))
                 setOnClickListener {
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("TIREXNET crash", "TIREXNET " + versionName() + "\n" + detail))
@@ -618,7 +620,7 @@ private fun savePanelSession(
                 }
             }, lp(MATCH, WRAP, 10))
         }
-        val sv = ScrollView(this).apply { setBackgroundColor(Color.rgb(8, 12, 24)); addView(col) }
+        val sv = ScrollView(this).apply { setBackgroundColor(Color.rgb(25, 27, 22)); addView(col) }
         setContentView(sv)
     }
 
@@ -753,7 +755,7 @@ private fun savePanelSession(
             setPadding(dpi(12), 0, 0, 0)
         }
         titles.addView(tv("TIREXNET", 18f, Palette.text, 2).apply { letterSpacing = 0.16f })
-        titles.addView(tv("PRIVATE CONNECTION", 8f, Palette.muted, 1).apply { letterSpacing = 0.18f }, lp(WRAP, WRAP, 3))
+        titles.addView(tv("PRIVATE TUNNEL", 8f, Palette.muted, 1).apply { letterSpacing = 0.18f }, lp(WRAP, WRAP, 3))
         row.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
 
         if (token.isNotBlank() || clientMode) {
@@ -849,16 +851,15 @@ private fun savePanelSession(
         scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
         frame.addView(scroll, FrameLayout.LayoutParams(MATCH, MATCH))
 
-        // Large, soft gradient globe. Tap remains a shortcut; the slide control is the main action.
+        // Large flat power ring (owner video). Tap remains a shortcut; the slide control is the main action.
         val orbSize = minOf(dpi(236), resources.displayMetrics.widthPixels - dpi(88))
-        // Put the globe directly in the vertical layout. No FrameLayout/card/halo
-        // is placed behind it, so the home screen has only the round globe itself.
+        // Put the power ring directly in the vertical layout, flat on the background.
         val o = ConnectOrb(this).apply {
             setBackgroundColor(Color.TRANSPARENT)
             background = null
             clipToOutline = false
         }
-        o.contentDescription = "Connection status globe"
+        o.contentDescription = "Connection status power ring"
         o.onToggle = { connectFromSlider() }
         orb = o
         col.addView(o, LinearLayout.LayoutParams(orbSize, orbSize).apply {
@@ -998,7 +999,7 @@ private fun savePanelSession(
             }
         }
         val handle = View(this).apply {
-            background = GradientDrawable().apply { cornerRadius = dpi(5).toFloat(); setColor(if (Palette.dark) 0xFF53647A.toInt() else 0xFFD0D2D6.toInt()) }
+            background = GradientDrawable().apply { cornerRadius = dpi(5).toFloat(); setColor(if (Palette.dark) 0xFF6B6E5E.toInt() else 0xFFD0D2D6.toInt()) }
         }
         panel.addView(handle, LinearLayout.LayoutParams(dpi(42), dpi(5)).apply { gravity = Gravity.CENTER; topMargin = dpi(3); bottomMargin = dpi(17) })
         val head = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -1051,7 +1052,7 @@ private fun savePanelSession(
             row.tag = code
             if (fastest) {
                 val icon = FrameLayout(this).apply {
-                    background = GradientDrawable().apply { cornerRadius = dpi(7).toFloat(); setColor(if (Palette.dark) 0xFF111821.toInt() else 0xFF08090B.toInt()) }
+                    background = GradientDrawable().apply { cornerRadius = dpi(7).toFloat(); setColor(if (Palette.dark) 0xFF1C1E19.toInt() else 0xFF08090B.toInt()) }
                     addView(IconView(this@MainActivity, Icon.GLOBE, Color.WHITE), FrameLayout.LayoutParams(dpi(27), dpi(27), Gravity.CENTER))
                 }
                 row.addView(icon, lp(dpi(42), dpi(42)))
@@ -1252,7 +1253,7 @@ private fun savePanelSession(
                     info.addView(tv((if (isProtected(item)) "🔒 " else "") + item.name, 14.5f, Palette.text, 1).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
                     val sub = listOf(
                         if (sel) "Selected" else "",
-                        item.panelName.ifBlank { if (item.panelId.equals("ali", true) || item.panelId.equals("alipanel", true)) "AliPanel" else "" },
+                        item.panelName.ifBlank { if (item.panelId.equals("ali", true) || item.panelId.equals("alipanel", true)) "AllPanel" else "" },
                         if (item.local) "Saved on this phone" else ""
                     ).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(" • ")
                     if (sub.isNotEmpty()) info.addView(tv(sub, 10.5f, if (sel) Palette.cyan else Palette.muted, 0), lp(MATCH, WRAP, 4))
@@ -1518,7 +1519,7 @@ private fun savePanelSession(
         val top = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         val av = tv("T", 30f, Palette.text, 2).apply {
             gravity = Gravity.CENTER
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.blue, Palette.cyan, Palette.violet)).apply {
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Palette.blue, Palette.cyan, Palette.blue)).apply {
                 shape = GradientDrawable.OVAL
             }
         }
@@ -1581,7 +1582,7 @@ addPanelStatus(
 )
 
 addPanelStatus(
-    "AliPanel · WireGuard",
+    "AllPanel · WireGuard",
     alipanelUsername,
     alipanelToken.isNotBlank()
 )
@@ -3105,7 +3106,7 @@ private fun buildLogin(): View {
         } ?: "pasarguard"
         usernameInput = field("Username", false)
         passwordInput = field("Password", true)
-        loginPanelLabel = tv("Panel: ${if (selectedLoginPanelId == "alipanel") "AliPanel · WireGuard" else "PasarGuard · Xray"}  ·  Change", 12.5f, Palette.cyan, 1).apply {
+        loginPanelLabel = tv("Panel: ${if (selectedLoginPanelId == "alipanel") "AllPanel · WireGuard" else "PasarGuard · Xray"}  ·  Change", 12.5f, Palette.cyan, 1).apply {
             gravity = Gravity.CENTER
             minHeight = dpi(46)
             background = Palette.glass(this@MainActivity, 13f, Palette.stroke, Palette.fieldFill, Palette.fieldFill)
@@ -3207,7 +3208,7 @@ private fun buildLogin(): View {
     }
 
     private fun showLoginPanelPicker() {
-        val labels = arrayOf("PasarGuard · Xray", "AliPanel · WireGuard")
+        val labels = arrayOf("PasarGuard · Xray", "AllPanel · WireGuard")
         val checked = if (selectedLoginPanelId == "alipanel") 1 else 0
         dialogBuilder().setTitle("Select subscription panel")
             .setSingleChoiceItems(labels, checked) { dialog, which ->
@@ -3821,7 +3822,7 @@ private fun buildLogin(): View {
             ConfigDetector.detect(t) == ConfigEngine.OPENVPN) return listOf(t)
 
         val lines = t.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
-        val slipSchemes = listOf("slipnet://", "slipnet-enc://", "slipnet-bundle-enc://", "tirexnet://share/", "soar://")
+        val slipSchemes = listOf("slipnet://", "slipnet-enc://", "slipnet-bundle-enc://", "tirexnet://", "soar://")
         fun isSlipStart(line: String) = slipSchemes.any { line.startsWith(it, true) }
         if (lines.firstOrNull()?.let(::isSlipStart) == true) {
             // A share URI may be wrapped over several lines by chat apps.
@@ -4666,7 +4667,7 @@ private fun buildLogin(): View {
     private fun loadServers() {
     val sessions = listOf(
         Triple("pasarguard", pasarguardToken, "PasarGuard"),
-        Triple("alipanel", alipanelToken, "AliPanel")
+        Triple("alipanel", alipanelToken, "AllPanel")
     ).filter { it.second.isNotBlank() }
 
     if (sessions.isEmpty()) {

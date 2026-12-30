@@ -37,7 +37,7 @@ class SlideConnectControl(context: Context) : View(context) {
         track.set(trackLeft, cy - radius, trackRight, cy + radius)
 
         paint.style = Paint.Style.FILL
-        paint.color = if (Palette.dark) 0xFF263449.toInt() else 0xFFECEDEF.toInt()
+        paint.color = if (Palette.dark) 0xFF292C24.toInt() else 0xFFE3E4D4.toInt()
         canvas.drawRoundRect(track, radius, radius, paint)
 
         val isConnected = state == OrbState.CONNECTED
@@ -54,13 +54,13 @@ class SlideConnectControl(context: Context) : View(context) {
         val x = if (dragging && !active) dragX.coerceIn(minX, maxX) else settled
         thumbX = x
 
-        paint.color = if (isConnected) Palette.mint else if (Palette.dark) 0xFFF9FBFF.toInt() else 0xFF050505.toInt()
+        paint.color = if (isConnected) Palette.mint else Palette.blue
         canvas.drawCircle(x, cy, thumbRadius, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = d(2.6f)
         paint.strokeCap = Paint.Cap.ROUND
         paint.strokeJoin = Paint.Join.ROUND
-        paint.color = if (isConnected) 0xFFFFFFFF.toInt() else if (Palette.dark) 0xFF111A29.toInt() else 0xFFFFFFFF.toInt()
+        paint.color = 0xFFF5F0E2.toInt()
         val arrow = Path().apply {
             if (isConnected) {
                 moveTo(x + d(7f), cy - d(8f)); lineTo(x - d(2f), cy); lineTo(x + d(7f), cy + d(8f))
@@ -79,14 +79,14 @@ class SlideConnectControl(context: Context) : View(context) {
             OrbState.CONNECTING -> "Connecting…"
             OrbState.DISCONNECTING -> "Disconnecting…"
         }
-        paint.color = if (Palette.dark) 0xFFE7EDF6.toInt() else 0xFF25272B.toInt()
+        paint.color = if (Palette.dark) 0xFFF5F0E2.toInt() else 0xFF26281F.toInt()
         paint.textSize = d(13f)
         paint.typeface = android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.NORMAL)
         paint.textAlign = Paint.Align.CENTER
         canvas.drawText(label, (track.left + track.right) / 2f + if (isConnected) -d(8f) else d(8f), cy + d(4.5f), paint)
 
-        // Separate round settings button at the right, matching Psiphon's layout.
-        paint.color = if (Palette.dark) 0xFF111D30.toInt() else 0xFF050505.toInt()
+        // Separate round settings button at the right.
+        paint.color = Palette.blue
         canvas.drawCircle(gearCenter, cy, radius, paint)
         paint.color = 0xFFFFFFFF.toInt()
         paint.style = Paint.Style.STROKE

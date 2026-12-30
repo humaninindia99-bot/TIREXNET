@@ -44,7 +44,7 @@ class AmbientBackground(ctx: Context) : View(ctx) {
         val m = min(w, h).toFloat()
         for (b in blobs) {
             val r = m * b.size
-            b.shader = RadialGradient(0f, 0f, r, Palette.withAlpha(b.color, 38), Color.TRANSPARENT, Shader.TileMode.CLAMP)
+            b.shader = RadialGradient(0f, 0f, r, Palette.withAlpha(b.color, 22), Color.TRANSPARENT, Shader.TileMode.CLAMP)
         }
     }
 

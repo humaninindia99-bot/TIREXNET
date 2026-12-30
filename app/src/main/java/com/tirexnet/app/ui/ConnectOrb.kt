@@ -5,9 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.RadialGradient
 import android.graphics.RectF
-import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
 import android.view.animation.DecelerateInterpolator
@@ -16,7 +14,7 @@ import kotlin.math.sin
 
 enum class OrbState { DISCONNECTED, CONNECTING, CONNECTED, DISCONNECTING, FAILED, PERMISSION }
 
-/** A soft, Psiphon-inspired gradient globe used as the main connection visual. */
+/** Flat burgundy power ring with tick marks, reconstructed from the owner video. */
 class ConnectOrb(ctx: Context) : View(ctx) {
     var onToggle: (() -> Unit)? = null
 
@@ -47,12 +45,11 @@ class ConnectOrb(ctx: Context) : View(ctx) {
         }
     }
 
-    private fun colors(): IntArray = when (state) {
-        OrbState.CONNECTED -> intArrayOf(Color.rgb(159, 213, 204), Color.rgb(194, 213, 230), Color.rgb(181, 190, 222))
-        OrbState.CONNECTING -> intArrayOf(Color.rgb(167, 193, 228), Color.rgb(224, 199, 204), Color.rgb(246, 183, 126))
-        OrbState.DISCONNECTING -> intArrayOf(Color.rgb(179, 195, 225), Color.rgb(218, 202, 211), Color.rgb(239, 190, 150))
-        OrbState.FAILED, OrbState.PERMISSION -> intArrayOf(Color.rgb(194, 184, 207), Color.rgb(228, 188, 182), Color.rgb(238, 169, 151))
-        OrbState.DISCONNECTED -> intArrayOf(Color.rgb(177, 190, 222), Color.rgb(218, 202, 210), Color.rgb(247, 181, 119))
+    private fun ringColor(): Int = when (state) {
+        OrbState.CONNECTED -> Palette.mint
+        OrbState.CONNECTING, OrbState.DISCONNECTING -> Palette.amber
+        OrbState.FAILED, OrbState.PERMISSION -> Palette.red
+        OrbState.DISCONNECTED -> Palette.cyan
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -63,52 +60,56 @@ class ConnectOrb(ctx: Context) : View(ctx) {
         val cx = width / 2f
         val cy = height / 2f
         val breathe = 1f + 0.012f * sin(pulse * Math.PI * 2.0).toFloat()
+        val accent = ringColor()
 
         canvas.save()
         canvas.translate(cx, cy)
         canvas.scale(breathe, breathe)
 
-        // Warm/cool ambient halo, deliberately very soft on the light theme.
-        paint.shader = RadialGradient(
-            0f, radius * 0.13f, radius * 1.8f,
-            intArrayOf(Color.argb(40, 242, 174, 113), Color.argb(20, 153, 181, 226), Color.TRANSPARENT),
-            floatArrayOf(0.25f, 0.62f, 1f), Shader.TileMode.CLAMP
-        )
-        paint.style = Paint.Style.FILL
-        canvas.drawCircle(0f, 0f, radius * 1.8f, paint)
-
-        // Main pastel sphere: cool lavender at the top-right, warm orange at the lower-left.
-        val stop = colors()
-        paint.shader = RadialGradient(
-            radius * 0.50f, -radius * 0.54f, radius * 1.95f,
-            intArrayOf(stop[0], stop[1], stop[2], Color.rgb(238, 206, 185)),
-            floatArrayOf(0f, 0.47f, 0.79f, 1f), Shader.TileMode.CLAMP
-        )
-        oval.set(-radius, -radius, radius, radius)
-        canvas.drawOval(oval, paint)
-
-        // Very faint edge light gives the sphere depth without the old technical/radar rings.
-        paint.shader = RadialGradient(
-            -radius * 0.30f, -radius * 0.38f, radius * 1.25f,
-            intArrayOf(Color.argb(80, 255, 255, 255), Color.argb(0, 255, 255, 255)),
-            floatArrayOf(0f, 1f), Shader.TileMode.CLAMP
-        )
-        canvas.drawOval(oval, paint)
-
-        // Connection activity is communicated through a subtle rim rather than a large power glyph.
-        if (state == OrbState.CONNECTING || state == OrbState.DISCONNECTING) {
-            paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dpf(2.2f)
-            paint.color = Color.argb(100, 54, 125, 204)
-            canvas.drawOval(oval, paint)
-        } else if (state == OrbState.CONNECTED) {
-            paint.shader = null
-            paint.style = Paint.Style.STROKE
-            paint.strokeWidth = dpf(2f)
-            paint.color = Color.argb(105, 35, 159, 120)
-            canvas.drawOval(oval, paint)
+        // Tick marks around the ring, as in the owner's app.
+        paint.shader = null
+        paint.style = Paint.Style.STROKE
+        paint.strokeCap = Paint.Cap.ROUND
+        for (i in 0 until 48) {
+            val a = Math.toRadians(i * 7.5 - 90.0)
+            val major = i % 4 == 0
+            val r1 = radius * 1.10f
+            val r2 = radius * if (major) 1.20f else 1.155f
+            paint.strokeWidth = dpf(if (major) 2.4f else 1.4f)
+            paint.color = Palette.withAlpha(accent, if (major) 190 else 90)
+            canvas.drawLine(
+                (r1 * kotlin.math.cos(a)).toFloat(), (r1 * kotlin.math.sin(a)).toFloat(),
+                (r2 * kotlin.math.cos(a)).toFloat(), (r2 * kotlin.math.sin(a)).toFloat(), paint
+            )
         }
+
+        // Flat inner disc (bordered card surface, no pastel sphere).
+        paint.style = Paint.Style.FILL
+        paint.color = Palette.glassTop
+        canvas.drawCircle(0f, 0f, radius, paint)
+
+        // Power ring: full track + state arc.
+        oval.set(-radius, -radius, radius, radius)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = dpf(7f)
+        paint.color = Palette.withAlpha(Palette.muted, 70)
+        canvas.drawOval(oval, paint)
+        val sweep = when (state) {
+            OrbState.CONNECTED -> 360f
+            OrbState.CONNECTING, OrbState.DISCONNECTING -> 140f + 160f * pulse
+            OrbState.FAILED, OrbState.PERMISSION -> 90f
+            OrbState.DISCONNECTED -> 300f
+        }
+        paint.color = accent
+        canvas.drawArc(oval, -90f, sweep, false, paint)
+
+        // Power glyph in the centre.
+        paint.strokeWidth = dpf(6f)
+        paint.color = if (state == OrbState.CONNECTED) Palette.mint else Palette.text
+        val gr = radius * 0.42f
+        oval.set(-gr, -gr, gr, gr)
+        canvas.drawArc(oval, -55f, 290f, false, paint)
+        canvas.drawLine(0f, -radius * 0.58f, 0f, -radius * 0.10f, paint)
 
         canvas.restore()
         paint.shader = null

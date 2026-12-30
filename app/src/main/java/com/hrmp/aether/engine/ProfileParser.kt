@@ -57,8 +57,9 @@ object ProfileParser {
                     port = 53
                 }
                 engine == ConfigEngine.TIREXNET_DNS -> {
-                    name = "TIREXNET DNS"
-                    host = runCatching { tirexnet.dns.TirexNetDnsEngine.parseUri(raw).domain }.getOrDefault("")
+                    val cfg = runCatching { tirexnet.dns.TirexNetDnsEngine.parseUri(raw) }.getOrNull()
+                    name = cfg?.name.orEmpty().ifBlank { "TIREXNET DNS" }
+                    host = cfg?.domain.orEmpty()
                     port = 53
                 }
                 engine == ConfigEngine.DNS_CHANGER -> {

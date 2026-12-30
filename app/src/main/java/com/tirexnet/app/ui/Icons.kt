@@ -216,14 +216,14 @@ class IconView(ctx: Context, var icon: Icon, var tint: Int = Palette.ice, privat
     }
 }
 
-/** Static brand emblem: gradient hexagon with a stylised T. */
+/** Static brand emblem: burgundy hexagon with a cream T (owner video logo). */
 class BrandMark(ctx: Context) : View(ctx) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val hex = Path()
     private var sweep: SweepGradient? = null
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
-        sweep = SweepGradient(w / 2f, h / 2f, intArrayOf(Palette.cyan, Palette.violet, Palette.blue, Palette.cyan), null)
+        sweep = SweepGradient(w / 2f, h / 2f, intArrayOf(Palette.cyan, Palette.blue, Palette.cyan, Palette.cyan), null)
         val r = min(w, h) / 2f - dpf(2f)
         hex.reset()
         for (i in 0 until 6) {
@@ -236,15 +236,15 @@ class BrandMark(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         val cx = width / 2f; val cy = height / 2f; val r = min(width, height) / 2f
-        p.style = Paint.Style.FILL; p.shader = null; p.color = Color.argb(150, 6, 14, 34)
+        p.style = Paint.Style.FILL; p.shader = null; p.color = Color.rgb(142, 31, 71)
         c.drawPath(hex, p)
         p.style = Paint.Style.STROKE; p.shader = sweep; p.strokeWidth = dpf(2.2f); p.strokeJoin = Paint.Join.ROUND
         c.drawPath(hex, p)
         p.shader = null; p.strokeCap = Paint.Cap.ROUND; p.strokeWidth = r * 0.17f
-        p.color = Palette.withAlpha(Palette.cyan, 70); p.strokeWidth = r * 0.34f
+        p.color = Palette.withAlpha(Palette.cyan, 90); p.strokeWidth = r * 0.34f
         c.drawLine(cx - r * .38f, cy - r * .3f, cx + r * .38f, cy - r * .3f, p)
         c.drawLine(cx, cy - r * .3f, cx, cy + r * .42f, p)
-        p.strokeWidth = r * 0.16f; p.color = Palette.text
+        p.strokeWidth = r * 0.16f; p.color = Color.rgb(245, 240, 226)
         c.drawLine(cx - r * .38f, cy - r * .3f, cx + r * .38f, cy - r * .3f, p)
         c.drawLine(cx, cy - r * .3f, cx, cy + r * .42f, p)
     }

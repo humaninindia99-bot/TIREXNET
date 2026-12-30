@@ -149,8 +149,8 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
                     context,
                     16f,
                     Palette.strokeActive,
-                    Color.argb(35, 0, 224, 255),
-                    Color.argb(18, 48, 118, 255)
+                    Color.argb(46, 217, 79, 122),
+                    Color.argb(30, 142, 31, 71)
                 )
             } else {
                 null
