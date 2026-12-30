@@ -243,7 +243,7 @@ namespace TIREXNET.UI
             var profile = AppServices.Profiles.Selected;
             if (profile == null)
             {
-                Dialogs.Error(OwnerOrNull, "Add or select a profile first (see the Profiles page).");
+                Dialogs.Error(OwnerOrNull, "Add or select a profile first (see the Servers page).");
                 return;
             }
             var settings = AppServices.Settings.Current;
@@ -308,7 +308,7 @@ namespace TIREXNET.UI
                     break;
                 default:
                     headline = "Start your connection"; label = "CONNECT"; chip = "OFFLINE"; chipBrush = "MutedBrush";
-                    detail = selected == null ? "Add or select a server to begin." : $"Press the orb to connect through {selected.Name}.";
+                    detail = selected == null ? "Add or select a server to begin." : $"Slide to turn on through {selected.Name}.";
                     break;
             }
             StatusText.Text = headline;
@@ -347,34 +347,24 @@ namespace TIREXNET.UI
             _lastUiState = st;
         }
 
-        /// <summary>Pastel sphere colours per state (ConnectOrb.kt), warm/cool halo, rim, spinner and halo pulse while busy.</summary>
+        /// <summary>Android power ring: flat black-olive disc, burgundy/pink ring per state, no pastel orb.</summary>
         private void ApplyOrb(ConnectionState st)
         {
-            System.Windows.Media.Color c1, c2, c3, rim, halo;
+            System.Windows.Media.Color body, rim, halo;
             switch (st)
             {
                 case ConnectionState.Connected:
-                    c1 = Rgb(159, 213, 204); c2 = Rgb(194, 213, 230); c3 = Rgb(181, 190, 222);
-                    rim = Rgb(35, 159, 120, 105); halo = Rgb(52, 202, 151, 90); break;
+                    body = Rgb(34, 38, 28); rim = Rgb(168, 181, 107); halo = Rgb(168, 181, 107, 70); break;
                 case ConnectionState.Connecting:
-                    c1 = Rgb(167, 193, 228); c2 = Rgb(224, 199, 204); c3 = Rgb(246, 183, 126);
-                    rim = Rgb(54, 125, 204, 100); halo = Rgb(55, 151, 244, 90); break;
+                    body = Rgb(41, 44, 36); rim = Rgb(217, 79, 122); halo = Rgb(142, 31, 71, 80); break;
                 case ConnectionState.Disconnecting:
-                    c1 = Rgb(179, 195, 225); c2 = Rgb(218, 202, 211); c3 = Rgb(239, 190, 150);
-                    rim = Rgb(54, 125, 204, 70); halo = Rgb(157, 207, 250, 80); break;
+                    body = Rgb(41, 44, 36); rim = Rgb(232, 160, 180); halo = Rgb(142, 31, 71, 60); break;
                 case ConnectionState.Error:
-                    c1 = Rgb(194, 184, 207); c2 = Rgb(228, 188, 182); c3 = Rgb(238, 169, 151);
-                    rim = Rgb(244, 105, 119, 130); halo = Rgb(244, 105, 119, 80); break;
+                    body = Rgb(47, 36, 35); rim = Rgb(229, 72, 77); halo = Rgb(229, 72, 77, 70); break;
                 default:
-                    c1 = Rgb(177, 190, 222); c2 = Rgb(218, 202, 210); c3 = Rgb(247, 181, 119);
-                    rim = Rgb(255, 255, 255, 60); halo = Rgb(247, 181, 119, 70); break;
+                    body = Rgb(28, 30, 25); rim = Rgb(217, 79, 122); halo = Rgb(142, 31, 71, 55); break;
             }
-            var body = new RadialGradientBrush { GradientOrigin = new System.Windows.Point(0.35, 0.3), Center = new System.Windows.Point(0.45, 0.45), RadiusX = 0.72, RadiusY = 0.72 };
-            body.GradientStops.Add(new GradientStop(c1, 0.0));
-            body.GradientStops.Add(new GradientStop(c2, 0.5));
-            body.GradientStops.Add(new GradientStop(c3, 0.85));
-            body.GradientStops.Add(new GradientStop(Rgb(238, 206, 185), 1.0));
-            OrbBody.Fill = body;
+            OrbBody.Fill = new SolidColorBrush(body);
             OrbRim.Stroke = new SolidColorBrush(rim);
             var glow = new RadialGradientBrush();
             glow.GradientStops.Add(new GradientStop(halo, 0.0));
@@ -396,6 +386,9 @@ namespace TIREXNET.UI
                 OrbHalo.BeginAnimation(OpacityProperty, null);
                 OrbHalo.Opacity = 1;
                 OrbSpinner.Visibility = Visibility.Collapsed;
+                // Android tick ring stays visible around the power button.
+                OrbSpinner.Stroke = new SolidColorBrush(System.Windows.Media.Color.FromArgb(150, rim.R, rim.G, rim.B));
+                OrbSpinner.Visibility = Visibility.Visible;
             }
             if (_lastUiState != st)
                 OrbBody.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1, TimeSpan.FromMilliseconds(320)));
@@ -509,7 +502,7 @@ namespace TIREXNET.UI
                 SelectedBadgeText.Text = selected?.ProtocolCode ?? "—";
                 DashEmptyHint.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
                 ProfilesEmptyHint.Visibility = all.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-                SelectedInfo.Text = selected == null ? "Add one on the Profiles page." : selected.Summary;
+                SelectedInfo.Text = selected == null ? "Add one on the Servers page." : selected.Summary;
                 ProfileDetail.Text = selected == null ? "" : FormatProfileDetail(selected);
                 UpdateModeHint();
             }

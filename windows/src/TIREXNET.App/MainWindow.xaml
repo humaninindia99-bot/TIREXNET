@@ -29,15 +29,15 @@
     <Grid IsHitTestVisible="False" ClipToBounds="True">
       <Grid.Background>
         <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-          <GradientStop Color="#0A1D34" Offset="0" />
-          <GradientStop Color="#071120" Offset="1" />
+          <GradientStop Color="#1C1E19" Offset="0" />
+          <GradientStop Color="#191B16" Offset="1" />
         </LinearGradientBrush>
       </Grid.Background>
       <Ellipse Width="620" Height="620" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="-160,-200,0,0">
         <Ellipse.Fill>
           <RadialGradientBrush>
-            <GradientStop Color="#3837A0F4" Offset="0" />
-            <GradientStop Color="#0037A0F4" Offset="1" />
+            <GradientStop Color="#148E1F47" Offset="0" />
+            <GradientStop Color="#008E1F47" Offset="1" />
           </RadialGradientBrush>
         </Ellipse.Fill>
         <Ellipse.RenderTransform><TranslateTransform x:Name="Blob1T" /></Ellipse.RenderTransform>
@@ -45,8 +45,8 @@
       <Ellipse Width="700" Height="700" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-220,-260">
         <Ellipse.Fill>
           <RadialGradientBrush>
-            <GradientStop Color="#38697ECD" Offset="0" />
-            <GradientStop Color="#00697ECD" Offset="1" />
+            <GradientStop Color="#14A8B56B" Offset="0" />
+            <GradientStop Color="#00A8B56B" Offset="1" />
           </RadialGradientBrush>
         </Ellipse.Fill>
         <Ellipse.RenderTransform><TranslateTransform x:Name="Blob2T" /></Ellipse.RenderTransform>
@@ -54,8 +54,8 @@
       <Ellipse Width="520" Height="520" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,-120,120,0">
         <Ellipse.Fill>
           <RadialGradientBrush>
-            <GradientStop Color="#382B7BE1" Offset="0" />
-            <GradientStop Color="#002B7BE1" Offset="1" />
+            <GradientStop Color="#148E1F47" Offset="0" />
+            <GradientStop Color="#008E1F47" Offset="1" />
           </RadialGradientBrush>
         </Ellipse.Fill>
         <Ellipse.RenderTransform><TranslateTransform x:Name="Blob3T" /></Ellipse.RenderTransform>
@@ -78,16 +78,16 @@
                 <Ellipse>
                   <Ellipse.Fill>
                     <RadialGradientBrush GradientOrigin="0.35,0.3">
-                      <GradientStop Color="#9FD5CC" Offset="0" />
-                      <GradientStop Color="#B1BEDE" Offset="0.7" />
-                      <GradientStop Color="#EECEB9" Offset="1" />
+                      <GradientStop Color="#D94F7A" Offset="0" />
+                      <GradientStop Color="#8E1F47" Offset="0.7" />
+                      <GradientStop Color="#5E122E" Offset="1" />
                     </RadialGradientBrush>
                   </Ellipse.Fill>
                 </Ellipse>
               </Grid>
               <TextBlock Text="TIREXNET" FontSize="21" FontWeight="Bold" Foreground="{StaticResource TextBrush}" Margin="10,0,0,0" VerticalAlignment="Center" />
             </StackPanel>
-            <TextBlock Text="Windows edition" Style="{StaticResource Caption}" Margin="40,2,0,0" />
+            <TextBlock Text="PRIVATE TUNNEL" Style="{StaticResource Caption}" Margin="40,2,0,0" />
           </StackPanel>
 
           <StackPanel DockPanel.Dock="Bottom">
@@ -102,9 +102,9 @@
           </StackPanel>
 
           <StackPanel>
-            <RadioButton x:Name="NavDashboard" Content="Dashboard" Style="{StaticResource NavButton}" GroupName="nav" IsChecked="True" Checked="OnNavChecked" Tag="Dashboard" local:Ico.Data="M3,11 L12,3 L21,11 M5,9.5 V20 H19 V9.5" />
-            <RadioButton x:Name="NavProfiles" Content="Profiles" Style="{StaticResource NavButton}" GroupName="nav" Checked="OnNavChecked" Tag="Profiles" local:Ico.Data="M4,5 H20 V10 H4 Z M4,14 H20 V19 H4 Z M7,7.5 H7.01 M7,16.5 H7.01" />
-            <RadioButton x:Name="NavAccount" Content="Account" Style="{StaticResource NavButton}" GroupName="nav" Checked="OnNavChecked" Tag="Account" local:Ico.Data="M12,11 A4,4 0 1 0 12,3 A4,4 0 1 0 12,11 M4,21 C4,16.5 8,14 12,14 C16,14 20,16.5 20,21" />
+            <RadioButton x:Name="NavDashboard" Content="Home" Style="{StaticResource NavButton}" GroupName="nav" IsChecked="True" Checked="OnNavChecked" Tag="Dashboard" local:Ico.Data="M3,11 L12,3 L21,11 M5,9.5 V20 H19 V9.5" />
+            <RadioButton x:Name="NavProfiles" Content="Servers" Style="{StaticResource NavButton}" GroupName="nav" Checked="OnNavChecked" Tag="Profiles" local:Ico.Data="M4,5 H20 V10 H4 Z M4,14 H20 V19 H4 Z M7,7.5 H7.01 M7,16.5 H7.01" />
+            <RadioButton x:Name="NavAccount" Content="Profile" Style="{StaticResource NavButton}" GroupName="nav" Checked="OnNavChecked" Tag="Account" local:Ico.Data="M12,11 A4,4 0 1 0 12,3 A4,4 0 1 0 12,11 M4,21 C4,16.5 8,14 12,14 C16,14 20,16.5 20,21" />
             <RadioButton x:Name="NavSettings" Content="Settings" Style="{StaticResource NavButton}" GroupName="nav" Checked="OnNavChecked" Tag="Settings" local:Ico.Data="M12,15 A3,3 0 1 0 12,9 A3,3 0 1 0 12,15 M12,2 V5 M12,19 V22 M2,12 H5 M19,12 H22 M5,5 L7,7 M17,17 L19,19 M5,19 L7,17 M17,7 L19,5" />
             <RadioButton x:Name="NavLogs" Content="Logs &amp; diagnostics" Style="{StaticResource NavButton}" GroupName="nav" Checked="OnNavChecked" Tag="Logs" local:Ico.Data="M5,20 V11 M12,20 V4 M19,20 V14" />
           </StackPanel>
@@ -131,7 +131,7 @@
               <TextBlock x:Name="StatusChipText" Text="OFFLINE" FontSize="11" FontWeight="Bold" Foreground="{StaticResource MutedBrush}" />
             </Border>
 
-            <!-- connect orb (visual identity of ConnectOrb.kt: pastel sphere, warm/cool halo, breathing pulse) -->
+            <!-- power ring (Android app: flat dark ring, burgundy power, tick spinner) -->
             <Grid x:Name="OrbRoot" Width="230" Height="230" Margin="0,20,0,18" HorizontalAlignment="Center" RenderTransformOrigin="0.5,0.5">
               <Grid.RenderTransform><ScaleTransform x:Name="OrbHover" ScaleX="1" ScaleY="1" /></Grid.RenderTransform>
               <Grid RenderTransformOrigin="0.5,0.5">
@@ -139,7 +139,7 @@
                 <Ellipse x:Name="OrbHalo" Margin="-6" />
                 <Ellipse x:Name="OrbBody" Width="180" Height="180" />
                 <Ellipse x:Name="OrbRim" Width="180" Height="180" StrokeThickness="3" Fill="Transparent" />
-                <Ellipse x:Name="OrbSpinner" Width="204" Height="204" Fill="Transparent" StrokeThickness="3" StrokeDashArray="5 9"
+                <Ellipse x:Name="OrbSpinner" Width="204" Height="204" Fill="Transparent" StrokeThickness="3" StrokeDashArray="1.2 4.2"
                          StrokeStartLineCap="Round" StrokeEndLineCap="Round" Stroke="{StaticResource CyanBrush}" Visibility="Collapsed" RenderTransformOrigin="0.5,0.5">
                   <Ellipse.RenderTransform><RotateTransform x:Name="SpinRot" /></Ellipse.RenderTransform>
                 </Ellipse>
@@ -155,7 +155,7 @@
             </Grid>
 
             <TextBlock x:Name="StatusText" Text="Start your connection" FontSize="32" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{StaticResource TextBrush}" />
-            <TextBlock x:Name="StatusDetail" Text="Select a server and press the orb." TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460" Margin="0,8,0,0" FontSize="13" Foreground="{StaticResource MutedBrush}" />
+            <TextBlock x:Name="StatusDetail" Text="Select a server and slide to turn on." TextWrapping="Wrap" TextAlignment="Center" MaxWidth="460" Margin="0,8,0,0" FontSize="13" Foreground="{StaticResource MutedBrush}" />
             <TextBlock x:Name="HeroTimer" Text="00:00:00" FontFamily="Consolas" FontSize="22" Foreground="{StaticResource CyanBrush}" HorizontalAlignment="Center" Margin="0,10,0,0" Visibility="Collapsed" />
 
             <!-- Proxy / VPN -->
@@ -193,7 +193,7 @@
             <Border Style="{StaticResource GlassCard}">
               <DockPanel>
                 <TextBlock DockPanel.Dock="Top" Text="SERVERS" Style="{StaticResource Overline}" Margin="0,0,0,8" />
-                <TextBlock x:Name="DashEmptyHint" DockPanel.Dock="Bottom" Text="No servers yet. Add one on the Profiles page or sign in on the Account page." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
+                <TextBlock x:Name="DashEmptyHint" DockPanel.Dock="Bottom" Text="No servers yet. Add one on the Servers page or sign in on the Profile page." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
                 <ListBox x:Name="DashProfileList" ItemTemplate="{StaticResource ProfileTemplate}" SelectionChanged="OnDashSelectionChanged" />
               </DockPanel>
             </Border>
@@ -236,7 +236,7 @@
             <RowDefinition Height="*" />
             <RowDefinition Height="Auto" />
           </Grid.RowDefinitions>
-          <TextBlock Text="Profiles" Style="{StaticResource PageTitle}" />
+          <TextBlock Text="Servers" Style="{StaticResource PageTitle}" />
           <WrapPanel Grid.Row="1" Margin="0,14,0,8">
             <Button Content="Paste from clipboard" Style="{StaticResource NeonButton}" Click="OnImportClipboard" />
             <Button Content="Add link…" Style="{StaticResource GhostButton}" Click="OnImportUri" />
@@ -252,7 +252,7 @@
           <Border Grid.Row="2" Style="{StaticResource GlassCard}">
             <Grid>
               <ListBox x:Name="ProfilesList" ItemTemplate="{StaticResource ProfileTemplate}" SelectionChanged="OnProfilesSelectionChanged" />
-              <TextBlock x:Name="ProfilesEmptyHint" Text="No profiles yet. Paste a vless://, vmess://, trojan://, ss:// or slipnet:// link, import a WireGuard / AmneziaWG .conf, OpenVPN .ovpn or Xray JSON file, or sign in on the Account page."
+              <TextBlock x:Name="ProfilesEmptyHint" Text="No profiles yet. Paste a vless://, vmess://, trojan://, ss:// or slipnet:// link, import a WireGuard / AmneziaWG .conf, OpenVPN .ovpn or Xray JSON file, or sign in on the Profile page."
                          Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
             </Grid>
           </Border>
@@ -262,7 +262,7 @@
         <!-- Account -->
         <ScrollViewer x:Name="PageAccount" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
           <StackPanel MaxWidth="580" HorizontalAlignment="Left">
-            <TextBlock Text="Account" Style="{StaticResource PageTitle}" />
+            <TextBlock Text="Profile" Style="{StaticResource PageTitle}" />
             <TextBlock Text="Sign in to your TIREXNET subscription to load your servers automatically." Style="{StaticResource Caption}" Margin="0,4,0,16" TextWrapping="Wrap" />
             <Border Style="{StaticResource GlassCard}">
               <StackPanel>
