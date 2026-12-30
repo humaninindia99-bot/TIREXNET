@@ -15,8 +15,8 @@
   #define Arch "x64"
 #endif
 #if Arch == "x64"
-  #define ArchAllowed "x64"
-  #define Arch64BitMode "x64"
+  #define ArchAllowed "x64compatible"
+  #define Arch64BitMode "x64compatible"
 #elif Arch == "arm64"
   #define ArchAllowed "arm64"
   #define Arch64BitMode "arm64"

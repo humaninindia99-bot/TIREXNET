@@ -57,23 +57,25 @@ function Expand-Msi([string]$Msi, [string]$OutDir, [string]$Label) {
   $lessmsi = Get-Command lessmsi.exe -ErrorAction SilentlyContinue
   if (-not $lessmsi) {
     Write-Host "Installing lessmsi (MSI extractor for cross-architecture packages)..."
-    choco install lessmsi --no-progress -y
+    foreach ($try in 1..3) { choco install lessmsi --no-progress -y; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Seconds 10 }
     if ($LASTEXITCODE -ne 0) { throw "Installing lessmsi failed (choco exit code $LASTEXITCODE)." }
-    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $env:Path = $env:Path + ';C:\ProgramData\chocolatey\bin'
     $lessmsi = Get-Command lessmsi.exe -ErrorAction SilentlyContinue
     if (-not $lessmsi) {
-      $candidate = 'C:\ProgramData\chocolatey\lib\lessmsi\tools\lessmsi.exe'
-      if (Test-Path $candidate) { $lessmsi = Get-Item $candidate }
+      $cand = Get-ChildItem 'C:\ProgramData\chocolatey' -Recurse -Filter 'lessmsi.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($cand) { $lessmsi = $cand }
     }
     if (-not $lessmsi) { throw 'lessmsi.exe was not found after installation.' }
   }
   $lessmsiPath = if ($lessmsi.Source) { $lessmsi.Source } else { $lessmsi.FullName }
-  & $lessmsiPath x $Msi $OutDir
+  & $lessmsiPath x $Msi ($OutDir.TrimEnd('\') + '\')
+  $extracted = @(Get-ChildItem $OutDir -Recurse -File -ErrorAction SilentlyContinue)
+  if ($extracted.Count -eq 0) { throw "lessmsi extracted no files from $Label MSI." }
   if ($LASTEXITCODE -ne 0) { throw "Extracting the $Label MSI with lessmsi failed (exit code $LASTEXITCODE)." }
 }
 
 
-function Get-Remote([string]$Url, [string]$Out) {
+function Get-Remote([string]$Url, [string]$Out, [int]$MinBytes = 1024) {
   Write-Host "Downloading $Url"
   $maxAttempts = 8
   $delaySec = 5
@@ -82,7 +84,7 @@ function Get-Remote([string]$Url, [string]$Out) {
     try {
       if (Test-Path $Out) { Remove-Item -Force $Out -ErrorAction SilentlyContinue }
       Invoke-WebRequest -Uri $Url -OutFile $Out -UseBasicParsing -TimeoutSec 180
-      if ((Test-Path $Out) -and ((Get-Item $Out).Length -ge 1024)) {
+      if ((Test-Path $Out) -and ((Get-Item $Out).Length -ge $MinBytes)) {
         Write-Host "Download OK (attempt $attempt): $((Get-Item $Out).Length) bytes"
         return
       }
@@ -141,7 +143,7 @@ Get-Remote "$xBase/$xAsset" $xZip
 $xDgst = Join-Path $work ($xAsset + '.dgst')
 $xUp = ''
 try {
-  Get-Remote "$xBase/$xAsset.dgst" $xDgst
+  Get-Remote "$xBase/$xAsset.dgst" $xDgst 64
   $m = [regex]::Match((Get-Content $xDgst -Raw), 'SHA2-256=\s*([0-9a-fA-F]{64})')
   if ($m.Success) { $xUp = $m.Groups[1].Value }
 } catch { Write-Warning "No upstream digest for Xray: $_" }

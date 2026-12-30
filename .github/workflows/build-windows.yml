@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: tirexnet-windows-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build:
@@ -90,7 +90,10 @@ jobs:
       - name: Restore (${{ matrix.rid }})
         shell: pwsh
         working-directory: windows
-        run: dotnet restore TIREXNET.sln -r ${{ matrix.rid }}
+        run: |
+          dotnet restore src/TIREXNET.App/TIREXNET.App.csproj -r ${{ matrix.rid }}
+          if ($LASTEXITCODE -ne 0) { throw 'App restore failed.' }
+          if ('${{ matrix.arch }}' -eq 'x64') { dotnet restore tests/TIREXNET.Tests/TIREXNET.Tests.csproj -r win-x64; if ($LASTEXITCODE -ne 0) { throw 'Tests restore failed.' } }
 
       - name: Build Core library (Release, ${{ matrix.rid }})
         shell: pwsh
@@ -135,7 +138,7 @@ jobs:
         shell: pwsh
         working-directory: windows
         run: |
-          dotnet test tests/TIREXNET.Tests/TIREXNET.Tests.csproj -c Release --no-restore --logger "trx;LogFileName=tests.trx" --results-directory ../test-results
+          dotnet test tests/TIREXNET.Tests/TIREXNET.Tests.csproj -c Release -r win-x64 --no-restore --logger "trx;LogFileName=tests.trx" --results-directory ../test-results
           if ($LASTEXITCODE -ne 0) { throw "Tests failed (exit code $LASTEXITCODE)." }
 
       # Test results are uploaded as their own artifact at the end of
@@ -175,7 +178,8 @@ jobs:
             'engines/masterdns/masterdnsvpn-client.exe',
             'engines/cottendns/cottendns-client.exe',
             'engines/stormdns/stormdns-client.exe',
-            'engines/snispf/snispf.exe',
+            'engines/snispf/snispf.exe', 'engines/amneziawg/amneziawg.exe',
+            'engines/openvpn/openvpn.exe',
             'THIRD_PARTY_NOTICES.md'
           )
           # MHRV is mandatory on x64 (official release). On x86/arm64 it is
@@ -274,8 +278,8 @@ jobs:
           if (-not $un) { throw 'Uninstaller not found.' }
           $u = Start-Process $un.FullName -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
           if ($u.ExitCode -ne 0) { throw "Silent uninstall failed with exit code $($u.ExitCode)" }
-          Start-Sleep -Seconds 3
-          if (Test-Path (Join-Path $dir 'TIREXNET.exe')) { throw 'TIREXNET.exe still present after uninstall.' }
+          $gone=$false; foreach ($i in 1..30) { if (-not (Test-Path (Join-Path $dir 'TIREXNET.exe'))) { $gone=$true; break }; Start-Sleep -Seconds 2 }
+          if (-not $gone) { throw 'TIREXNET.exe still present after uninstall.' }
           Write-Host 'Installer smoke test passed (install + clean uninstall).'
 
       - name: Checksums
@@ -309,20 +313,22 @@ jobs:
       - name: Upload Windows ${{ matrix.arch }} artifact
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: TIREXNET-WINDOWS-${{ matrix.arch }}
           path: dist/out/*
           if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
+          retention-days: 3
+          compression-level: 6
 
       - name: Upload Windows test results artifact
         if: always() && matrix.arch == 'x64'
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: TIREXNET-WINDOWS-TEST-RESULTS
           path: test-results/*.trx
           if-no-files-found: warn
-          retention-days: 7
+          retention-days: 3
 
   universal:
     # Universal/portable bundle: one zip containing the x86, x64 and arm64
@@ -335,7 +341,7 @@ jobs:
     # run honestly if any architecture is missing (nothing silently lost).
     if: always() && !cancelled()
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - name: Download x64 artifact
         continue-on-error: true
@@ -403,13 +409,14 @@ jobs:
       - name: Upload universal bundle artifact
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: TIREXNET-WINDOWS-UNIVERSAL
           path: |
             TIREXNET-Windows-Universal-Portable.zip
             SHA256SUMS-universal.txt
           if-no-files-found: error
-          retention-days: 7
-          compression-level: 0
+          retention-days: 3
+          compression-level: 6
 
       - name: Verify all Windows architectures built (x86 + x64 + arm64 + universal)
         if: always() && !cancelled()
