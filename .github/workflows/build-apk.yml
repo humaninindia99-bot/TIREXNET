@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: tirexnet-android-${{ github.ref }}
@@ -1108,10 +1108,10 @@ jobs:
           done
           echo "TIREXNET APK build completed (arm64-v8a + armeabi-v7a + x86_64 + universal, $VARIANT)."
 
-      # Builds are delivered as Actions artifacts (user request):
-      # download TIREXNET-ANDROID-APKS from this run's Artifacts section.
-      # Same APK files, nothing removed. Short retention keeps the
-      # artifact storage quota from filling up again.
+      # Builds are delivered BOTH as Actions artifacts and as assets on
+      # the fixed android-latest prerelease (stable download links).
+      # Same APK files, nothing removed. Short artifact retention keeps
+      # the artifact storage quota from filling up again.
       - name: Upload APKs as artifact
         if: always()
         uses: actions/upload-artifact@v4
@@ -1122,6 +1122,28 @@ jobs:
           if-no-files-found: error
           retention-days: 3
           compression-level: 6
+
+
+      - name: Publish APKs to GitHub Release (android-latest)
+        if: always() && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="android-latest"
+          ls dist-apk/*.apk >/dev/null
+          files=(dist-apk/*.apk)
+          notes="Latest TIREXNET Android build (arm64-v8a 64-bit, armeabi-v7a 32-bit, x86_64, universal). Actions run ${{ github.run_number }}, commit ${{ github.sha }}. TIREXNET.apk / app-release.apk / app-debug.apk are the arm64-v8a builds, as before."
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --prerelease --target "${{ github.sha }}" \
+              --title "TIREXNET Android (latest build)" --notes "$notes"
+          fi
+          gh release upload "$tag" "${files[@]}" --clobber
+          gh release edit "$tag" --prerelease \
+            --title "TIREXNET Android (latest build)" --notes "$notes"
+          echo "APKs: https://github.com/${{ github.repository }}/releases/tag/$tag" >> "$GITHUB_STEP_SUMMARY"
+          ls -lh dist-apk >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify every ABI APK was produced
         if: always()
