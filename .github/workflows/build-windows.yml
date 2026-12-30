@@ -40,7 +40,7 @@ jobs:
             platform: ARM64
             machine: '0xAA64'
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       DOTNET_CLI_TELEMETRY_OPTOUT: '1'
       DOTNET_NOLOGO: '1'
@@ -333,7 +333,10 @@ jobs:
     # matrix jobs just published (artifact storage quota is exhausted, so
     # the rolling release is the transfer channel, as with the APKs).
     needs: build
-    if: github.event_name != 'pull_request'
+    # Always assemble the bundle from the architectures that published,
+    # even if one matrix job failed; the verify step below then fails the
+    # run honestly if any architecture is missing (nothing silently lost).
+    if: always() && !cancelled() && github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -343,10 +346,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           New-Item -ItemType Directory -Force -Path dl, bundle/TIREXNET-Universal | Out-Null
+          $bundled = @()
           foreach ($arch in 'x64', 'x86', 'arm64') {
             gh release download windows-latest --repo "${{ github.repository }}" `
               --pattern "TIREXNET-Windows-$arch-Portable.zip" --dir dl --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Downloading the $arch portable package failed." }
+            if ($LASTEXITCODE -ne 0) {
+              Write-Warning "The $arch portable package is not in the release yet; bundling the rest. The verify step will fail this run."
+              continue
+            }
+            $bundled += $arch
             Expand-Archive -Path "dl/TIREXNET-Windows-$arch-Portable.zip" `
               -DestinationPath "bundle/TIREXNET-Universal/$arch" -Force
             # Portable zips contain a top-level TIREXNET folder; flatten it.
@@ -359,6 +367,9 @@ jobs:
               throw "Universal bundle is missing the $arch TIREXNET.exe"
             }
           }
+          if ($bundled.Count -eq 0) { throw 'No per-architecture portable package could be downloaded for the universal bundle.' }
+          Write-Host "Universal bundle contains: $($bundled -join ', ')"
+          "Universal bundle architectures: $($bundled -join ', ')" | Add-Content $env:GITHUB_STEP_SUMMARY
           @"
           TIREXNET for Windows - universal bundle
 
@@ -384,3 +395,23 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Universal bundle upload failed.' }
           "Universal bundle: https://github.com/${{ github.repository }}/releases/tag/windows-latest" |
             Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - name: Verify all Windows architectures published (x86 + x64 + arm64 + universal)
+        if: always() && !cancelled()
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $assets = (gh release view windows-latest --repo "${{ github.repository }}" --json assets | ConvertFrom-Json).assets.name
+          $required = @(
+            'TIREXNET-Windows-x86-Setup.exe', 'TIREXNET-Windows-x86-Portable.zip',
+            'TIREXNET-Windows-x64-Setup.exe', 'TIREXNET-Windows-x64-Portable.zip',
+            'TIREXNET-Windows-arm64-Setup.exe', 'TIREXNET-Windows-arm64-Portable.zip',
+            'TIREXNET-Windows-Universal-Portable.zip'
+          )
+          $missing = @($required | Where-Object { $_ -notin $assets })
+          if ($missing.Count -gt 0) {
+            Write-Host "Missing release assets: $($missing -join ', ')"
+            throw "Windows release is incomplete; missing: $($missing -join ', ')"
+          }
+          Write-Host 'All Windows architectures are published: x86 (32-bit), x64 (64-bit), arm64, universal.'

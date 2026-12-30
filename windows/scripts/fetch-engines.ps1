@@ -40,6 +40,39 @@ $licenses = Join-Path $Stage 'licenses'
 New-Item -ItemType Directory -Force -Path $engines, $licenses | Out-Null
 $report = New-Object System.Collections.Generic.List[string]
 
+function Expand-Msi([string]$Msi, [string]$OutDir, [string]$Label) {
+  # msiexec /a refuses a package whose platform differs from the runner
+  # (arm64 MSI on an x64 runner -> exit 1633 ERROR_INSTALL_PLATFORM_
+  # UNSUPPORTED, administrative install included). lessmsi reads the MSI
+  # tables directly, so it extracts any architecture on any runner and
+  # preserves the real folder layout (bin\, etc.). Signature and hash
+  # checks on the MSI and on the extracted executables stay unchanged.
+  New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
+  if ($Arch -ne 'arm64') {
+    $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$Msi`"", '/qn', "TARGETDIR=`"$OutDir`"") -Wait -PassThru
+    if ($p.ExitCode -eq 0) { return }
+    if ($p.ExitCode -ne 1633) { throw "Extracting the $Label MSI failed (msiexec exit code $($p.ExitCode))." }
+    Write-Warning "msiexec cannot extract the $Label MSI on this runner (1633); falling back to lessmsi."
+  }
+  $lessmsi = Get-Command lessmsi.exe -ErrorAction SilentlyContinue
+  if (-not $lessmsi) {
+    Write-Host "Installing lessmsi (MSI extractor for cross-architecture packages)..."
+    choco install lessmsi --no-progress -y
+    if ($LASTEXITCODE -ne 0) { throw "Installing lessmsi failed (choco exit code $LASTEXITCODE)." }
+    $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+    $lessmsi = Get-Command lessmsi.exe -ErrorAction SilentlyContinue
+    if (-not $lessmsi) {
+      $candidate = 'C:\ProgramData\chocolatey\lib\lessmsi\tools\lessmsi.exe'
+      if (Test-Path $candidate) { $lessmsi = Get-Item $candidate }
+    }
+    if (-not $lessmsi) { throw 'lessmsi.exe was not found after installation.' }
+  }
+  $lessmsiPath = if ($lessmsi.Source) { $lessmsi.Source } else { $lessmsi.FullName }
+  & $lessmsiPath x $Msi $OutDir
+  if ($LASTEXITCODE -ne 0) { throw "Extracting the $Label MSI with lessmsi failed (exit code $LASTEXITCODE)." }
+}
+
+
 function Get-Remote([string]$Url, [string]$Out) {
   Write-Host "Downloading $Url"
   $maxAttempts = 8
@@ -205,8 +238,7 @@ $report.Add("- WireGuard MSI: Authenticode signature valid ($($gsig.SignerCertif
 $gTmp = Join-Path $work 'wireguard'
 if (Test-Path $gTmp) { Remove-Item $gTmp -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $gTmp | Out-Null
-$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$gMsi`"", '/qn', "TARGETDIR=`"$gTmp`"") -Wait -PassThru
-if ($p.ExitCode -ne 0) { throw "Extracting the WireGuard MSI failed (msiexec exit code $($p.ExitCode))." }
+Expand-Msi $gMsi $gTmp 'WireGuard'
 $wg = Get-ChildItem $gTmp -Recurse -Filter 'wireguard.exe' | Select-Object -First 1
 if (-not $wg) { throw 'wireguard.exe was not found in the WireGuard MSI.' }
 $exeSig = Get-AuthenticodeSignature $wg.FullName
@@ -229,8 +261,7 @@ $report.Add("- AmneziaWG MSI: Authenticode signature valid ($($asig.SignerCertif
 $aTmp = Join-Path $work 'amneziawg'
 if (Test-Path $aTmp) { Remove-Item $aTmp -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $aTmp | Out-Null
-$ap = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$aMsi`"", '/qn', "TARGETDIR=`"$aTmp`"") -Wait -PassThru
-if ($ap.ExitCode -ne 0) { throw "Extracting the AmneziaWG MSI failed (msiexec exit code $($ap.ExitCode))." }
+Expand-Msi $aMsi $aTmp 'AmneziaWG'
 foreach ($f in 'amneziawg.exe', 'awg.exe', 'wintun.dll') {
   $found = Get-ChildItem $aTmp -Recurse -Filter $f | Select-Object -First 1
   if (-not $found) { throw "$f was not found in the AmneziaWG MSI." }
@@ -259,9 +290,9 @@ $report.Add("- OpenVPN MSI: Authenticode signature valid ($($osig.SignerCertific
 $oTmp = Join-Path $work 'openvpn'
 if (Test-Path $oTmp) { Remove-Item $oTmp -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $oTmp | Out-Null
-$op = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/a', "`"$oMsi`"", '/qn', "TARGETDIR=`"$oTmp`"") -Wait -PassThru
-if ($op.ExitCode -ne 0) { throw "Extracting the OpenVPN MSI failed (msiexec exit code $($op.ExitCode))." }
+Expand-Msi $oMsi $oTmp 'OpenVPN'
 $ovExe = Get-ChildItem $oTmp -Recurse -Filter 'openvpn.exe' | Where-Object { $_.FullName -match '\\bin\\' } | Select-Object -First 1
+if (-not $ovExe) { $ovExe = Get-ChildItem $oTmp -Recurse -Filter 'openvpn.exe' | Select-Object -First 1 }
 if (-not $ovExe) { throw 'openvpn.exe was not found in the OpenVPN MSI.' }
 $ovSig = Get-AuthenticodeSignature $ovExe.FullName
 if ($ovSig.Status -ne 'Valid') { throw "openvpn.exe has no valid signature (status: $($ovSig.Status))." }
@@ -535,7 +566,10 @@ function Build-GoRuntime {
         -o $exePath $Config.package
 
       if ($LASTEXITCODE -ne 0) {
-        throw "$Name Windows build failed."
+        Write-Host "---- $Name build diagnostics (GOOS=windows GOARCH=$goArch) ----"
+        go version
+        go env GOOS GOARCH CGO_ENABLED
+        throw "$Name Windows $Arch (GOARCH=$goArch) build failed."
       }
 
       if (-not (Test-Path $exePath)) {
@@ -581,8 +615,14 @@ function Build-GoRuntime {
     if ($Name -eq 'SNISPF') {
       $windivertReady = $true
 
-      $windivertSys = if ($Arch -eq 'x86') { 'WinDivert32.sys' } else { 'WinDivert64.sys' }
-      foreach ($file in @('WinDivert.dll', $windivertSys)) {
+      # WinDivert ships signed drivers for x86/x64 only. On arm64 there is
+      # no matching driver, so wrong_seq stays honestly unavailable there
+      # instead of bundling the x64 WinDivert64.sys.
+      $windivertFiles = if ($Arch -eq 'x86') { @('WinDivert.dll', 'WinDivert32.sys') }
+                        elseif ($Arch -eq 'x64') { @('WinDivert.dll', 'WinDivert64.sys') }
+                        else { @() }
+      if ($windivertFiles.Count -eq 0) { $windivertReady = $false }
+      foreach ($file in $windivertFiles) {
         $sourceFile = Join-Path $src ("resources\WinDivert\" + $file)
 
         if (-not (Test-Path $sourceFile)) {
