@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: tirexnet-windows-${{ github.ref }}
@@ -138,8 +138,8 @@ jobs:
           dotnet test tests/TIREXNET.Tests/TIREXNET.Tests.csproj -c Release --no-restore --logger "trx;LogFileName=tests.trx" --results-directory ../test-results
           if ($LASTEXITCODE -ne 0) { throw "Tests failed (exit code $LASTEXITCODE)." }
 
-      # Test results are published with the release assets at the end of
-      # the job (artifact storage quota is exhausted).
+      # Test results are uploaded as their own artifact at the end of
+      # the job (x64 only, where the tests run).
 
       - name: Publish TIREXNET.exe (${{ matrix.rid }}, self-contained)
         shell: pwsh
@@ -289,16 +289,13 @@ jobs:
           if ('${{ matrix.arch }}' -eq 'x64') { $sums | Set-Content -Path dist/out/SHA256SUMS.txt }
           $sums | Add-Content $env:GITHUB_STEP_SUMMARY
 
-      # Release assets do not count against the Actions artifact storage
-      # quota, so the full build output is delivered as a rolling
-      # prerelease instead of artifact uploads. Same files.
-      - name: Publish Windows build to GitHub Release (windows-latest)
-        if: github.event_name != 'pull_request'
+      # Builds are delivered as Actions artifacts (user request): each
+      # architecture uploads its own artifact, so the matrix jobs never
+      # race each other publishing to one rolling release. Same files,
+      # nothing removed. Short retention protects the storage quota.
+      - name: Stage engines verification with the outputs
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = 'windows-latest'
           foreach ($f in 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Portable.zip', 'dist/out/TIREXNET-Windows-${{ matrix.arch }}-Setup.exe', 'dist/stage/engines-verification.txt') {
             if (-not (Test-Path $f)) { throw "Missing build output: $f" }
           }
@@ -306,56 +303,74 @@ jobs:
           if ('${{ matrix.arch }}' -eq 'x64') {
             Copy-Item dist/stage/engines-verification.txt dist/out/engines-verification.txt -Force
           }
-          $files = @(Get-ChildItem dist/out -File | ForEach-Object { $_.FullName })
-          if (Test-Path 'test-results') {
-            $files += @(Get-ChildItem 'test-results/*.trx' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
-          }
-          $notes = "Latest TIREXNET Windows build: x86 (32-bit), x64 (64-bit), arm64 and universal bundle. Actions run ${{ github.run_number }}, commit ${{ github.sha }}."
-          # Matrix jobs publish in parallel to the same rolling release;
-          # each uploads only its own architecture's files (--clobber).
-          for ($i = 1; $i -le 5; $i++) {
-            gh release view $tag *> $null
-            if ($LASTEXITCODE -eq 0) { break }
-            gh release create $tag --prerelease --target "${{ github.sha }}" --title "TIREXNET Windows (latest build)" --notes $notes
-            if ($LASTEXITCODE -eq 0) { break }
-            Write-Host "Release create raced with another matrix job; retry $i/5"
-            Start-Sleep -Seconds (5 * $i)
-          }
-          gh release upload $tag @files --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
-          gh release edit $tag --prerelease --title "TIREXNET Windows (latest build)" --notes $notes
-          if ($LASTEXITCODE -ne 0) { Write-Warning 'gh release edit failed (likely a parallel matrix job); assets are uploaded.' }
-          "Windows build: https://github.com/${{ github.repository }}/releases/tag/$tag" | Add-Content $env:GITHUB_STEP_SUMMARY
+          Get-ChildItem dist/out -File | ForEach-Object { "$($_.Name)  $([math]::Round($_.Length/1MB,1)) MB" } |
+            Add-Content $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload Windows ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TIREXNET-WINDOWS-${{ matrix.arch }}
+          path: dist/out/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Upload Windows test results artifact
+        if: always() && matrix.arch == 'x64'
+        uses: actions/upload-artifact@v4
+        with:
+          name: TIREXNET-WINDOWS-TEST-RESULTS
+          path: test-results/*.trx
+          if-no-files-found: warn
+          retention-days: 7
 
   universal:
     # Universal/portable bundle: one zip containing the x86, x64 and arm64
-    # portable packages side by side. Assembled from the release assets the
-    # matrix jobs just published (artifact storage quota is exhausted, so
-    # the rolling release is the transfer channel, as with the APKs).
+    # portable packages side by side, assembled from the per-architecture
+    # artifacts the matrix jobs just uploaded, and delivered as its own
+    # artifact (TIREXNET-WINDOWS-UNIVERSAL).
     needs: build
-    # Always assemble the bundle from the architectures that published,
+    # Always assemble the bundle from the architectures that uploaded,
     # even if one matrix job failed; the verify step below then fails the
     # run honestly if any architecture is missing (nothing silently lost).
-    if: always() && !cancelled() && github.event_name != 'pull_request'
+    if: always() && !cancelled()
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - name: Download per-architecture portable packages
+      - name: Download x64 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: TIREXNET-WINDOWS-x64
+          path: dl/x64
+
+      - name: Download x86 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: TIREXNET-WINDOWS-x86
+          path: dl/x86
+
+      - name: Download arm64 artifact
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: TIREXNET-WINDOWS-arm64
+          path: dl/arm64
+
+      - name: Assemble universal bundle
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          New-Item -ItemType Directory -Force -Path dl, bundle/TIREXNET-Universal | Out-Null
+          New-Item -ItemType Directory -Force -Path bundle/TIREXNET-Universal | Out-Null
           $bundled = @()
           foreach ($arch in 'x64', 'x86', 'arm64') {
-            gh release download windows-latest --repo "${{ github.repository }}" `
-              --pattern "TIREXNET-Windows-$arch-Portable.zip" --dir dl --clobber
-            if ($LASTEXITCODE -ne 0) {
-              Write-Warning "The $arch portable package is not in the release yet; bundling the rest. The verify step will fail this run."
+            $zip = "dl/$arch/TIREXNET-Windows-$arch-Portable.zip"
+            if (-not (Test-Path $zip)) {
+              Write-Warning "The $arch portable package artifact is missing; bundling the rest. The verify step will fail this run."
               continue
             }
             $bundled += $arch
-            Expand-Archive -Path "dl/TIREXNET-Windows-$arch-Portable.zip" `
+            Expand-Archive -Path $zip `
               -DestinationPath "bundle/TIREXNET-Universal/$arch" -Force
             # Portable zips contain a top-level TIREXNET folder; flatten it.
             if (Test-Path "bundle/TIREXNET-Universal/$arch/TIREXNET/TIREXNET.exe") {
@@ -367,7 +382,7 @@ jobs:
               throw "Universal bundle is missing the $arch TIREXNET.exe"
             }
           }
-          if ($bundled.Count -eq 0) { throw 'No per-architecture portable package could be downloaded for the universal bundle.' }
+          if ($bundled.Count -eq 0) { throw 'No per-architecture portable package artifact could be downloaded for the universal bundle.' }
           Write-Host "Universal bundle contains: $($bundled -join ', ')"
           "Universal bundle architectures: $($bundled -join ', ')" | Add-Content $env:GITHUB_STEP_SUMMARY
           @"
@@ -385,33 +400,32 @@ jobs:
           $h = (Get-FileHash TIREXNET-Windows-Universal-Portable.zip -Algorithm SHA256).Hash.ToLower()
           "$h  TIREXNET-Windows-Universal-Portable.zip" | Set-Content SHA256SUMS-universal.txt
 
-      - name: Publish universal bundle to GitHub Release (windows-latest)
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh release upload windows-latest --repo "${{ github.repository }}" `
-            TIREXNET-Windows-Universal-Portable.zip SHA256SUMS-universal.txt --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Universal bundle upload failed.' }
-          "Universal bundle: https://github.com/${{ github.repository }}/releases/tag/windows-latest" |
-            Add-Content $env:GITHUB_STEP_SUMMARY
+      - name: Upload universal bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TIREXNET-WINDOWS-UNIVERSAL
+          path: |
+            TIREXNET-Windows-Universal-Portable.zip
+            SHA256SUMS-universal.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
 
-      - name: Verify all Windows architectures published (x86 + x64 + arm64 + universal)
+      - name: Verify all Windows architectures built (x86 + x64 + arm64 + universal)
         if: always() && !cancelled()
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          $assets = (gh release view windows-latest --repo "${{ github.repository }}" --json assets | ConvertFrom-Json).assets.name
           $required = @(
-            'TIREXNET-Windows-x86-Setup.exe', 'TIREXNET-Windows-x86-Portable.zip',
-            'TIREXNET-Windows-x64-Setup.exe', 'TIREXNET-Windows-x64-Portable.zip',
-            'TIREXNET-Windows-arm64-Setup.exe', 'TIREXNET-Windows-arm64-Portable.zip',
+            'dl/x86/TIREXNET-Windows-x86-Setup.exe', 'dl/x86/TIREXNET-Windows-x86-Portable.zip',
+            'dl/x64/TIREXNET-Windows-x64-Setup.exe', 'dl/x64/TIREXNET-Windows-x64-Portable.zip',
+            'dl/arm64/TIREXNET-Windows-arm64-Setup.exe', 'dl/arm64/TIREXNET-Windows-arm64-Portable.zip',
             'TIREXNET-Windows-Universal-Portable.zip'
           )
-          $missing = @($required | Where-Object { $_ -notin $assets })
+          $missing = @($required | Where-Object { -not (Test-Path $_) })
           if ($missing.Count -gt 0) {
-            Write-Host "Missing release assets: $($missing -join ', ')"
-            throw "Windows release is incomplete; missing: $($missing -join ', ')"
+            Write-Host "Missing build outputs: $($missing -join ', ')"
+            throw "Windows build is incomplete; missing: $($missing -join ', ')"
           }
-          Write-Host 'All Windows architectures are published: x86 (32-bit), x64 (64-bit), arm64, universal.'
+          Write-Host 'All Windows architectures are built: x86 (32-bit), x64 (64-bit), arm64, universal.'
+          'Artifacts: TIREXNET-WINDOWS-x86 / -x64 / -arm64 / -UNIVERSAL (download from this run)' |
+            Add-Content $env:GITHUB_STEP_SUMMARY
