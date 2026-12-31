@@ -48,7 +48,9 @@ public static class OpenVpnConfig
     public static bool LooksLikeOpenVpn(string text)
     {
         return Regex.IsMatch(text, @"(?im)^\s*remote\s+\S+")
-            && (Regex.IsMatch(text, @"(?im)^\s*(client|dev\s+tun\d*|proto\s+(udp|tcp))\b") || text.Contains("<ca>", StringComparison.OrdinalIgnoreCase));
+            && (Regex.IsMatch(text, @"(?im)^\s*(client|dev\s+tun\d*|proto\s+(udp|tcp))\b")
+                || text.Contains("<ca>", StringComparison.OrdinalIgnoreCase)
+                || text.Contains("<connection>", StringComparison.OrdinalIgnoreCase));
     }
 
     private static Parsed Parse(string text)
@@ -69,7 +71,19 @@ public static class OpenVpnConfig
                     block = null;
                     sb.Clear();
                 }
-                else sb.Append(rawLine.TrimEnd()).Append('\n');
+                else
+                {
+                    sb.Append(rawLine.TrimEnd()).Append('\n');
+                    // <connection> blocks carry real directives (remote, proto, …):
+                    // they count for validation/remotes exactly like top-level ones.
+                    if (block.Equals("connection", StringComparison.OrdinalIgnoreCase) &&
+                        line.Length > 0 && !line.StartsWith('#') && !line.StartsWith(';'))
+                    {
+                        var innerTokens = Tokenize(line);
+                        if (innerTokens.Count > 0)
+                            result.Directives.Add((innerTokens[0].TrimStart('-'), innerTokens.Skip(1).ToArray(), lineNo));
+                    }
+                }
                 continue;
             }
             if (line.Length == 0 || line.StartsWith('#') || line.StartsWith(';')) continue;
@@ -125,8 +139,20 @@ public static class OpenVpnConfig
         {
             if (!name.Equals("remote", StringComparison.OrdinalIgnoreCase) || args.Length == 0) continue;
             var port = defaultPort;
-            if (args.Length > 1 && int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out var rp)) port = rp;
-            var proto = args.Length > 2 ? args[2] : defaultProto;
+            var proto = defaultProto;
+            if (args.Length > 1 && int.TryParse(args[1], NumberStyles.None, CultureInfo.InvariantCulture, out var rp))
+            {
+                port = rp;
+                if (args.Length > 2) proto = args[2];
+            }
+            else if (args.Length > 1 && ProtoRx.IsMatch(args[1]))
+            {
+                proto = args[1]; // remote host proto (default port)
+            }
+            else if (args.Length > 1)
+            {
+                port = -1; // invalid port text: validation reports it clearly
+            }
             list.Add(new Remote(args[0], port, proto));
         }
         return list;

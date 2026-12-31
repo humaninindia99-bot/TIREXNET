@@ -237,7 +237,7 @@ public sealed class ApiClient : IDisposable
                 }
                 p.Source = panel;
                 p.ReadOnly = true;
-                p.Protected = true; // panel configs: no edit/export/share
+                p.Protected = false; // no lock concept: panel configs stay editable/shareable
                 p.Name = PickName(c, p, panel);
                 result.Add(p);
             }

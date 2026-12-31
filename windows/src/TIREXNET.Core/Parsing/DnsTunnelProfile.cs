@@ -72,7 +72,18 @@ public static class DnsTunnelProfile
             }
             else return false;
 
-            var token = raw[scheme.Length..].Trim();
+            // Nested whitedns.profile shape (cottendns:// / masterdns:// samples):
+            // scheme://base64url({"profile":{server,settings,resolvers,encryption},...})
+            if (WhiteDnsProfile.IsWhiteDns(raw))
+            {
+                if (!WhiteDnsProfile.TryDecode(raw, out var wd, out error) || wd == null)
+                    return false;
+                data = FromWhiteDns(wd, exe, dir);
+                error = "";
+                return true;
+            }
+
+            var token = raw[scheme.Length..].Split('#')[0].Trim();
             if (token.Length == 0 || token.Length > 160000) return false;
             if (!ProfileParser.TryDecodeBase64(token, out var jsonText)) return false;
 
@@ -80,11 +91,29 @@ public static class DnsTunnelProfile
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return false;
 
-            string Get(string key, string fallback = "") =>
-                root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
-                    ? v.GetString() ?? fallback : fallback;
+            // Fields may be strings, numbers, or arrays of strings/objects
+            // depending on the exporter; all three spellings import.
+            string Get(string key, string fallback = "")
+            {
+                if (!root.TryGetProperty(key, out var v)) return fallback;
+                return v.ValueKind switch
+                {
+                    JsonValueKind.String => v.GetString() ?? fallback,
+                    JsonValueKind.Array => string.Join("\n", v.EnumerateArray().Select(e =>
+                        e.ValueKind == JsonValueKind.String ? e.GetString() ?? "" :
+                        e.ValueKind == JsonValueKind.Object
+                            ? (e.TryGetProperty("address", out var a) ? a.GetString() ?? "" :
+                               e.TryGetProperty("host", out var h) ? h.GetString() ?? "" : "")
+                            : e.ToString())),
+                    JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => v.ToString(),
+                    _ => fallback,
+                };
+            }
             int Number(string key, int fallback) =>
-                root.TryGetProperty(key, out var v) && v.TryGetInt32(out var n) ? n : fallback;
+                root.TryGetProperty(key, out var v) &&
+                (v.TryGetInt32(out var n) ||
+                 (v.ValueKind == JsonValueKind.String && int.TryParse(v.GetString(), out n)))
+                    ? n : fallback;
 
             var name = Get("name", "DNS Tunnel").Trim();
             if (name.Length == 0) name = "DNS Tunnel";
@@ -110,9 +139,12 @@ public static class DnsTunnelProfile
                 if (method is < 0 or > 5 || (method != 0 && key.Length == 0) ||
                     key.Length > 1024 || key.Contains('\n'))
                     return Fail("MasterDNS encryption settings are invalid.", out error);
-                if (resolvers.Length == 0 || workers is < 1 or > 32 ||
-                    mtu is < 576 or > 9000 || port is < 1024 or > 65535)
-                    return Fail("MasterDNS resolver, worker, MTU or port settings are invalid.", out error);
+                if (resolvers.Length == 0)
+                    return Fail("MasterDNS resolver list is empty.", out error);
+                // Runtime values from a sample are clamped, not a reason to refuse import.
+                workers = Math.Clamp(workers, 1, 32);
+                mtu = Math.Clamp(mtu, 576, 9000);
+                if (port is < 1024 or > 65535) port = 18000;
                 if (log is not ("ERROR" or "WARN" or "INFO" or "DEBUG")) log = "WARN";
 
                 config =
@@ -141,7 +173,11 @@ public static class DnsTunnelProfile
 
                 var match = Regex.Match(config, @"(?im)^\s*LISTEN_PORT\s*=\s*(\d+)");
                 port = match.Success && int.TryParse(match.Groups[1].Value, out var parsed) ? parsed : 18000;
-                if (port is < 1024 or > 65535) return Fail("DNS tunnel SOCKS port is invalid.", out error);
+                if (port is < 1024 or > 65535)
+                {
+                    port = 18000;
+                    config = SetToml(config, "LISTEN_PORT", "18000");
+                }
 
                 config = SetToml(config, "LISTEN_IP", "\"127.0.0.1\"");
                 config = SetToml(config, "PROTOCOL_TYPE", "\"SOCKS5\"");
@@ -158,6 +194,44 @@ public static class DnsTunnelProfile
             error = "DNS tunnel profile could not be decoded: " + ex.Message;
             return false;
         }
+    }
+
+    /// <summary>Runtime TOML for a nested whitedns.profile sample (original link stays stored).</summary>
+    private static DnsTunnelData FromWhiteDns(WhiteDnsData wd, string exe, string dir)
+    {
+        var method = wd.EncryptionMethod ?? (wd.EncryptionKey.Length > 0 ? 1 : 0);
+        var workers = Math.Clamp(WhiteDnsProfile.SettingInt(wd, 4, "workers", "rx_tx_workers"), 1, 32);
+        var mtu = Math.Clamp(WhiteDnsProfile.SettingInt(wd, 1280, "mtu"), 576, 9000);
+        var port = WhiteDnsProfile.SettingInt(wd, 18000, "listen_port", "listenPort", "port", "socks_port");
+        if (port is < 1024 or > 65535) port = 18000;
+        var log = WhiteDnsProfile.Setting(wd, "log_level", "logLevel").ToUpperInvariant();
+        if (log is not ("ERROR" or "WARN" or "INFO" or "DEBUG")) log = "WARN";
+        var config =
+            "DOMAINS = [" + string.Join(", ", wd.Domains.Select(Toml)) + "]\n" +
+            "DATA_ENCRYPTION_METHOD = " + method + "\n" +
+            "ENCRYPTION_KEY = " + Toml(wd.EncryptionKey) + "\n" +
+            "PROTOCOL_TYPE = \"SOCKS5\"\n" +
+            "LISTEN_IP = \"127.0.0.1\"\n" +
+            "LISTEN_PORT = " + port + "\n" +
+            "SOCKS5_AUTH = false\n" +
+            "STARTUP_MODE = \"resolvers\"\n" +
+            "RX_TX_WORKERS = " + workers + "\n" +
+            "TUNNEL_PROCESS_WORKERS = " + workers + "\n" +
+            "MIN_UPLOAD_MTU = " + mtu + "\nMAX_UPLOAD_MTU = " + mtu + "\n" +
+            "MIN_DOWNLOAD_MTU = " + mtu + "\nMAX_DOWNLOAD_MTU = " + mtu + "\n" +
+            "LOG_LEVEL = \"" + log + "\"\n";
+        if (wd.Scheme == "cottendns")
+        {
+            var mode = WhiteDnsProfile.Setting(wd, "tunnel_mode", "tunnelMode", "mode");
+            var transport = WhiteDnsProfile.Setting(wd, "resolver_transport", "resolverTransport", "transport");
+            var preset = WhiteDnsProfile.Setting(wd, "config_preset", "preset");
+            if (mode.Length > 0) config += "TUNNEL_MODE = " + Toml(mode) + "\n";
+            if (transport.Length > 0) config += "RESOLVER_TRANSPORT = " + Toml(transport) + "\n";
+            if (preset.Length > 0) config += "CONFIG_PRESET = " + Toml(preset) + "\n";
+        }
+        var resolvers = string.Join("\n", wd.Resolvers);
+        return new DnsTunnelData(wd.Name, config, resolvers, port, exe, dir,
+            ResolverHost(wd.Resolvers[0]));
     }
 
     private static bool Fail(string message, out string error)

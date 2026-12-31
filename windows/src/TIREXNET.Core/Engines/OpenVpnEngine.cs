@@ -83,7 +83,13 @@ public sealed class OpenVpnEngine : IEngine
             Log.Info($"Starting secure tunnel ({Path.GetFileName(exe)}, signer verified).");
             var proc = ManagedProcess.Start("TIREXNET Secure", exe, new[] { "--config", RunConfPath }, Path.GetDirectoryName(exe), password + "\n");
             _proc = proc;
-            proc.OutputLine += l => Log.Info("[openvpn] " + l);
+            proc.OutputLine += l =>
+            {
+                Log.Info("[openvpn] " + l);
+                var clear = ClearError(l);
+                if (clear != null && !_tcs.TrySetException(new EngineException(clear)))
+                    RaiseFailed(clear);
+            };
             proc.UnexpectedExit += code =>
             {
                 var msg = $"The secure tunnel stopped unexpectedly (exit code {code}). {proc.LastLines()}";
@@ -195,6 +201,9 @@ public sealed class OpenVpnEngine : IEngine
             var state = parts.Length > 1 ? parts[1] : "";
             Log.Info("Secure tunnel state: " + state + (parts.Length > 2 && parts[2].Length > 0 ? " (" + parts[2] + ")" : ""));
             if (state == "CONNECTED") _tcs?.TrySetResult(true);
+            else if (_connected && state is "RECONNECTING" or "EXITING")
+                    RaiseFailed("The secure tunnel connection was lost (" + state.ToLowerInvariant() +
+                                "). Check your internet connection and reconnect.");
         }
         else if (line.StartsWith(">BYTECOUNT:", StringComparison.Ordinal))
         {
@@ -209,6 +218,30 @@ public sealed class OpenVpnEngine : IEngine
     }
 
     private static string Esc(string s) => s.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+    /// <summary>Maps OpenVPN's log lines to a clear, actionable error (null = not an error line).</summary>
+    internal static string? ClearError(string line)
+    {
+        if (line.Contains("AUTH_FAILED", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Verification Failed", StringComparison.OrdinalIgnoreCase))
+            return "The server rejected the username or password. Edit the profile and check the credentials.";
+        if (line.Contains("Cannot resolve host", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("Name or service not known", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("getaddrinfo failed", StringComparison.OrdinalIgnoreCase))
+            return "The OpenVPN server name could not be resolved. Check the remote address and your DNS/internet connection.";
+        if (line.Contains("TLS Error: TLS handshake failed", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("TLS key negotiation failed", StringComparison.OrdinalIgnoreCase))
+            return "The OpenVPN TLS handshake failed. Check the <ca> certificate, tls-crypt/tls-auth key and key-direction in the profile.";
+        if (line.Contains("Connection reset", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("read TCPv4_CLIENT: Connection reset", StringComparison.OrdinalIgnoreCase))
+            return "The OpenVPN server closed the connection. Check the remote port/protocol (udp/tcp) and that the server is reachable.";
+        if (line.Contains("Options error", StringComparison.OrdinalIgnoreCase))
+            return "OpenVPN rejected an option in this profile: " + line.Trim();
+        if (line.Contains("Cannot open TUN/TAP", StringComparison.OrdinalIgnoreCase) ||
+            line.Contains("failed to create adapter", StringComparison.OrdinalIgnoreCase))
+            return "The OpenVPN network adapter could not be created. Run TIREXNET as administrator and check the Wintun driver.";
+        return null;
+    }
 
     private async Task SendAsync(string command)
     {

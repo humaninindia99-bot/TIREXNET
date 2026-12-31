@@ -203,11 +203,10 @@ public static class ConfigValidator
             else foreach (var a in allowed.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
                 if (!NetUtil.IsValidCidrAny(a)) errors.Add($"Peer {n}: invalid AllowedIPs entry {a}");
             var ep = WgConfig.Get(peer, "Endpoint");
-            if (!string.IsNullOrWhiteSpace(ep))
-            {
-                if (!ProfileParser.TryHostPort(ep, out var host, out _) || !NetUtil.IsValidHostName(host))
-                    errors.Add($"Peer {n}: Endpoint must look like host:port.");
-            }
+            if (string.IsNullOrWhiteSpace(ep))
+                errors.Add($"Peer {n}: Endpoint is missing — a client tunnel needs the server host:port.");
+            else if (!ProfileParser.TryHostPort(ep.Split(',')[0].Trim(), out var host, out _) || !NetUtil.IsValidHostName(host))
+                errors.Add($"Peer {n}: Endpoint must look like host:port.");
             var ka = WgConfig.Get(peer, "PersistentKeepalive");
             if (!string.IsNullOrWhiteSpace(ka) && !ka.Equals("off", StringComparison.OrdinalIgnoreCase)
                 && (!int.TryParse(ka, out var k) || k < 0 || k > 65535))
@@ -241,6 +240,19 @@ public static class ConfigValidator
         if (!s.UpdateChannel.Equals("stable", StringComparison.OrdinalIgnoreCase) && !s.UpdateChannel.Equals("beta", StringComparison.OrdinalIgnoreCase))
             errors.Add("The update channel must be Stable or Beta.");
         if (s.UpdateManifestUrl.Length > 0 && !TIREXNET.Core.Update.UpdateService.IsHttps(s.UpdateManifestUrl)) errors.Add("The update manifest URL must start with https://.");
+        var qtypes = SplitList(s.TirexDnsQueryTypes).Select(q => q.ToUpperInvariant()).ToList();
+        if (qtypes.Count == 0) errors.Add("TIREXNET DNS: select at least one query type.");
+        foreach (var q in qtypes)
+            if (q is not ("TXT" or "AAAA" or "HTTPS" or "CNAME" or "MX" or "SRV" or "A" or "NULL"))
+                errors.Add($"TIREXNET DNS: unknown query type \"{q}\".");
+        if (s.TirexDnsMtu is < 50 or > 512) errors.Add("TIREXNET DNS MTU must be between 50 and 512.");
+        if (s.TirexDnsTcp is not ("auto" or "on" or "only" or "off" or "doh"))
+            errors.Add("TIREXNET DNS dns_tcp must be auto, on, only, off or doh.");
+        if (s.TirexDnsMode is not ("nin" or "global")) errors.Add("TIREXNET DNS mode must be nin or global.");
+        if (s.TirexDnsParallel is < 1 or > 8) errors.Add("TIREXNET DNS parallel workers must be between 1 and 8.");
+        foreach (var r in SplitList(s.TirexDnsResolvers))
+            if (!NetUtil.TryParseIp(r.Split(':')[0].Trim('[', ']'), out _) && !NetUtil.IsValidHostName(r.Split(':')[0]))
+                errors.Add($"TIREXNET DNS: invalid resolver {r}.");
         return errors;
     }
 

@@ -22,8 +22,10 @@ public static partial class ManualProfile
         new FieldSpec { Key = "resolvers", Label = "DNS resolvers", Kind = FieldKind.Multiline, Required = true,
             Hint = "One resolver per line (IP or IP:port); tried in order",
             Default = string.Join("\n", global::TirexNet.Dns.TirexNetDnsEngine.DefaultResolvers) },
-        new FieldSpec { Key = "queryTypes", Label = "Query types (rotation order)", Required = true,
-            Hint = "Comma separated: TXT, AAAA, HTTPS, CNAME, MX, SRV, A, NULL",
+        new FieldSpec { Key = "queryTypes", Label = "Query types (tap to toggle; engine uses exactly these)",
+            Kind = FieldKind.ToggleSet, Required = true,
+            Choices = new[] { "TXT", "AAAA", "HTTPS", "CNAME", "MX", "SRV", "A" },
+            Hint = "Any subset, at least one. Rotation follows the order shown.",
             Default = string.Join(", ", global::TirexNet.Dns.TirexNetDnsEngine.DefaultQueryTypes) },
         new FieldSpec { Key = "mtu", Label = "MTU (payload pack limit)", Kind = FieldKind.Number, Default = "110", Hint = "50-512, panel default 110" },
         new FieldSpec { Key = "dnsTcp", Label = "DNS over TCP/53 (dns_tcp)", Kind = FieldKind.Choice,
@@ -64,7 +66,9 @@ public static partial class ManualProfile
         var queryTypes = Get(v, "queryTypes")
             .Split(new[] { ',', ';', ' ', '\n', '\r', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(q => q.ToUpperInvariant()).Distinct().ToList();
-        if (queryTypes.Count == 0 || queryTypes.Any(q => !TirexNetDnsQueryTypes.Contains(q)))
+        if (queryTypes.Count == 0)
+            return Fail("Select at least one query type (TXT, AAAA, HTTPS, CNAME, MX, SRV, A).", "queryTypes");
+        if (queryTypes.Any(q => !TirexNetDnsQueryTypes.Contains(q)))
             return Fail("Query types must come from: " + string.Join(", ", TirexNetDnsQueryTypes) + ".", "queryTypes");
         if (Int(v, "mtu", 110, 50, 512, out var mtu) != true)
             return Fail("MTU must be between 50 and 512.", "mtu");

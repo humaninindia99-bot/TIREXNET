@@ -13,7 +13,7 @@ public sealed class ParseResult
 
 public static class ProfileParser
 {
-    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://", "dnschanger://", "soar://", "snispoof://", "mhrv-rs://", "slipnet://", "slipnet-enc://" };
+    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://", "dnschanger://", "soar://", "snispoof://", "mhrv-rs://", "slipnet://", "slipnet-enc://", "slipnet-bundle-enc://" };
 
     /// <summary>Parses pasted text, a subscription body (plain or base64), an Xray JSON document or a WireGuard .conf.</summary>
     public static ParseResult ParseText(string? text, string? fileName = null)
@@ -138,7 +138,9 @@ public static class ProfileParser
                 p.Country = payload.Country;
                 p.Origin = payload.Origin;
                 p.CustomSettings = new Dictionary<string, string>(payload.CustomSettings);
-                p.Protected = payload.Protected;
+                // No lock concept: a "protected" share imports as a normal,
+                // fully editable/copyable/shareable profile.
+                p.Protected = false;
                 result.Profiles.Add(p);
             }
             foreach (var e in inner.Errors) result.Errors.Add(e);
@@ -228,6 +230,7 @@ public static class ProfileParser
                 ["alpn"] = ep.Alpn ?? "",
                 ["fp"] = ep.Fingerprint ?? "",
             };
+            if (ep.AllowInsecure) obj["allowInsecure"] = true;
             if (ep.Network == "grpc") obj["path"] = ep.ServiceName ?? ep.Path;
             if (ep.Network == "xhttp" && !string.IsNullOrEmpty(ep.Mode)) obj["type"] = ep.Mode;
             if (!string.IsNullOrEmpty(ep.Extra)) obj["extra"] = ep.Extra;
@@ -351,6 +354,18 @@ public static class ProfileParser
             return null;
         }
         var ep = new XrayEndpoint { Protocol = protocol, Host = host, Port = port, Id = user, Name = fragment };
+        if (protocol == "vmess")
+        {
+            // vmess://uuid:alterId@host and ?aid= / ?alterId= spellings.
+            var colon = user.LastIndexOf(':');
+            if (colon > 0 && int.TryParse(user[(colon + 1)..], out var aidFromUser))
+            {
+                ep.Id = user[..colon];
+                ep.AlterId = aidFromUser;
+            }
+            if (int.TryParse(q.GetValueOrDefault("aid", q.GetValueOrDefault("alterId", "")), out var aidQ))
+                ep.AlterId = aidQ;
+        }
         ApplyTransportQuery(ep, q, protocol == "trojan" ? "tls" : "none");
         if (protocol == "vless")
         {
@@ -439,30 +454,44 @@ public static class ProfileParser
         if (root.ValueKind != JsonValueKind.Object) { error = "Invalid vmess link: payload is not a JSON object."; return null; }
 
         string S(string name) => root.TryGetProperty(name, out var v)
-            ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : v.ToString())
+            ? (v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" :
+               v.ValueKind is JsonValueKind.True ? "true" :
+               v.ValueKind is JsonValueKind.False ? "false" : v.ToString())
             : "";
+        string First(params string[] names)
+        {
+            foreach (var n in names) if (S(n).Trim().Length > 0) return S(n).Trim();
+            return "";
+        }
 
-        if (!int.TryParse(S("port"), out var port) || port is <= 0 or > 65535) { error = "Invalid vmess link: bad port."; return null; }
+        if (!int.TryParse(First("port"), out var port) || port is <= 0 or > 65535) { error = "Invalid vmess link: bad port."; return null; }
         var ep = new XrayEndpoint
         {
             Protocol = "vmess",
-            Host = S("add").Trim(),
+            Host = First("add", "address", "host", "server"),
             Port = port,
-            Id = S("id").Trim(),
-            Name = !string.IsNullOrWhiteSpace(S("ps")) ? S("ps") : fragment,
-            VmessSecurity = string.IsNullOrWhiteSpace(S("scy")) ? "auto" : S("scy"),
-            Network = NormalizeNetwork(string.IsNullOrWhiteSpace(S("net")) ? "tcp" : S("net")),
-            HeaderType = string.IsNullOrWhiteSpace(S("type")) ? "none" : S("type"),
-            HostHeader = S("host"),
+            Id = First("id", "uuid", "user"),
+            Name = !string.IsNullOrWhiteSpace(First("ps", "name", "remark")) ? First("ps", "name", "remark") : fragment,
+            VmessSecurity = First("scy", "cipher", "encryption") is { Length: > 0 } scy ? scy : "auto",
+            Network = NormalizeNetwork(First("net", "network", "transport") is { Length: > 0 } net ? net : "tcp"),
+            HeaderType = First("type", "headerType") is { Length: > 0 } ht ? ht : "none",
+            HostHeader = First("hostHeader", "host_header"),
             Path = S("path"),
-            Sni = S("sni"),
+            Sni = First("sni", "serverName", "peer"),
             Alpn = S("alpn"),
-            Fingerprint = S("fp"),
+            Fingerprint = First("fp", "fingerprint"),
+            PublicKey = First("pbk", "publicKey"),
+            ShortId = First("sid", "shortId"),
+            SpiderX = First("spx", "spiderX"),
+            AllowInsecure = First("allowInsecure", "insecure") is "1" or "true" or "True",
         };
-        _ = int.TryParse(S("aid"), out var aid);
+        // "host" is the Host header in classic vmess JSON (address is "add");
+        // only when "add" is absent was it already used as the address above.
+        if (S("add").Trim().Length > 0) ep.HostHeader = S("host");
+        _ = int.TryParse(First("aid", "alterId", "alter_id"), out var aid);
         ep.AlterId = aid;
-        var tls = S("tls").ToLowerInvariant();
-        ep.Security = tls is "tls" or "reality" ? tls : "none";
+        var tls = First("tls", "security").ToLowerInvariant();
+        ep.Security = tls is "tls" or "reality" ? tls : tls == "true" ? "tls" : "none";
         if (ep.Network == "grpc") ep.ServiceName = ep.Path;
         if (ep.Network == "kcp") ep.Seed = ep.Path;
         if (ep.Network == "xhttp")
@@ -664,6 +693,9 @@ public static class ProfileParser
                 return false;
             raw = "slipnet://" + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(fields)).TrimEnd('=');
         }
+        // No lock concept: a plain record carrying lock/hidden-resolver fields
+        // is unlocked on import (resolvers restored, lock flag/hash cleared).
+        raw = SlipNetProfile.UnlockPlain(raw);
         if (!SlipNetProfile.TryParse(raw, out var sn, out error) || sn == null) return false;
         if (sn.Encrypted)
         {

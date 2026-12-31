@@ -388,6 +388,54 @@
 
             <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
               <StackPanel>
+                <TextBlock Text="TIREXNET DNS" Style="{StaticResource CardTitle}" />
+                <TextBlock Text="Dedicated settings for tirexnet:// DNS configs. Query types are toggle buttons: the engine uses exactly the selected set (handshake, scan and tunnel). Save stores them as defaults; Apply writes them into the selected TIREXNET DNS profile." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                <TextBlock Text="Query types" Style="{StaticResource Caption}" />
+                <WrapPanel x:Name="SetTirexQueryTypes" Margin="0,5,0,6" />
+                <TextBlock Text="Resolvers (one per line, empty = profile/default list)" Style="{StaticResource Caption}" />
+                <TextBox x:Name="SetTirexResolvers" Margin="0,5,0,10" AcceptsReturn="True" Height="72" VerticalScrollBarVisibility="Auto" TextWrapping="Wrap" />
+                <Grid>
+                  <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                  </Grid.ColumnDefinitions>
+                  <StackPanel Margin="0,0,8,0">
+                    <TextBlock Text="MTU (50-512)" Style="{StaticResource Caption}" />
+                    <TextBox x:Name="SetTirexMtu" Margin="0,5,0,0" InputScope="Number" />
+                  </StackPanel>
+                  <StackPanel Grid.Column="1" Margin="0,0,8,0">
+                    <TextBlock Text="DNS transport" Style="{StaticResource Caption}" />
+                    <ComboBox x:Name="SetTirexTcp" Margin="0,5,0,0">
+                      <ComboBoxItem Content="auto (UDP then TCP)" Tag="auto" />
+                      <ComboBoxItem Content="on (UDP then TCP)" Tag="on" />
+                      <ComboBoxItem Content="only (TCP/53)" Tag="only" />
+                      <ComboBoxItem Content="off (UDP only)" Tag="off" />
+                      <ComboBoxItem Content="doh (HTTPS fallback)" Tag="doh" />
+                    </ComboBox>
+                  </StackPanel>
+                  <StackPanel Grid.Column="2" Margin="0,0,8,0">
+                    <TextBlock Text="Mode" Style="{StaticResource Caption}" />
+                    <ComboBox x:Name="SetTirexMode" Margin="0,5,0,0">
+                      <ComboBoxItem Content="nin (national first)" Tag="nin" />
+                      <ComboBoxItem Content="global" Tag="global" />
+                    </ComboBox>
+                  </StackPanel>
+                  <StackPanel Grid.Column="3">
+                    <TextBlock Text="Parallel workers" Style="{StaticResource Caption}" />
+                    <TextBox x:Name="SetTirexParallel" Margin="0,5,0,0" InputScope="Number" />
+                  </StackPanel>
+                </Grid>
+                <WrapPanel Margin="0,12,0,0">
+                  <Button Content="Apply to selected TIREXNET DNS profile" Style="{StaticResource GhostButton}" Click="OnApplyTirexDnsSettings" />
+                  <Button Content="Load from selected profile" Style="{StaticResource GhostButton}" Click="OnLoadTirexDnsSettings" />
+                </WrapPanel>
+              </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
+              <StackPanel>
                 <TextBlock Text="Application" Style="{StaticResource CardTitle}" />
                 <CheckBox x:Name="SetCloseToTray" Content="Keep running in the system tray when the window is closed" Margin="0,10,0,0" />
                 <CheckBox x:Name="SetStartMin" Content="Start minimized to the tray" />

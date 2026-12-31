@@ -368,6 +368,124 @@ public static partial class StructuredDecoder
             : Fail(err);
     }
 
+
+    // ------------------------------------------------------------------ whitedns.profile (soar/cotten/master nested)
+
+    private static DecodedProfile DecodeWhiteDns(string raw, string protocol)
+    {
+        if (!WhiteDnsProfile.TryDecode(raw, out var wd, out var err) || wd == null)
+            throw new ArgumentException(err);
+        var label = protocol switch
+        {
+            "masterdns" => "MasterDNS", "cottendns" => "CottenDNS", _ => "StormDNS",
+        };
+        var fields = new List<FieldSpec>
+        {
+            new() { Key = "name", Label = "Profile name" },
+            new() { Key = "domains", Label = "Tunnel domains (one per line)", Kind = FieldKind.Multiline, Required = true },
+            new() { Key = "publicKey", Label = "Server public key", Kind = FieldKind.Secret },
+            new() { Key = "encryption", Label = "Data encryption method", Kind = FieldKind.Choice,
+                Choices = new[] { "0", "1", "2", "3", "4", "5" } },
+            new() { Key = "encryptionKey", Label = "Shared encryption key", Kind = FieldKind.Secret },
+            new() { Key = "resolvers", Label = "DNS resolvers (one per line)", Kind = FieldKind.Multiline, Required = true },
+            new() { Key = "listenPort", Label = "Local SOCKS5 port", Kind = FieldKind.Number, Advanced = true },
+            new() { Key = "workers", Label = "Workers", Kind = FieldKind.Number, Advanced = true },
+            new() { Key = "mtu", Label = "MTU", Kind = FieldKind.Number, Advanced = true },
+            new() { Key = "logLevel", Label = "Log level", Advanced = true },
+        };
+        var values = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["name"] = wd.Name,
+            ["domains"] = string.Join("\n", wd.Domains),
+            ["publicKey"] = wd.PublicKey,
+            ["encryption"] = (wd.EncryptionMethod ?? 1).ToString(),
+            ["encryptionKey"] = wd.EncryptionKey,
+            ["resolvers"] = string.Join("\n", wd.Resolvers),
+            ["listenPort"] = WhiteDnsProfile.Setting(wd, "listen_port", "listenPort", "port", "socks_port") is { Length: > 0 } lp ? lp : "18000",
+            ["workers"] = WhiteDnsProfile.Setting(wd, "workers") is { Length: > 0 } w ? w : "4",
+            ["mtu"] = WhiteDnsProfile.Setting(wd, "mtu") is { Length: > 0 } m ? m : "1280",
+            ["logLevel"] = WhiteDnsProfile.Setting(wd, "log_level", "logLevel") is { Length: > 0 } l ? l : "WARN",
+        };
+        // Every other leaf of the nested document (server/settings/encryption/…)
+        // stays visible and editable; unchanged leaves are not rewritten.
+        foreach (var (path, node) in FlattenJson(wd.Root))
+        {
+            var key = "preserved:whitedns:" + path;
+            if (values.ContainsKey(key)) continue;
+            var secret = path.Contains("key", StringComparison.OrdinalIgnoreCase) ||
+                         path.Contains("password", StringComparison.OrdinalIgnoreCase) ||
+                         path.Contains("secret", StringComparison.OrdinalIgnoreCase) ||
+                         path.Contains("token", StringComparison.OrdinalIgnoreCase);
+            fields.Add(Preserved(key, path, secret: secret));
+            values[key] = JsonText(node);
+        }
+        return new DecodedProfile
+        {
+            ProtocolId = protocol, Label = label + " (whitedns.profile)",
+            Fields = fields, Values = values, OriginalRaw = raw,
+            BaseJson = wd.Root, Form = "whitedns",
+            Note = "Nested whitedns.profile link: server, settings, resolvers and encryption are all editable below.",
+        };
+    }
+
+    private static ManualResult RebuildWhiteDns(DecodedProfile d, IReadOnlyDictionary<string, string> values)
+    {
+        var root = (JsonObject)(d.BaseJson?.DeepClone() ?? new JsonObject());
+        var profile = root["profile"] as JsonObject ?? new JsonObject();
+        root["profile"] = profile;
+        var server = profile["server"] as JsonObject ?? new JsonObject();
+        profile["server"] = server;
+        var settings = profile["settings"] as JsonObject ??
+                       profile["soarSettings"] as JsonObject ?? new JsonObject();
+        profile["settings"] = settings;
+        var encryption = profile["encryption"] as JsonObject ?? new JsonObject();
+        profile["encryption"] = encryption;
+
+        var domains = RawGet(values, "domains")
+            .Split(new[] { '\n', '\r', ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+        if (domains.Count == 0) return Fail("Enter at least one tunnel domain.", "domains");
+        var resolvers = RawGet(values, "resolvers")
+            .Split(new[] { '\n', '\r', ',', ';' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+        if (resolvers.Count == 0) return Fail("Enter at least one DNS resolver.", "resolvers");
+
+        profile["name"] = Get(values, "name") is { Length: > 0 } n ? n : d.ProtocolId;
+        server["domain"] = domains[0];
+        if (domains.Count > 1 || server["domains"] != null)
+            server["domains"] = new JsonArray(domains.Select(x => (JsonNode)x).ToArray());
+        if (Get(values, "publicKey").Length > 0)
+            server["public_key"] = Get(values, "publicKey");
+        if (int.TryParse(Get(values, "encryption"), out var method))
+            encryption["method"] = method;
+        if (RawGet(values, "encryptionKey").Length > 0)
+            encryption["key"] = RawGet(values, "encryptionKey");
+        profile["resolvers"] = new JsonArray(resolvers.Select(x => (JsonNode)x).ToArray());
+        if (int.TryParse(Get(values, "listenPort"), out var listenPort))
+            settings["listen_port"] = listenPort;
+        if (int.TryParse(Get(values, "workers"), out var workers))
+            settings["workers"] = workers;
+        if (int.TryParse(Get(values, "mtu"), out var mtu))
+            settings["mtu"] = mtu;
+        if (Get(values, "logLevel").Length > 0)
+            settings["log_level"] = Get(values, "logLevel");
+        if (root["schema"] == null) root["schema"] = "whitedns.profile";
+        if (root["version"] == null) root["version"] = 1;
+
+        // Preserved leaves: only edited ones are written back (alias locations
+        // of the mapped fields above keep their original spelling otherwise).
+        foreach (var kv in values)
+        {
+            if (!kv.Key.StartsWith("preserved:whitedns:", StringComparison.Ordinal)) continue;
+            if (d.OriginalValues.TryGetValue(kv.Key, out var original) && original == kv.Value) continue;
+            SetJsonPath(root, kv.Key["preserved:whitedns:".Length..], kv.Value);
+        }
+        var link = WhiteDnsProfile.Encode(d.ProtocolId, root);
+        return DnsTunnelProfile.TryCreate(link, out _, out var err)
+            ? new ManualResult { Raw = link, Kind = "dns" }
+            : Fail(err);
+    }
+
     // ------------------------------------------------------------------ MHRV / Patterniha
 
     private static DecodedProfile DecodeMhrv(string raw)
@@ -519,6 +637,30 @@ public static partial class StructuredDecoder
                         case "tls-crypt": values["tlsCrypt"] = body; break;
                         case "tls-auth": values["tlsAuth"] = body; break;
                         case "auth-user-pass": break; // username/password fields above
+                        case "connection":
+                            // remote/proto inside <connection> are the mapped fields;
+                            // the whole block stays preserved/editable as well.
+                            foreach (var inner in body.Split('\n'))
+                            {
+                                var parts = inner.Trim().Split(new[] { ' ', '\t' },
+                                    StringSplitOptions.RemoveEmptyEntries);
+                                if (parts.Length >= 2 && parts[0].Equals("remote", StringComparison.OrdinalIgnoreCase)
+                                    && values["remoteHost"].Length == 0)
+                                {
+                                    values["remoteHost"] = parts[1];
+                                    if (parts.Length >= 3 && int.TryParse(parts[2], out var cp))
+                                        values["remotePort"] = cp.ToString();
+                                }
+                                if (parts.Length >= 2 && parts[0].Equals("proto", StringComparison.OrdinalIgnoreCase))
+                                    values["proto"] = parts[1].ToLowerInvariant().StartsWith("tcp") ? "tcp" : "udp";
+                            }
+                            var ckey = "preserved:ovpn-block:connection";
+                            if (!values.ContainsKey(ckey))
+                            {
+                                fields.Add(Preserved(ckey, "<connection> block", multiline: true));
+                                values[ckey] = body;
+                            }
+                            break;
                         default:
                             var key = "preserved:ovpn-block:" + block.ToLowerInvariant();
                             if (!values.ContainsKey(key))
@@ -630,6 +772,31 @@ public static partial class StructuredDecoder
                                 if (user.Length > 0 || pass.Length > 0)
                                     EmitBlock("auth-user-pass", user + "\n" + pass);
                                 break;
+                            case "connection":
+                            {
+                                // Edited remote/proto are written back inside the block
+                                // (a top-level remote would be overridden by it).
+                                var body = RawGet(values, "preserved:ovpn-block:connection");
+                                var lines = body.Split('\n').Select(l => l.TrimEnd()).ToList();
+                                var wroteRemote = false;
+                                for (var i = 0; i < lines.Count; i++)
+                                {
+                                    var trimmed = lines[i].TrimStart();
+                                    if (trimmed.StartsWith("remote ", StringComparison.OrdinalIgnoreCase) ||
+                                        trimmed.Equals("remote", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        lines[i] = $"remote {host} {port}";
+                                        wroteRemote = true;
+                                    }
+                                    else if (trimmed.StartsWith("proto ", StringComparison.OrdinalIgnoreCase))
+                                        lines[i] = "proto " + (Get(values, "proto") is { Length: > 0 } cpr ? cpr : "udp");
+                                }
+                                if (!wroteRemote) lines.Insert(0, $"remote {host} {port}");
+                                EmitBlock("connection", string.Join("\n", lines));
+                                emitted.Add("directive:remote");
+                                emitted.Add("directive:proto");
+                                break;
+                            }
                             default:
                                 EmitBlock(tag, RawGet(values, "preserved:ovpn-block:" + tag));
                                 break;

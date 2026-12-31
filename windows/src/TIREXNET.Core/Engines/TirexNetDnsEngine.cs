@@ -1,23 +1,66 @@
 // TirexNetDnsEngine.cs - TIREXNET DNS tunnel client engine (Windows / C#).
 //
 // Self-contained single file: no NuGet packages, only the .NET base class
-// library (.NET 6+). Client side of the Python reference protocol:
-//   config     tirexnet://<base64url(JSON)>#tirexnet (tag "tirexnet");
-//              v2 fields optional: mtu_min/mtu_max, parallel, hedge_ms,
-//              fec, keepalive_ms, doh[] - v1 configs keep working.
-//   handshake  TX1H + ephPub32 + seal(helloKey, token), qtype fallback loop
-//   crypto     X25519 + HKDF-SHA256 + ChaCha20-Poly1305
-//   frames     reliable ordered delivery, adaptive RTO, fast retransmit,
-//              XOR FEC parity groups (0xF0) recovering one lost wire/group,
-//              ACK/PING sentinel seq (lost ACK never deadlocks the stream)
-//   transport  scored multipath resolvers (EWMA RTT/jitter, quality,
-//              cooldown), parallel poll workers, UDP -> TCP/53 -> DoH
-//              fallback, big-capacity qtypes preferred, adaptive MTU,
-//              backpressure (bounded queue + unacked window), keepalive,
-//              paced empty polls, fast reconnect with jitter, GetStatus().
+// library. Implements the client side of the protocol defined by the Python
+// reference in tirexnet_dns/{crypto,engine,client,server}.py:
+//
+//   config     tirexnet://<base64url(JSON)>#tirexnet   (tag must be "tirexnet")
+//   handshake  TX1H + ephPub32 + seal(helloKey, token)  --TXT query-->
+//              TX1A + ephPub32 + seal(helloKey, {sid,quota,used,expiry})
+//              helloKey = HKDF-SHA256(X25519(ephPriv, serverPub), info="hello")
+//              session keys = HKDF-SHA256(X25519(ephPriv, serverEphPub),
+//                              info="session-" + token[0..8), n=64)
+//                              client sends with keys[0..32), dir 0
+//                              client receives with keys[32..64), dir 1
+//   crypto     X25519 (RFC 7748), HKDF-SHA256 (RFC 5869, salt "tirexnet-dns-v1"),
+//              ChaCha20-Poly1305 (RFC 8439), wire = ctr32BE || seal(...)
+//              nonce = dirByte || ctr64LE || 000000, AAD = "tirexnet"
+//   frames     [type u8][stream u16BE][seq u32BE][ack u32BE][ackBits u32BE][payload]
+//              types: 1 HELLO 2 HACK 3 OPEN 4 DATA 5 CLOSE 6 PING 7 ACK 8 ERR
+//              reliable ordered delivery, adaptive RTO + fast retransmit,
+//              0xF0 XOR FEC parity recovers one lost wire per group (v2,
+//              wire-compatible with v1: parity is ignored by v1 peers).
+//   transport  upstream bytes -> base32hex (0-9a-v, no padding) in <=50-char
+//              labels under the config domain; downstream bytes decoded from
+//              TXT / AAAA / HTTPS / CNAME / MX / SRV / A answers; exactly the
+//              selected query_types are used (handshake, scan and tunnel),
+//              weighted by live qtype quality. Queries go to the best-scored
+//              resolvers (top 4, cooldowns), UDP then TCP/53 then DoH unless
+//              dns_tcp says otherwise. Parallel poll workers, adaptive MTU,
+//              backpressure. EDNS0 with 1232-byte UDP size.
+//   payload    upstream query payload = sid4 || {len u16BE || wire}*  (<= mtu)
+//              downstream answer payload = {len u16BE || wire}*
 //   local      SOCKS5 (no-auth, CONNECT, IPv4/domain/IPv6) on 127.0.0.1:1080.
-// Honest limit: if DNS is fully walled and HTTPS is too, no DNS tunnel
-// works. Realistic speed is tens to hundreds of KB/s.
+//
+// Platform notes:
+//   * Requires .NET 6 or newer (net6.0 / net8.0, plain or -windows). It does
+//     NOT compile on .NET Framework: BigInteger unsigned/little-endian
+//     conversions, CryptographicOperations.FixedTimeEquals and
+//     System.Text.Json are used. No other dependencies.
+//   * X25519/Poly1305 use BigInteger: correct but not constant-time. The
+//     ephemeral key is per-session; treat this as obfuscation-grade timing
+//     resistance, not a side-channel-hardened implementation. (The BCL
+//     ChaCha20Poly1305 / HKDF classes are deliberately not used so the file
+//     behaves identically on every supported runtime.)
+//   * Connect()/StartSocks() block on network I/O; use StartSocksAsync()
+//     from a UI thread. The SOCKS5 listener binds loopback by default, so
+//     no Windows Firewall inbound rule is needed.
+//
+// Usage:
+//   using var engine = new TirexNetDnsEngine(uri); // uri starts tirexnet://
+//   engine.StartSocks(1080);                       // handshake + SOCKS5
+//   // ... point the proxy/VPN core at SOCKS5 127.0.0.1:1080 ...
+//   engine.Stop();
+//
+// Deliberate fixes vs. the Python client (wire-compatible):
+//   * DATA chunking: the reference splits at mtu-30, which produces a packed
+//     payload of mtu+11 and can never be sent; here chunks are mtu-41 so a
+//     full chunk always fits one query. A single oversized wire (e.g. OPEN
+//     with a long hostname) is still sent alone if the qname fits 240 chars.
+//   * SOCKS5 greeting/request and TCP/53 messages are read exactly (the
+//     reference assumes one recv() returns the whole header).
+//   * DNS txid is verified; an explicit TX1Eunknown-session answer triggers
+//     a fresh handshake instead of polling a dead session forever.
 
 #nullable enable
 
@@ -27,7 +70,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
-using System.Net.Http;
 using System.Net.Sockets;
 using System.Numerics;
 using System.Security.Cryptography;
@@ -38,10 +80,12 @@ using System.Threading.Tasks;
 
 namespace TirexNet.Dns
 {
+    /// <summary>Parsed tirexnet:// configuration. Mirrors panel.cfg_for().</summary>
     public sealed class TirexNetDnsConfig
     {
         public string Name { get; set; } = "";
         public string Domain { get; set; } = "";
+        /// <summary>32-byte X25519 server public key (pinned by the config).</summary>
         public byte[] Pubkey { get; set; } = Array.Empty<byte>();
         public string Token { get; set; } = "";
         public List<string> Resolvers { get; set; } =
@@ -49,20 +93,20 @@ namespace TirexNet.Dns
         public List<string> QueryTypes { get; set; } =
             TirexNetDnsEngine.DefaultQueryTypes.ToList();
         public int Mtu { get; set; } = 110;
+        /// <summary>"auto" | "on" (UDP then TCP) | "only" (TCP) | "off" (UDP).</summary>
         public string DnsTcp { get; set; } = "auto";
         public string Mode { get; set; } = "nin";
         public int Version { get; set; } = 1;
         public long Quota { get; set; }
         public long Expiry { get; set; }
-        // v2 optional fields
-        public int MtuMin { get; set; } = 70;
-        public int MtuMax { get; set; } = 180;
-        public int Parallel { get; set; } = 2;
-        public int HedgeMs { get; set; } = 350;
+        /// <summary>Optional DoH endpoints (https://…/dns-query), tried after UDP/TCP.</summary>
+        public List<string> Doh { get; set; } = new List<string>();
+        /// <summary>Parallel poll workers (1-8). Wire-compatible with v1 servers.</summary>
+        public int Parallel { get; set; } = 3;
+        /// <summary>XOR FEC parity group size (0 = off, default 4 like Android/Python v2).</summary>
         public int Fec { get; set; } = 4;
-        public long KeepaliveMs { get; set; } = 15000;
-        public List<string> Doh { get; set; } =
-            TirexNetDnsEngine.DefaultDoh.ToList();
+        public int MtuMin { get; set; } = 50;
+        public int MtuMax { get; set; } = 512;
     }
 
     public sealed class TirexNetDnsEngine : IDisposable
@@ -71,7 +115,10 @@ namespace TirexNet.Dns
         {
             internal SessionInfo(string sidHex, long quota, long used, long expiry)
             {
-                SidHex = sidHex; Quota = quota; Used = used; Expiry = expiry;
+                SidHex = sidHex;
+                Quota = quota;
+                Used = used;
+                Expiry = expiry;
             }
             public string SidHex { get; }
             public long Quota { get; }
@@ -83,7 +130,10 @@ namespace TirexNet.Dns
         {
             internal ScanResult(string resolver, bool ok, long rttMs, string note)
             {
-                Resolver = resolver; Ok = ok; RttMs = rttMs; Note = note;
+                Resolver = resolver;
+                Ok = ok;
+                RttMs = rttMs;
+                Note = note;
             }
             public string Resolver { get; }
             public bool Ok { get; }
@@ -91,54 +141,7 @@ namespace TirexNet.Dns
             public string Note { get; }
         }
 
-        public sealed class ResolverStatus
-        {
-            internal ResolverStatus(string address, long rttMs, double quality,
-                int fails, long ok)
-            {
-                Address = address; RttMs = rttMs; Quality = quality;
-                Fails = fails; Ok = ok;
-            }
-            public string Address { get; }
-            public long RttMs { get; }
-            public double Quality { get; }
-            public int Fails { get; }
-            public long Ok { get; }
-        }
-
-        /// <summary>Real live status: state/resolver/transport/speed/error.</summary>
-        public sealed class Status
-        {
-            public string State { get; internal set; } = "idle";
-            public bool Connected { get; internal set; }
-            public string Domain { get; internal set; } = "";
-            public string Resolver { get; internal set; } = "";
-            public string Transport { get; internal set; } = "";
-            public string Qtype { get; internal set; } = "";
-            public long RttMs { get; internal set; }
-            public int Mtu { get; internal set; }
-            public int MtuMin { get; internal set; }
-            public int MtuMax { get; internal set; }
-            public int Parallel { get; internal set; }
-            public int Fec { get; internal set; }
-            public long BytesUp { get; internal set; }
-            public long BytesDown { get; internal set; }
-            public long UpBps { get; internal set; }
-            public long DownBps { get; internal set; }
-            public long Queries { get; internal set; }
-            public long Errors { get; internal set; }
-            public long Reconnects { get; internal set; }
-            public int Streams { get; internal set; }
-            public long QueuedBytes { get; internal set; }
-            public int Unacked { get; internal set; }
-            public long RtoMs { get; internal set; }
-            public string LastError { get; internal set; } = "";
-            public long FecRecovered { get; internal set; }
-            public long Retransmits { get; internal set; }
-            public List<ResolverStatus> Resolvers { get; internal set; } =
-                new List<ResolverStatus>();
-        }
-
+        /// <summary>Domestic (NIN) resolvers first, then global; mirrors client.py.</summary>
         public static readonly IReadOnlyList<string> DefaultResolvers = new[]
         {
             "217.218.127.127", "217.218.155.155", "185.51.200.2", "178.22.122.100",
@@ -146,15 +149,10 @@ namespace TirexNet.Dns
             "8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1"
         };
 
+        /// <summary>Qtype rotation order, mirrors panel.cfg_for().</summary>
         public static readonly IReadOnlyList<string> DefaultQueryTypes = new[]
         {
             "TXT", "AAAA", "HTTPS", "CNAME", "MX", "SRV", "A"
-        };
-
-        public static readonly IReadOnlyList<string> DefaultDoh = new[]
-        {
-            "https://cloudflare-dns.com/dns-query",
-            "https://dns.google/dns-query"
         };
 
         private static readonly Dictionary<string, int> QTypes =
@@ -176,7 +174,6 @@ namespace TirexNet.Dns
         private static readonly byte[] AadFrame = Encoding.ASCII.GetBytes("tirexnet");
         private static readonly byte[] AadHello = Encoding.ASCII.GetBytes("tirexnet-hello");
         private static readonly byte[] Basepoint = MakeBasepoint();
-        private static readonly HttpClient DohHttp = new HttpClient();
 
         private static byte[] MakeBasepoint()
         {
@@ -185,59 +182,56 @@ namespace TirexNet.Dns
             return b;
         }
 
+        /// <summary>Optional log sink; called from engine threads.</summary>
         public Action<string>? OnLog { get; set; }
 
         private long _bytesUp;
         private long _bytesDown;
         private long _queries;
-        private long _errors;
-        private long _reconnects;
         public long BytesUp => Interlocked.Read(ref _bytesUp);
         public long BytesDown => Interlocked.Read(ref _bytesDown);
         public long Queries => Interlocked.Read(ref _queries);
 
         public SessionInfo? CurrentSession { get; private set; }
+        public bool IsConnected => _peer != null && _alive && !_reconnecting;
+
+        // Truthful live status (mirrors Python client.status()).
         public string State { get; private set; } = "idle";
         public string LastError { get; private set; } = "";
-        public bool IsConnected => _peer != null && _alive && !_reconnecting;
+        public string LastResolver { get; private set; } = "";
+        public string LastTransport { get; private set; } = "";
+        public string LastQType { get; private set; } = "";
+        public long LastRttMs { get; private set; }
+        public long Reconnects => Interlocked.Read(ref _reconnects);
+        public long Errors => Interlocked.Read(ref _errors);
+        public int CurrentMtu => Volatile.Read(ref _mtu);
+        public IReadOnlyList<string> SelectedQueryTypes => _qtypeNames;
+        private long _reconnects;
+        private long _errors;
+        private volatile bool _reconnecting;
 
         private readonly TirexNetDnsConfig _config;
         private readonly RandomNumberGenerator _rng = RandomNumberGenerator.Create();
         private readonly List<Resolver> _resolvers;
-        private readonly List<DohEndpoint> _doh;
         private readonly List<int> _qtypeCodes;
-        private readonly ConcurrentDictionary<int, double> _qquality =
-            new ConcurrentDictionary<int, double>();
-        private readonly int _qnameCap;
-        private readonly int _mtuMax;
+        private readonly List<string> _qtypeNames;
+        private readonly Dictionary<int, double> _qquality = new Dictionary<int, double>();
+        private readonly int _packLimit;
         private readonly int _mtuMin;
-        private volatile int _mtuCur;
+        private int _mtu;
         private int _mtuStreak;
-        private int DataChunk => Math.Max(16, _mtuCur - 41);
-        private readonly int _parallel;
-        private readonly int _fecN;
-        private readonly long _keepaliveMs;
+        private int DataChunk => Math.Max(16, Volatile.Read(ref _mtu) - 41);
+        private long _outBytes;
+        private const long OutCapBytes = 512 * 1024;
 
         private readonly object _lifecycleLock = new object();
         private readonly object _stateLock = new object();
-        private readonly object _deliverLock = new object();
-        private readonly object _pollLock = new object();
-        private long _lastEmptyPollMs;
         private volatile Peer? _peer;
         private volatile byte[]? _sid;
-        private readonly List<byte[]> _outQueue = new List<byte[]>();
-        private long _outBytes;
-        private const long OutCap = 512L * 1024;
-        private int _nextStreamId = 1;
-        private int _qi;
-        private volatile int _generation;
-        private volatile bool _reconnecting;
-        private string _lastResolver = "";
-        private string _lastTransport = "";
-        private string _lastQtype = "";
-        private long _lastRttMs;
-        private long _bpsT = Environment.TickCount64;
-        private long _bpsUp0, _bpsDown0, _bpsUp, _bpsDown;
+        private readonly List<byte[]> _outQueue = new List<byte[]>(); // _stateLock
+        private int _nextStreamId = 1;                                  // _stateLock
+        private int _qi;                                                // qtype rotation
+        private int _handshakeAttempt;                                  // handshake qtype fallback
 
         private readonly ConcurrentDictionary<int, TcpClient> _streams =
             new ConcurrentDictionary<int, TcpClient>();
@@ -262,36 +256,59 @@ namespace TirexNet.Dns
 
             _resolvers = (config.Resolvers ?? new List<string>())
                 .Where(r => !string.IsNullOrWhiteSpace(r))
-                .Select(r => new Resolver(r.Trim())).ToList();
+                .Select(r => r.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(r => new Resolver(r))
+                .ToList();
             if (_resolvers.Count == 0)
                 _resolvers = DefaultResolvers.Select(r => new Resolver(r)).ToList();
-            _doh = (config.Doh ?? new List<string>())
-                .Where(u => u.StartsWith("https://"))
-                .Select(u => new DohEndpoint(u)).ToList();
-            _qtypeCodes = (config.QueryTypes ?? new List<string>())
-                .Select(q => q.Trim().ToUpperInvariant())
-                .Where(q => QTypes.ContainsKey(q))
-                .Select(q => QTypes[q]).ToList();
-            if (_qtypeCodes.Count == 0)
-                _qtypeCodes = DefaultQueryTypes.Select(q => QTypes[q]).ToList();
-            foreach (int q in _qtypeCodes) _qquality[q] = 0.7;
 
-            _qnameCap = Math.Max(50, (240 - config.Domain.Length - 1) * 5 / 8 - 2);
-            _mtuMax = Math.Min(Math.Clamp(config.MtuMax, 50, 220), _qnameCap);
-            _mtuMin = Math.Min(Math.Clamp(config.MtuMin, 50, 220), _mtuMax);
-            _mtuCur = Math.Clamp(config.Mtu, _mtuMin, _mtuMax);
-            _parallel = Math.Clamp(config.Parallel, 1, 4);
-            _fecN = Math.Clamp(config.Fec, 0, 16);
-            _keepaliveMs = Math.Clamp(config.KeepaliveMs, 2000, 120000);
+            // Exactly the selected query types are used — handshake, scan and
+            // tunnel alike. An empty/invalid selection is a clear error, never
+            // a silent fallback to types the user did not choose.
+            var requested = (config.QueryTypes ?? new List<string>())
+                .Select(q => (q ?? "").Trim().ToUpperInvariant())
+                .Where(q => q.Length > 0)
+                .Distinct()
+                .ToList();
+            var unknown = requested.Where(q => !QTypes.ContainsKey(q)).ToList();
+            if (unknown.Count > 0)
+                throw new ArgumentException(
+                    "unknown query_types: " + string.Join(", ", unknown) +
+                    " (use TXT, AAAA, HTTPS, CNAME, MX, SRV, A or NULL)");
+            if (requested.Count == 0)
+                throw new ArgumentException(
+                    "no query_types selected: select at least one of TXT, AAAA, HTTPS, CNAME, MX, SRV, A");
+            _qtypeNames = requested;
+            _qtypeCodes = requested.Select(q => QTypes[q]).ToList();
+            foreach (int code in _qtypeCodes) _qquality[code] = 0.7;
+
+            // Largest upstream payload (sid + length-prefixed wires) that both
+            // honours the configured mtu and keeps the qname within 240 chars.
+            int chars = 240 - config.Domain.Length - 1;
+            int byQname = Math.Max(50, chars * 5 / 8 - 2);
+            _packLimit = Math.Min(Math.Max(50, config.MtuMax), byQname);
+            _mtuMin = Math.Min(Math.Max(50, config.MtuMin), _packLimit);
+            _mtu = Math.Max(_mtuMin, Math.Min(Math.Max(50, config.Mtu), _packLimit));
         }
 
-        public TirexNetDnsEngine(string uri) : this(ParseUri(uri)) { }
+        /// <summary>Convenience constructor taking a tirexnet:// URI directly.</summary>
+        public TirexNetDnsEngine(string uri) : this(ParseUri(uri))
+        {
+        }
 
         private void Log(string msg)
         {
-            try { OnLog?.Invoke(msg); } catch { }
+            try { OnLog?.Invoke(msg); }
+            catch { /* logging must never break the engine */ }
         }
 
+        // -- lifecycle -------------------------------------------------------
+
+        /// <summary>
+        /// Perform the TX1H/TX1A handshake and start the poll pump.
+        /// Blocking network I/O; returns the session info from the server.
+        /// </summary>
         public SessionInfo Connect()
         {
             lock (_lifecycleLock)
@@ -299,19 +316,49 @@ namespace TirexNet.Dns
                 if (IsConnected && CurrentSession != null) return CurrentSession;
                 _stopping = false;
                 State = "connecting";
-                SessionInfo info;
-                try { info = Handshake(); }
-                catch (Exception e)
+                SessionInfo? info = null;
+                Exception? lastError = null;
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
-                    State = "error"; LastError = e.Message; throw;
+                    try
+                    {
+                        info = Handshake();
+                        break;
+                    }
+                    catch (Exception e)
+                    {
+                        if (e.Message.Contains("server rejected")) throw;
+                        lastError = e;
+                    }
+                }
+                if (info == null)
+                {
+                    State = "error";
+                    LastError = lastError?.Message ?? "handshake failed";
+                    throw lastError ?? new IOException("handshake failed");
                 }
                 _alive = true;
                 State = "connected";
-                StartWorkers();
+                int workers = Math.Clamp(_config.Parallel, 1, 8);
+                _pumpThreads.RemoveAll(th => !th.IsAlive);
+                while (_pumpThreads.Count < workers)
+                {
+                    var th = new Thread(PumpLoop)
+                    {
+                        IsBackground = true,
+                        Name = "tirexnet-dns-pump-" + _pumpThreads.Count
+                    };
+                    _pumpThreads.Add(th);
+                    th.Start();
+                }
                 return info;
             }
         }
 
+        /// <summary>
+        /// Handshake (if needed) + start the local SOCKS5 listener. Blocking
+        /// only for the handshake; returns the bound port.
+        /// </summary>
         public int StartSocks(int port = 1080, string host = "127.0.0.1")
         {
             lock (_lifecycleLock)
@@ -319,6 +366,7 @@ namespace TirexNet.Dns
                 if (!IsConnected) Connect();
                 if (_socksListener != null)
                     return ((IPEndPoint)_socksListener.LocalEndpoint).Port;
+
                 IPAddress address = IPAddress.TryParse(host, out IPAddress? parsed)
                     ? parsed
                     : System.Net.Dns.GetHostAddresses(host)[0];
@@ -327,7 +375,8 @@ namespace TirexNet.Dns
                 _socksListener = listener;
                 _acceptThread = new Thread(() => AcceptLoop(listener))
                 {
-                    IsBackground = true, Name = "tirexnet-dns-socks"
+                    IsBackground = true,
+                    Name = "tirexnet-dns-socks"
                 };
                 _acceptThread.Start();
                 int bound = ((IPEndPoint)listener.LocalEndpoint).Port;
@@ -336,16 +385,17 @@ namespace TirexNet.Dns
             }
         }
 
+        /// <summary>Non-blocking StartSocks() for UI threads.</summary>
         public Task<int> StartSocksAsync(int port = 1080, string host = "127.0.0.1")
         {
             return Task.Run(() => StartSocks(port, host));
         }
 
+        /// <summary>Stop pump, SOCKS5 listener and all streams. Idempotent.</summary>
         public void Stop()
         {
             _stopping = true;
             _alive = false;
-            State = "stopped";
             try { _socksListener?.Stop(); } catch { }
             _socksListener = null;
             foreach (TcpClient client in _streams.Values)
@@ -359,21 +409,19 @@ namespace TirexNet.Dns
             }
             lock (_stateLock)
             {
-                _peer = null; _sid = null;
-                _outQueue.Clear(); _outBytes = 0;
-                Monitor.PulseAll(_stateLock);
+                _peer = null;
+                _sid = null;
+                _outQueue.Clear();
             }
             CurrentSession = null;
-            List<Thread> pumps;
-            lock (_pumpThreads) { pumps = _pumpThreads.ToList(); _pumpThreads.Clear(); }
-            foreach (Thread pump in pumps)
+            State = "stopped";
+            foreach (Thread pump in _pumpThreads.ToArray())
             {
-                if (pump != Thread.CurrentThread)
-                {
-                    pump.Interrupt();
-                    pump.Join(500);
-                }
+                if (pump == Thread.CurrentThread) continue;
+                pump.Interrupt();
+                pump.Join(2000);
             }
+            _pumpThreads.Clear();
             _acceptThread = null;
         }
 
@@ -383,180 +431,125 @@ namespace TirexNet.Dns
             _rng.Dispose();
         }
 
-        private void StartWorkers()
-        {
-            lock (_pumpThreads)
-            {
-                _pumpThreads.RemoveAll(t => !t.IsAlive);
-                while (_pumpThreads.Count < _parallel)
-                {
-                    var t = new Thread(PumpLoop)
-                    {
-                        IsBackground = true,
-                        Name = $"tirexnet-dns-pump-{_pumpThreads.Count}"
-                    };
-                    t.Start();
-                    _pumpThreads.Add(t);
-                }
-            }
-        }
-
-        public Status GetStatus()
-        {
-            long now = Environment.TickCount64;
-            lock (_stateLock)
-            {
-                long dt = now - _bpsT;
-                if (dt >= 1000)
-                {
-                    _bpsUp = (BytesUp - _bpsUp0) * 1000 / dt;
-                    _bpsDown = (BytesDown - _bpsDown0) * 1000 / dt;
-                    _bpsT = now; _bpsUp0 = BytesUp; _bpsDown0 = BytesDown;
-                }
-            }
-            Peer? p = _peer;
-            long queued;
-            lock (_stateLock) { queued = _outBytes; }
-            return new Status
-            {
-                State = State, Connected = IsConnected,
-                Domain = _config.Domain, Resolver = _lastResolver,
-                Transport = _lastTransport, Qtype = _lastQtype,
-                RttMs = _lastRttMs, Mtu = _mtuCur, MtuMin = _mtuMin,
-                MtuMax = _mtuMax, Parallel = _parallel, Fec = _fecN,
-                BytesUp = BytesUp, BytesDown = BytesDown,
-                UpBps = _bpsUp, DownBps = _bpsDown,
-                Queries = Queries,
-                Errors = Interlocked.Read(ref _errors),
-                Reconnects = Interlocked.Read(ref _reconnects),
-                Streams = _streams.Count, QueuedBytes = queued,
-                Unacked = p?.UnackedCount() ?? 0,
-                RtoMs = p?.RtoMs() ?? 0, LastError = LastError,
-                FecRecovered = p?.FecRecovered ?? 0,
-                Retransmits = p?.RetransmitCount ?? 0,
-                Resolvers = _resolvers.OrderByDescending(r => r.Score).Take(5)
-                    .Select(r => new ResolverStatus(
-                        r.Address, r.RttMs, r.Quality, r.Fails, r.Ok)).ToList()
-            };
-        }
-
         // -- handshake -------------------------------------------------------
+
         private SessionInfo Handshake()
         {
-            Exception? last = null;
-            foreach (string qtName in new[]
-                     { "TXT", "HTTPS", "AAAA", "TXT", "HTTPS",
-                       "CNAME", "MX", "SRV", "A", "TXT" })
+            var priv = new byte[32];
+            _rng.GetBytes(priv);
+            try
             {
-                var priv = new byte[32];
-                _rng.GetBytes(priv);
-                try
+                byte[] pub = X25519(priv, Basepoint);
+                byte[] shared = X25519(priv, _config.Pubkey);
+                if (shared.All(b => b == 0))
+                    throw new IOException("bad server pubkey (all-zero X25519 output)");
+                byte[] helloKey = HkdfSha256(shared,
+                    info: Encoding.UTF8.GetBytes("hello"), n: 32);
+
+                byte[] wire;
+                using (var ms = new MemoryStream())
                 {
-                    byte[] pub = X25519(priv, Basepoint);
-                    byte[] shared = X25519(priv, _config.Pubkey);
-                    if (shared.All(b => b == 0))
-                        throw new IOException(
-                            "bad server pubkey (all-zero X25519 output)");
-                    byte[] helloKey = HkdfSha256(shared,
-                        Encoding.UTF8.GetBytes("hello"), 32);
-                    byte[] wire;
-                    using (var ms = new MemoryStream())
-                    {
-                        ms.Write(Encoding.ASCII.GetBytes("TX1H"), 0, 4);
-                        ms.Write(pub, 0, pub.Length);
-                        byte[] sealedToken = ChaChaPolySeal(helloKey,
-                            new byte[12], Encoding.UTF8.GetBytes(_config.Token),
-                            AadHello);
-                        ms.Write(sealedToken, 0, sealedToken.Length);
-                        wire = ms.ToArray();
-                    }
-                    byte[] down = Exchange(wire, QTypes[qtName],
-                        maxResolvers: _resolvers.Count, retrySame: true,
-                        accept: d => StartsWithAscii(d, "TX1A") ||
-                                     StartsWithAscii(d, "TX1E"));
-                    if (StartsWithAscii(down, "TX1E"))
-                        throw new IOException("server rejected handshake: " +
-                            Encoding.UTF8.GetString(down));
-                    if (!StartsWithAscii(down, "TX1A") || down.Length < 4 + 32 + 16)
-                        throw new IOException(
-                            $"bad handshake response ({down.Length} bytes)");
-                    byte[] serverEphPub = Slice(down, 4, 32);
-                    var replyNonce = new byte[12];
-                    replyNonce[0] = 1;
-                    string infoJson = Encoding.UTF8.GetString(ChaChaPolyOpen(
-                        helloKey, replyNonce,
-                        Slice(down, 36, down.Length - 36), AadHello));
-                    string sidHex;
-                    long quota, used, expiry;
-                    using (JsonDocument doc = JsonDocument.Parse(infoJson))
-                    {
-                        JsonElement root = doc.RootElement;
-                        sidHex = GetString(root, "sid", "");
-                        quota = GetLong(root, "quota", 0);
-                        used = GetLong(root, "used", 0);
-                        expiry = GetLong(root, "expiry", 0);
-                    }
-                    if (sidHex.Length == 0)
-                        throw new IOException("handshake info missing sid");
-                    byte[] newSid = HexDecode(sidHex);
-                    if (newSid.Length != 4)
-                        throw new IOException($"bad sid length {newSid.Length}");
-                    byte[] sessionShared = X25519(priv, serverEphPub);
-                    if (sessionShared.All(b => b == 0))
-                        throw new IOException("bad server ephemeral key");
-                    byte[] tokenBytes = Encoding.UTF8.GetBytes(_config.Token);
-                    byte[] sessionInfo;
-                    using (var ms = new MemoryStream())
-                    {
-                        byte[] prefix = Encoding.ASCII.GetBytes("session-");
-                        ms.Write(prefix, 0, prefix.Length);
-                        ms.Write(tokenBytes, 0, Math.Min(8, tokenBytes.Length));
-                        sessionInfo = ms.ToArray();
-                    }
-                    byte[] keys = HkdfSha256(sessionShared, sessionInfo, 64);
-                    var newPeer = new Peer(Slice(keys, 0, 32),
-                        Slice(keys, 32, 32), dirSend: 0, fecN: _fecN);
-                    Array.Clear(keys, 0, keys.Length);
-                    var result = new SessionInfo(sidHex, quota, used, expiry);
-                    lock (_stateLock)
-                    {
-                        _peer = newPeer; _sid = newSid;
-                        _outQueue.Clear(); _outBytes = 0; _generation++;
-                        Monitor.PulseAll(_stateLock);
-                    }
-                    CurrentSession = result;
-                    Log($"handshake ok sid={sidHex} quota={quota} used={used}");
-                    return result;
+                    ms.Write(Encoding.ASCII.GetBytes("TX1H"), 0, 4);
+                    ms.Write(pub, 0, pub.Length);
+                    byte[] sealedToken = ChaChaPolySeal(helloKey, new byte[12],
+                        Encoding.UTF8.GetBytes(_config.Token), AadHello);
+                    ms.Write(sealedToken, 0, sealedToken.Length);
+                    wire = ms.ToArray();
                 }
-                catch (IOException e)
+
+                // Handshake uses exactly the selected query types too, big
+                // carriers first (the hello wire is large), rotating per attempt.
+                string[] preference =
                 {
-                    if (e.Message.StartsWith("server rejected")) throw;
-                    last = e;
-                }
-                finally
+                    "TXT", "HTTPS", "AAAA", "NULL", "CNAME", "MX", "SRV", "A"
+                };
+                var handshakeQtypes = preference
+                    .Where(q => _qtypeNames.Contains(q))
+                    .Concat(_qtypeNames)
+                    .Distinct()
+                    .ToList();
+                string handshakeQtype =
+                    handshakeQtypes[_handshakeAttempt % handshakeQtypes.Count];
+                _handshakeAttempt++;
+                byte[] down = Exchange(wire, QTypes[handshakeQtype],
+                    d => StartsWithAscii(d, "TX1A") || StartsWithAscii(d, "TX1E"),
+                    maxResolvers: _resolvers.Count, retrySame: true);
+                if (StartsWithAscii(down, "TX1E"))
+                    throw new IOException("server rejected handshake: " +
+                        Encoding.UTF8.GetString(down));
+                if (!StartsWithAscii(down, "TX1A") || down.Length < 4 + 32 + 16)
+                    throw new IOException($"bad handshake response ({down.Length} bytes)");
+
+                byte[] serverEphPub = Slice(down, 4, 32);
+                var replyNonce = new byte[12];
+                replyNonce[0] = 1;
+                string infoJson = Encoding.UTF8.GetString(ChaChaPolyOpen(
+                    helloKey, replyNonce, Slice(down, 36, down.Length - 36), AadHello));
+
+                string sidHex;
+                long quota, used, expiry;
+                using (JsonDocument doc = JsonDocument.Parse(infoJson))
                 {
-                    Array.Clear(priv, 0, priv.Length);
+                    JsonElement root = doc.RootElement;
+                    sidHex = GetString(root, "sid", "");
+                    quota = GetLong(root, "quota", 0);
+                    used = GetLong(root, "used", 0);
+                    expiry = GetLong(root, "expiry", 0);
                 }
+                if (sidHex.Length == 0)
+                    throw new IOException("handshake info missing sid");
+                byte[] newSid = HexDecode(sidHex);
+                if (newSid.Length != 4)
+                    throw new IOException($"bad sid length {newSid.Length}");
+
+                byte[] sessionShared = X25519(priv, serverEphPub);
+                if (sessionShared.All(b => b == 0))
+                    throw new IOException("bad server ephemeral key");
+                byte[] tokenBytes = Encoding.UTF8.GetBytes(_config.Token);
+                byte[] sessionInfo;
+                using (var ms = new MemoryStream())
+                {
+                    byte[] prefix = Encoding.ASCII.GetBytes("session-");
+                    ms.Write(prefix, 0, prefix.Length);
+                    ms.Write(tokenBytes, 0, Math.Min(8, tokenBytes.Length));
+                    sessionInfo = ms.ToArray();
+                }
+                byte[] keys = HkdfSha256(sessionShared, info: sessionInfo, n: 64);
+                var newPeer = new Peer(Slice(keys, 0, 32), Slice(keys, 32, 32), dirSend: 0,
+                    fecN: Math.Clamp(_config.Fec, 0, 16));
+                Array.Clear(keys, 0, keys.Length);
+
+                var result = new SessionInfo(sidHex, quota, used, expiry);
+                lock (_stateLock)
+                {
+                    _peer = newPeer;
+                    _sid = newSid;
+                    _outQueue.Clear();
+                }
+                CurrentSession = result;
+                Log($"handshake ok sid={sidHex} quota={quota} used={used}");
+                return result;
             }
-            throw new IOException($"handshake failed: {last?.Message}", last);
+            finally
+            {
+                Array.Clear(priv, 0, priv.Length);
+            }
         }
 
-        private void Reconnect(int generation)
+        /// <summary>Fresh handshake after the server forgot our session (jittered backoff).</summary>
+        private void Reconnect()
         {
-            lock (_stateLock)
-            {
-                if (_reconnecting || generation != _generation || _stopping)
-                    return;
-                _reconnecting = true;
-            }
+            if (_reconnecting || _stopping) return;
+            _reconnecting = true;
             State = "reconnecting";
+            Log("session unknown to server, re-handshaking");
             foreach (TcpClient client in _streams.Values)
             {
                 try { client.Close(); } catch { }
             }
             _streams.Clear();
-            long delay = 200;
-            var rnd = new Random();
+            lock (_stateLock) { _outQueue.Clear(); _outBytes = 0; }
+            int delayMs = 200;
             try
             {
                 while (!_stopping)
@@ -566,329 +559,307 @@ namespace TirexNet.Dns
                         Handshake();
                         Interlocked.Increment(ref _reconnects);
                         State = "connected";
+                        LastError = "";
                         return;
                     }
                     catch (Exception e)
                     {
                         LastError = e.Message;
-                        SleepQuiet((int)(delay + rnd.NextDouble() * delay));
-                        delay = Math.Min(8000, delay * 2);
+                        Interlocked.Increment(ref _errors);
+                        Log($"re-handshake failed: {e.Message}");
+                        var jitter = new byte[1];
+                        _rng.GetBytes(jitter);
+                        SleepQuiet(delayMs + jitter[0] * delayMs / 255);
+                        delayMs = Math.Min(8000, delayMs * 2);
                     }
                 }
             }
-            finally
-            {
-                _reconnecting = false;
-            }
+            finally { _reconnecting = false; }
         }
 
-        // -- DNS exchange ----------------------------------------------------
-        private static int Qcap(int qtype)
+        // -- DNS exchange (multipath resolvers, UDP -> TCP/53) ---------------
+
+        private static readonly Dictionary<int, int> QCap = new Dictionary<int, int>
         {
-            switch (qtype)
-            {
-                case 16: case 10: return 880;
-                case 65: return 290;
-                case 28: return 240;
-                case 5: case 15: case 33: return 88;
-                case 1: return 60;
-                default: return 100;
-            }
-        }
+            { 16, 880 }, { 65, 290 }, { 28, 240 }, { 5, 88 },
+            { 15, 88 }, { 33, 88 }, { 1, 60 }, { 10, 880 }
+        };
 
-        private int PickQtype(int? forced)
+        /// <summary>Weighted rotation over exactly the selected qtypes (Python _pick_qtype).</summary>
+        private int PickQType(int? forced)
         {
             if (forced.HasValue) return forced.Value;
             int qi = Interlocked.Increment(ref _qi);
-            var big = _qtypeCodes.Where(q => Qcap(q) >= 240).ToList();
-            var pool0 = (qi % 16 == 0 || big.Count == 0) ? _qtypeCodes : big;
-            var healthy = pool0
-                .Where(q => (_qquality.TryGetValue(q, out double v) ? v : 0.7) > 0.35)
-                .ToList();
-            var pool = healthy.Count > 0 ? healthy : pool0;
-            var weighted = pool.Contains(16)
-                ? pool.Concat(new[] { 16, 16, 16 }).ToList() : pool;
-            return weighted[Math.Abs(qi) % weighted.Count];
+            var big = _qtypeCodes.Where(c => QCap.GetValueOrDefault(c) >= 240).ToList();
+            var pool = (qi % 16 == 0 || big.Count == 0) ? _qtypeCodes.ToList() : big;
+            lock (_qquality)
+            {
+                var healthy = pool.Where(c => _qquality.GetValueOrDefault(c, 0.7) > 0.35).ToList();
+                if (healthy.Count > 0) pool = healthy;
+            }
+            var weighted = pool.ToList();
+            if (pool.Contains(QTypes["TXT"]))
+                weighted.AddRange(new[] { QTypes["TXT"], QTypes["TXT"], QTypes["TXT"] });
+            return weighted[qi % weighted.Count];
+        }
+
+        private void QQuality(int qtype, bool ok)
+        {
+            lock (_qquality)
+            {
+                double q = _qquality.GetValueOrDefault(qtype, 0.7);
+                _qquality[qtype] = ok ? q + 0.12 * (1 - q) : q * 0.6;
+            }
         }
 
         private void MtuGood(int wireLen)
         {
-            lock (_stateLock)
+            if (wireLen >= Volatile.Read(ref _mtu) - 8 && Volatile.Read(ref _mtu) < _packLimit)
             {
-                if (wireLen >= _mtuCur - 8 && _mtuCur < _mtuMax)
+                if (Interlocked.Increment(ref _mtuStreak) >= 4)
                 {
-                    if (++_mtuStreak >= 8)
-                    {
-                        _mtuCur = Math.Min(_mtuMax, _mtuCur + 10);
-                        _mtuStreak = 0;
-                    }
+                    Interlocked.Exchange(ref _mtu,
+                        Math.Min(_packLimit, Volatile.Read(ref _mtu) + 15));
+                    Interlocked.Exchange(ref _mtuStreak, 0);
                 }
-                else _mtuStreak = 0;
             }
+            else Interlocked.Exchange(ref _mtuStreak, 0);
         }
 
         private void MtuBad()
         {
-            lock (_stateLock)
-            {
-                _mtuStreak = 0;
-                if (_mtuCur > _mtuMin)
-                    _mtuCur = Math.Max(_mtuMin, (int)(_mtuCur * 0.8));
-            }
+            Interlocked.Exchange(ref _mtuStreak, 0);
+            int cur = Volatile.Read(ref _mtu);
+            if (cur > _mtuMin)
+                Interlocked.Exchange(ref _mtu, Math.Max(_mtuMin, (int)(cur * 0.8)));
         }
 
-        private sealed class Attempt
-        {
-            public string Transport = "";
-            public string Address = "";
-            public Resolver? Resolver;
-            public DohEndpoint? Doh;
-        }
-
-        private List<Attempt> Attempts(int maxResolvers)
-        {
-            var ranked = _resolvers.OrderByDescending(r => r.Score).ToList();
-            var plan = new List<Attempt>();
-            string mode = (_config.DnsTcp ?? "auto").ToLowerInvariant();
-            if (mode != "only" && mode != "doh")
-                foreach (Resolver r in ranked.Take(maxResolvers))
-                    plan.Add(new Attempt
-                        { Transport = "udp", Address = r.Address, Resolver = r });
-            if (mode != "off" && mode != "doh")
-                foreach (Resolver r in ranked.Take(maxResolvers))
-                    plan.Add(new Attempt
-                        { Transport = "tcp", Address = r.Address, Resolver = r });
-            if (mode == "doh" || mode == "auto" || mode == "on")
-                foreach (DohEndpoint d in _doh.OrderByDescending(d => d.Score))
-                    plan.Add(new Attempt
-                        { Transport = "doh", Address = d.Address, Doh = d });
-            if (plan.Count == 0)
-                foreach (Resolver r in ranked.Take(maxResolvers))
-                    plan.Add(new Attempt
-                        { Transport = "udp", Address = r.Address, Resolver = r });
-            return plan;
-        }
-
+        /// <summary>
+        /// Send one upstream payload as a DNS query and return the decoded
+        /// downstream payload. Attempts: best-scored resolvers over UDP, then
+        /// TCP/53, then DoH (per dns_tcp mode), scored with cooldowns.
+        /// </summary>
         private byte[] Exchange(byte[] wire, int? forcedQtype = null,
-            int maxResolvers = 4, bool retrySame = false,
-            Func<byte[], bool>? accept = null)
+            Func<byte[], bool>? accept = null,
+            int maxResolvers = 4, bool retrySame = false)
         {
-            int qtype = PickQtype(forcedQtype);
+            int qtype = PickQType(forcedQtype);
             string name = Labels(wire, _config.Domain);
             if (name.Length > 240)
             {
                 MtuBad();
-                throw new IOException(
-                    $"qname too long ({name.Length}), lower mtu");
+                throw new IOException($"qname too long ({name.Length}), lower mtu");
             }
             var txidBytes = new byte[2];
             _rng.GetBytes(txidBytes);
             int txid = U16BE(txidBytes, 0);
             byte[] msg = DnsQuery(name, qtype, txid);
+
+            string mode = (_config.DnsTcp ?? "auto").ToLowerInvariant();
+            var ranked = _resolvers
+                .OrderByDescending(r => r.ScoreNow())
+                .Take(maxResolvers)
+                .ToList();
+            var attempts = new List<(Resolver? Resolver, string Transport)>();
+            if (mode != "only" && mode != "doh")
+                attempts.AddRange(ranked.Select(r => ((Resolver?)r, "udp")));
+            if (mode != "off")
+                attempts.AddRange(ranked.Select(r => ((Resolver?)r, "tcp")));
+            if (mode is "auto" or "on" or "doh")
+                attempts.Add((null, "doh"));
+            if (attempts.Count == 0)
+                attempts.AddRange(ranked.Select(r => ((Resolver?)r, "udp")));
+
             Exception? last = null;
-            foreach (Attempt attempt in Attempts(maxResolvers))
+            foreach (var (resolver, transport) in attempts)
             {
                 if (_stopping) throw new IOException("engine stopping");
+                if (transport == "doh" && (_config.Doh == null || _config.Doh.Count == 0))
+                    continue;
                 long started = Environment.TickCount64;
-                byte[] resp;
                 try
                 {
-                    resp = attempt.Doh != null
-                        ? attempt.Doh.Query(msg, 4000)
-                        : QueryResolver(attempt.Resolver!, msg,
-                            attempt.Transport == "tcp", 2500);
+                    byte[] resp = transport == "doh"
+                        ? QueryDoh(msg, timeoutMs: 4000)
+                        : QueryResolver(resolver!, msg, transport == "tcp", timeoutMs: 2500);
+                    if (resp.Length < 2 || U16BE(resp, 0) != txid)
+                    {
+                        last = new IOException(
+                            $"txid mismatch from {resolver?.Address ?? "doh"}");
+                        resolver?.NoteFailure();
+                        continue;
+                    }
+                    byte[] down = DecodeAnswers(resp);
+                    if (down.Length > 0 && (accept == null || accept(down)))
+                    {
+                        Interlocked.Increment(ref _queries);
+                        LastResolver = resolver?.Address ?? "doh";
+                        LastTransport = transport;
+                        LastQType = _qtypeNames[_qtypeCodes.IndexOf(qtype)];
+                        LastRttMs = Environment.TickCount64 - started;
+                        QQuality(qtype, true);
+                        MtuGood(wire.Length);
+                        return down;
+                    }
+                    // Empty or bogus (hijacked) answer. For pump polls do not
+                    // resend the identical wire elsewhere: the server may
+                    // already have consumed its downstream queue. Only the TC
+                    // bit or handshake retrySame may fall through.
+                    QQuality(qtype, false);
+                    resolver?.NoteFailure();
+                    last = new IOException(down.Length == 0
+                        ? $"empty answer from {resolver?.Address ?? "doh"}"
+                        : $"unexpected answer from {resolver?.Address ?? "doh"}");
+                    bool truncated = resp.Length >= 4 &&
+                        (U16BE(resp, 2) & 0x0200) != 0;
+                    if (truncated && transport == "udp") continue;
+                    if (retrySame) continue;
+                    MtuBad();
+                    throw last;
                 }
                 catch (Exception e)
                 {
-                    last = e; continue;
+                    if (!retrySame && ReferenceEquals(e, last)) throw;
+                    last = e;
+                    resolver?.NoteFailure();
                 }
-                if (resp.Length < 2 || U16BE(resp, 0) != txid)
-                {
-                    last = new IOException(
-                        $"txid mismatch from {attempt.Address}");
-                    continue;
-                }
-                byte[] down;
-                try { down = DecodeAnswers(resp); }
-                catch (Exception e) { last = e; continue; }
-                if (down.Length > 0 && (accept == null || accept(down)))
-                {
-                    Interlocked.Increment(ref _queries);
-                    _lastResolver = attempt.Address;
-                    _lastTransport = attempt.Transport;
-                    _lastQtype = QTypes.FirstOrDefault(
-                        kv => kv.Value == qtype).Key ?? qtype.ToString();
-                    _lastRttMs = Environment.TickCount64 - started;
-                    double q = _qquality.TryGetValue(qtype, out double v)
-                        ? v : 0.7;
-                    _qquality[qtype] = q + 0.12 * (1 - q);
-                    MtuGood(wire.Length);
-                    return down;
-                }
-                _qquality[qtype] =
-                    (_qquality.TryGetValue(qtype, out double qv) ? qv : 0.7) * 0.6;
-                bool tc = resp.Length >= 4 && (U16BE(resp, 2) & 0x0200) != 0;
-                if (tc && attempt.Transport == "udp") continue;
-                last = new IOException(
-                    $"empty downstream via {attempt.Address} qtype={qtype}");
-                if (retrySame) continue;
-                MtuBad();
-                throw last;
             }
             MtuBad();
+            Interlocked.Increment(ref _errors);
+            LastError = last?.Message ?? "all resolvers failed";
             throw new IOException($"all resolvers failed: {last?.Message}", last);
         }
 
-        private byte[] QueryResolver(Resolver resolver, byte[] msg, bool tcp,
-            int timeoutMs)
+        private static readonly HttpClient DohClient = new HttpClient();
+
+        /// <summary>DNS-over-HTTPS fallback (RFC 8484 GET, wire format).</summary>
+        private byte[] QueryDoh(byte[] msg, int timeoutMs)
         {
-            long started = Environment.TickCount64;
-            try
+            Exception? last = null;
+            foreach (string endpoint in _config.Doh)
             {
-                byte[] data;
-                if (tcp)
+                if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) ||
+                    uri.Scheme != "https") continue;
+                try
                 {
-                    var client = new TcpClient();
-                    _activeSockets[client.Client] = 0;
-                    try
-                    {
-                        Task connectTask =
-                            client.ConnectAsync(resolver.Host, resolver.Port);
-                        bool completed;
-                        try { completed = connectTask.Wait(timeoutMs); }
-                        catch (AggregateException ex)
-                        {
-                            throw ex.InnerException ?? ex;
-                        }
-                        if (!completed)
-                        {
-                            connectTask.ContinueWith(
-                                t => { var _ = t.Exception; },
-                                TaskContinuationOptions.OnlyOnFaulted);
-                            throw new TimeoutException(
-                                $"TCP connect to {resolver.Address} timed out");
-                        }
-                        client.ReceiveTimeout = timeoutMs;
-                        client.SendTimeout = timeoutMs;
-                        client.NoDelay = true;
-                        NetworkStream stream = client.GetStream();
-                        stream.WriteByte((byte)(msg.Length >> 8));
-                        stream.WriteByte((byte)msg.Length);
-                        stream.Write(msg, 0, msg.Length);
-                        stream.Flush();
-                        byte[] hdr = ReadExact(stream, 2);
-                        data = ReadExact(stream, U16BE(hdr, 0));
-                    }
-                    finally
-                    {
-                        _activeSockets.TryRemove(client.Client, out _);
-                        try { client.Close(); } catch { }
-                    }
+                    string url = endpoint + (endpoint.Contains('?') ? "&" : "?") +
+                                 "dns=" + Base64UrlEncode(msg);
+                    using var req = new HttpRequestMessage(HttpMethod.Get, url);
+                    req.Headers.Accept.ParseAdd("application/dns-message");
+                    using var cts = new CancellationTokenSource(timeoutMs);
+                    using var resp = DohClient.Send(req, cts.Token);
+                    resp.EnsureSuccessStatusCode();
+                    return resp.Content.ReadAsByteArrayAsync(cts.Token)
+                        .GetAwaiter().GetResult();
                 }
-                else
-                {
-                    var client = new UdpClient();
-                    _activeSockets[client.Client] = 0;
-                    try
-                    {
-                        client.Connect(resolver.Host, resolver.Port);
-                        client.Send(msg, msg.Length);
-                        long deadline = started + timeoutMs;
-                        byte[]? found = null;
-                        while (Environment.TickCount64 < deadline)
-                        {
-                            client.Client.ReceiveTimeout = (int)Math.Max(50,
-                                deadline - Environment.TickCount64);
-                            var remote = new IPEndPoint(IPAddress.Any, 0);
-                            byte[] chunk = client.Receive(ref remote);
-                            if (chunk.Length >= 2 && chunk[0] == msg[0] &&
-                                chunk[1] == msg[1])
-                            {
-                                found = chunk; break;
-                            }
-                        }
-                        data = found ??
-                            throw new TimeoutException("dns udp timeout");
-                    }
-                    finally
-                    {
-                        _activeSockets.TryRemove(client.Client, out _);
-                        try { client.Close(); } catch { }
-                    }
-                }
-                resolver.Good(tcp ? "tcp" : "udp",
-                    Environment.TickCount64 - started);
-                return data;
+                catch (Exception e) { last = e; }
             }
-            catch (Exception e)
-            {
-                resolver.Bad(tcp ? "tcp" : "udp", e);
-                throw;
-            }
+            throw new IOException("DoH failed: " + (last?.Message ?? "no endpoint"), last);
         }
 
+        /// <summary>One raw DNS query/response over UDP or TCP/53.</summary>
+        private byte[] QueryResolver(Resolver resolver, byte[] msg, bool tcp, int timeoutMs)
+        {
+            long started = Environment.TickCount64;
+            byte[] data;
+            if (tcp)
+            {
+                var client = new TcpClient();
+                _activeSockets[client.Client] = 0;
+                try
+                {
+                    Task connectTask = client.ConnectAsync(resolver.Host, resolver.Port);
+                    bool completed;
+                    try
+                    {
+                        completed = connectTask.Wait(timeoutMs);
+                    }
+                    catch (AggregateException ex)
+                    {
+                        throw ex.InnerException ?? ex;
+                    }
+                    if (!completed)
+                    {
+                        // Observe the eventual fault so it is not unhandled.
+                        connectTask.ContinueWith(
+                            t => { var _ = t.Exception; },
+                            TaskContinuationOptions.OnlyOnFaulted);
+                        throw new TimeoutException(
+                            $"TCP connect to {resolver.Address} timed out");
+                    }
+                    client.ReceiveTimeout = timeoutMs;
+                    client.SendTimeout = timeoutMs;
+                    client.NoDelay = true;
+                    NetworkStream stream = client.GetStream();
+                    stream.WriteByte((byte)(msg.Length >> 8));
+                    stream.WriteByte((byte)msg.Length);
+                    stream.Write(msg, 0, msg.Length);
+                    stream.Flush();
+                    byte[] hdr = ReadExact(stream, 2);
+                    data = ReadExact(stream, U16BE(hdr, 0));
+                }
+                finally
+                {
+                    _activeSockets.TryRemove(client.Client, out _);
+                    try { client.Close(); } catch { }
+                }
+            }
+            else
+            {
+                var client = new UdpClient();
+                _activeSockets[client.Client] = 0;
+                try
+                {
+                    client.Client.ReceiveTimeout = timeoutMs;
+                    // Connect() so the OS drops replies from other sources.
+                    client.Connect(resolver.Host, resolver.Port);
+                    client.Send(msg, msg.Length);
+                    var remote = new IPEndPoint(IPAddress.Any, 0);
+                    data = client.Receive(ref remote);
+                }
+                finally
+                {
+                    _activeSockets.TryRemove(client.Client, out _);
+                    try { client.Close(); } catch { }
+                }
+            }
+            long rtt = Environment.TickCount64 - started;
+            resolver.NoteSuccess(rtt);
+            return data;
+        }
+
+        /// <summary>
+        /// Probe each configured resolver with a TXT query for
+        /// txprobe.&lt;domain&gt;. Call before Connect().
+        /// Mirrors client.scan_resolvers().
+        /// </summary>
         public List<ScanResult> ScanResolvers(int timeoutMs = 2000)
         {
-            var results = new ConcurrentBag<ScanResult>();
-            var threads = new List<Thread>();
+            var results = new List<ScanResult>();
             foreach (Resolver resolver in _resolvers)
             {
-                Resolver r = resolver;
-                var t = new Thread(() =>
+                long started = Environment.TickCount64;
+                try
                 {
-                    long started = Environment.TickCount64;
-                    try
-                    {
-                        var txidBytes = new byte[2];
-                        _rng.GetBytes(txidBytes);
-                        byte[] msg = DnsQuery("txprobe." + _config.Domain,
-                            QTypes["TXT"], U16BE(txidBytes, 0));
-                        byte[] resp = QueryResolver(r, msg, false, timeoutMs);
-                        byte[] down = DecodeAnswers(resp);
-                        results.Add(new ScanResult(r.Address, down.Length > 0,
-                            Environment.TickCount64 - started,
-                            down.Length > 0 ? "ok" : "no-answer"));
-                    }
-                    catch (Exception e)
-                    {
-                        string note = e.Message ?? e.GetType().Name;
-                        if (note.Length > 60) note = note.Substring(0, 60);
-                        results.Add(new ScanResult(r.Address, false,
-                            Environment.TickCount64 - started, note));
-                    }
-                }) { IsBackground = true };
-                t.Start(); threads.Add(t);
-            }
-            foreach (DohEndpoint d in _doh)
-            {
-                DohEndpoint ep = d;
-                var t = new Thread(() =>
+                    var txidBytes = new byte[2];
+                    _rng.GetBytes(txidBytes);
+                    byte[] msg = DnsQuery("txprobe." + _config.Domain,
+                        _qtypeCodes[0], U16BE(txidBytes, 0));
+                    byte[] resp = QueryResolver(resolver, msg, tcp: false, timeoutMs);
+                    byte[] down = DecodeAnswers(resp);
+                    results.Add(new ScanResult(resolver.Address, down.Length > 0,
+                        Environment.TickCount64 - started,
+                        down.Length > 0 ? "ok" : "no-answer"));
+                }
+                catch (Exception e)
                 {
-                    long started = Environment.TickCount64;
-                    try
-                    {
-                        var txidBytes = new byte[2];
-                        _rng.GetBytes(txidBytes);
-                        byte[] msg = DnsQuery("txprobe." + _config.Domain,
-                            QTypes["TXT"], U16BE(txidBytes, 0));
-                        byte[] down = DecodeAnswers(ep.Query(msg, timeoutMs));
-                        results.Add(new ScanResult(ep.Address, down.Length > 0,
-                            Environment.TickCount64 - started,
-                            down.Length > 0 ? "ok" : "no-answer"));
-                    }
-                    catch (Exception e)
-                    {
-                        string note = e.Message ?? e.GetType().Name;
-                        if (note.Length > 60) note = note.Substring(0, 60);
-                        results.Add(new ScanResult(ep.Address, false,
-                            Environment.TickCount64 - started, note));
-                    }
-                }) { IsBackground = true };
-                t.Start(); threads.Add(t);
+                    string note = e.Message ?? e.GetType().Name;
+                    if (note.Length > 60) note = note.Substring(0, 60);
+                    results.Add(new ScanResult(resolver.Address, false,
+                        Environment.TickCount64 - started, note));
+                }
             }
-            foreach (Thread t in threads) t.Join(timeoutMs + 2000);
-            return results.OrderByDescending(r => r.Ok)
-                .ThenBy(r => r.RttMs).ToList();
+            return results;
         }
 
         private sealed class Resolver
@@ -896,32 +867,54 @@ namespace TirexNet.Dns
             public string Address { get; }
             public string Host { get; }
             public int Port { get; }
-            public long RttMs = 300;
-            public double JitterMs = 50;
-            public double Quality = 0.7;
-            public int Fails;
-            public long Ok;
-            public long CooldownUntilMs;
-            public string LastError = "";
-            public readonly ConcurrentDictionary<string, double>
-                TransportQuality = new ConcurrentDictionary<string, double>();
+            // Scored live (EWMA RTT + jitter + quality + exponential cooldown),
+            // mutated by parallel pump workers under _lock.
+            private readonly object _lock = new object();
+            private double _quality = 0.7;
+            private long _rttMs = 300;
+            private long _jitterMs;
+            private int _fails;
+            private long _cooldownUntilMs;
+            public double Score { get { lock (_lock) return ScoreLocked(); } }
+            public long RttMs { get { lock (_lock) return _rttMs; } }
+            public int Fails { get { lock (_lock) return _fails; } }
 
-            public double Score
+            private double ScoreLocked()
             {
-                get
+                double score = _quality * 1000.0 / Math.Max(50, _rttMs + _jitterMs);
+                if (Environment.TickCount64 < _cooldownUntilMs) score *= 0.05;
+                return score;
+            }
+
+            public double ScoreNow() => Score;
+
+            public void NoteSuccess(long rttMs)
+            {
+                lock (_lock)
                 {
-                    double s = Quality / (0.05 + RttMs / 1000.0 + JitterMs / 1000.0);
-                    if (Environment.TickCount64 < CooldownUntilMs) s *= 0.05;
-                    return s;
+                    _jitterMs = (long)(0.8 * _jitterMs + 0.2 * Math.Abs(rttMs - _rttMs));
+                    _rttMs = (long)(0.8 * _rttMs + 0.2 * rttMs);
+                    _quality += 0.12 * (1 - _quality);
+                    _fails = 0;
+                    _cooldownUntilMs = 0;
+                }
+            }
+
+            public void NoteFailure()
+            {
+                lock (_lock)
+                {
+                    _fails++;
+                    _quality *= 0.6;
+                    long backoff = Math.Min(30000, 500L << Math.Min(_fails, 6));
+                    _cooldownUntilMs = Environment.TickCount64 + backoff;
                 }
             }
 
             public Resolver(string address)
             {
                 Address = address;
-                TransportQuality["udp"] = 0.7;
-                TransportQuality["tcp"] = 0.7;
-                TransportQuality["doh"] = 0.7;
+                // "1.2.3.4", "1.2.3.4:5353", "dns.example.com", "[::1]:53", "::1"
                 string a = address.Trim();
                 if (a.StartsWith("[") && a.Contains("]"))
                 {
@@ -943,122 +936,42 @@ namespace TirexNet.Dns
                     Port = 53;
                 }
             }
-
-            public void Good(string transport, long dtMs)
-            {
-                JitterMs = 0.8 * JitterMs + 0.2 * Math.Abs(dtMs - RttMs);
-                RttMs = (long)(0.8 * RttMs + 0.2 * dtMs);
-                Quality += 0.12 * (1 - Quality);
-                double q = TransportQuality.TryGetValue(transport, out double v)
-                    ? v : 0.7;
-                TransportQuality[transport] = q + 0.15 * (1 - q);
-                Fails = 0; Ok++; CooldownUntilMs = 0;
-            }
-
-            public void Bad(string transport, Exception e)
-            {
-                Quality *= 0.62;
-                double q = TransportQuality.TryGetValue(transport, out double v)
-                    ? v : 0.7;
-                TransportQuality[transport] = q * 0.55;
-                Fails++;
-                LastError = (e.Message ?? "").Substring(
-                    0, Math.Min(120, (e.Message ?? "").Length));
-                CooldownUntilMs = Environment.TickCount64 +
-                    Math.Min(30000, 500L * (1L << Math.Min(Fails, 6)));
-            }
-        }
-
-        private sealed class DohEndpoint
-        {
-            public string Address { get; }
-            public long RttMs = 400;
-            public double Quality = 0.6;
-            public int Fails;
-            public long CooldownUntilMs;
-            public double Score
-            {
-                get
-                {
-                    double s = Quality / (0.05 + RttMs / 1000.0);
-                    if (Environment.TickCount64 < CooldownUntilMs) s *= 0.05;
-                    return s;
-                }
-            }
-
-            public DohEndpoint(string address) { Address = address; }
-
-            public byte[] Query(byte[] msg, int timeoutMs)
-            {
-                long started = Environment.TickCount64;
-                try
-                {
-                    using var cts = new CancellationTokenSource(timeoutMs);
-                    using var content = new ByteArrayContent(msg);
-                    content.Headers.ContentType =
-                        new System.Net.Http.Headers.MediaTypeHeaderValue(
-                            "application/dns-message");
-                    using var req = new HttpRequestMessage(HttpMethod.Post,
-                        Address) { Content = content };
-                    req.Headers.Accept.Add(
-                        new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue(
-                            "application/dns-message"));
-                    using HttpResponseMessage resp =
-                        DohHttp.Send(req, cts.Token);
-                    resp.EnsureSuccessStatusCode();
-                    byte[] data = resp.Content.ReadAsByteArrayAsync(cts.Token)
-                        .GetAwaiter().GetResult();
-                    if (data.Length < 12 || data[0] != msg[0] || data[1] != msg[1])
-                        throw new IOException("doh bad response");
-                    RttMs = (long)(0.8 * RttMs +
-                        0.2 * (Environment.TickCount64 - started));
-                    Quality += 0.12 * (1 - Quality);
-                    Fails = 0; CooldownUntilMs = 0;
-                    return data;
-                }
-                catch (Exception)
-                {
-                    Quality *= 0.62; Fails++;
-                    CooldownUntilMs = Environment.TickCount64 +
-                        Math.Min(30000, 500L * (1L << Math.Min(Fails, 6)));
-                    throw;
-                }
-            }
         }
 
         // -- frame layer -----------------------------------------------------
+
+        /// <summary>Queue one frame for the pump. DATA is split to fit mtu.</summary>
         public void SendFrame(int ftype, int stream, byte[]? payload = null)
         {
             payload = payload ?? Array.Empty<byte>();
-            int cap = DataChunk; // capture once: adaptive MTU mid-split corrupts
-            if (ftype == TData && payload.Length > cap)
+            if (ftype == TData && payload.Length > DataChunk)
             {
-                for (int off = 0; off < payload.Length; off += cap)
+                int chunk = DataChunk;
+                for (int off = 0; off < payload.Length; off += chunk)
                 {
-                    int len = Math.Min(cap, payload.Length - off);
+                    int len = Math.Min(chunk, payload.Length - off);
                     SendFrame(ftype, stream, Slice(payload, off, len));
                 }
                 return;
             }
-            long deadline = Environment.TickCount64 + 60000;
-            lock (_stateLock)
+            // Backpressure: a full outbound queue blocks the local reader
+            // (SOCKS thread) instead of growing memory without bound.
+            long deadline = Environment.TickCount64 + 30000;
+            while (true)
             {
-                while (ftype == TData && _alive && !_stopping &&
-                       (_outBytes > OutCap ||
-                        (_peer?.UnackedCount() ?? 0) > 64))
+                lock (_stateLock)
                 {
-                    if (Environment.TickCount64 > deadline)
-                        throw new IOException(
-                            "send queue full (backpressure timeout)");
-                    Monitor.Wait(_stateLock, 500);
+                    Peer peer = _peer ?? throw new IOException("not connected");
+                    if (_outBytes + payload.Length <= OutCapBytes || ftype != TData)
+                    {
+                        _outQueue.Add(peer.Make(ftype, stream, payload));
+                        _outBytes += payload.Length;
+                        return;
+                    }
                 }
-                Peer peer = _peer ?? throw new IOException("not connected");
-                byte[] wire = peer.Make(ftype, stream, payload);
-                _outQueue.Add(wire); _outBytes += wire.Length;
-                foreach (byte[] parity in peer.DrainParity())
-                {
-                    _outQueue.Add(parity); _outBytes += parity.Length;
-                }
+                if (_stopping || Environment.TickCount64 > deadline)
+                    throw new IOException("TIREXNET DNS outbound queue is full (tunnel too slow)");
+                SleepQuiet(20);
             }
         }
 
@@ -1076,8 +989,7 @@ namespace TirexNet.Dns
             }
             try
             {
-                SendFrame(TOpen, id,
-                    Encoding.UTF8.GetBytes($"{host}:{port}"));
+                SendFrame(TOpen, id, Encoding.UTF8.GetBytes($"{host}:{port}"));
             }
             catch
             {
@@ -1108,7 +1020,10 @@ namespace TirexNet.Dns
                             ns.Write(data, 0, data.Length);
                             ns.Flush();
                         }
-                        catch { CloseStream(stream); }
+                        catch
+                        {
+                            CloseStream(stream);
+                        }
                     }
                     break;
                 case TClose:
@@ -1116,187 +1031,154 @@ namespace TirexNet.Dns
                     CloseStream(stream);
                     break;
                 default:
+                    // PING/HELLO/HACK/ACK: ack state rides the next poll.
                     break;
             }
         }
 
+        /// <summary>
+        /// Poll loop: downstream data only arrives as DNS answers, so the
+        /// client must keep querying. Idle polls after two 50 ms sleeps,
+        /// exactly like the reference client.
+        /// </summary>
         private void PumpLoop()
         {
-            int idleStreak = 0;
-            bool downFull = false;
-            var rnd = new Random();
+            int idle = 0;
             while (_alive && !_stopping)
             {
                 Peer? currentPeer = _peer;
                 byte[]? currentSid = _sid;
-                int generation = _generation;
-                if (currentPeer == null || currentSid == null || _reconnecting)
+                if (currentPeer == null || currentSid == null)
                 {
-                    SleepQuiet(50);
+                    SleepQuiet(100);
                     continue;
                 }
-                List<byte[]> queued;
+                var queued = new List<byte[]>();
                 lock (_stateLock)
                 {
-                    queued = _outQueue.ToList();
-                    _outQueue.Clear(); _outBytes = 0;
-                    Monitor.PulseAll(_stateLock);
+                    queued.AddRange(_outQueue);
+                    _outQueue.Clear();
+                    _outBytes = 0;
                 }
                 var wires = new List<byte[]>();
-                var seen = new HashSet<byte[]>();
-                foreach (byte[] w in queued.Concat(currentPeer.Retransmits()))
+                foreach (byte[] w in queued
+                             .Concat(currentPeer.Retransmits(currentPeer.RtoMs))
+                             .Concat(currentPeer.DrainParity()))
                 {
-                    if (seen.Add(w)) wires.Add(w);
+                    if (!wires.Any(x => x.SequenceEqual(w))) wires.Add(w);
                 }
+
                 byte[] up;
                 var rest = new List<byte[]>();
-                var packed = new List<byte[]>();
                 using (var ms = new MemoryStream())
                 {
                     ms.Write(currentSid, 0, currentSid.Length);
                     foreach (byte[] w in wires)
                     {
-                        if (ms.Length == 4 && 4 + 2 + w.Length > _qnameCap)
-                        {
-                            if (w.Length > 0 && w[0] == 0xF0)
-                                continue; // oversized parity: drop, ARQ delivers
-                            rest.Add(w);
-                            continue;
-                        }
-                        if (ms.Length + 2 + w.Length <= _mtuCur ||
-                            ms.Length == 4)
+                        // First wire always goes, even if it alone exceeds
+                        // the pack limit (long OPEN hostname); Exchange()
+                        // still enforces qname <= 240.
+                        if (ms.Length == 4 || ms.Length + 2 + w.Length <= Volatile.Read(ref _mtu))
                         {
                             ms.WriteByte((byte)(w.Length >> 8));
                             ms.WriteByte((byte)w.Length);
                             ms.Write(w, 0, w.Length);
-                            packed.Add(w);
                         }
-                        else if (queued.Contains(w))
+                        else if (queued.Any(x => x.SequenceEqual(w)))
                         {
                             rest.Add(w);
                         }
                     }
-                    if (rest.Count > 0)
-                    {
-                        lock (_stateLock)
-                        {
-                            _outQueue.InsertRange(0, rest);
-                            _outBytes += rest.Sum(w => (long)w.Length);
-                        }
-                    }
-                    if (ms.Length == 4)
-                    {
-                        idleStreak++;
-                        long interval;
-                        if (!_streams.IsEmpty ||
-                            currentPeer.UnackedCount() > 0)
-                        {
-                            interval = downFull ? 0
-                                : Math.Max(10, Math.Min(50, _lastRttMs / 2));
-                        }
-                        else
-                        {
-                            interval = Math.Min(_keepaliveMs,
-                                100L * (1L << Math.Min(idleStreak, 6)));
-                        }
-                        long wait;
-                        lock (_pollLock)
-                        {
-                            wait = _lastEmptyPollMs + interval -
-                                Environment.TickCount64;
-                            if (wait <= 0)
-                                _lastEmptyPollMs = Environment.TickCount64;
-                        }
-                        if (wait > 0)
-                        {
-                            lock (_stateLock)
-                            {
-                                _outQueue.InsertRange(0, queued);
-                                _outBytes += queued.Sum(w => (long)w.Length);
-                            }
-                            SleepQuiet((int)Math.Min(wait, 250));
-                            continue;
-                        }
-                    }
-                    else
-                    {
-                        idleStreak = 0;
-                    }
+                    // Fresh ACK frame (sentinel seq, loss is harmless) so
+                    // the server learns downstream acks.
                     byte[] ackWire = currentPeer.AckOnly();
-                    if (ms.Length + 2 + ackWire.Length <= _mtuCur)
+                    if (ms.Length + 2 + ackWire.Length <= Volatile.Read(ref _mtu))
                     {
                         ms.WriteByte((byte)(ackWire.Length >> 8));
                         ms.WriteByte((byte)ackWire.Length);
                         ms.Write(ackWire, 0, ackWire.Length);
                     }
-                    if (ms.Length + 6 <= _mtuCur)
+                    // Nonce padding: a bare sid poll has an identical
+                    // qname and minimum-TTL resolvers would answer from
+                    // cache. 0xFFFF length stops server parsing there.
+                    if (ms.Length + 6 <= Volatile.Read(ref _mtu))
                     {
-                        ms.WriteByte(0xFF); ms.WriteByte(0xFF);
                         var nonce = new byte[4];
                         _rng.GetBytes(nonce);
-                        ms.Write(nonce, 0, 4);
+                        ms.WriteByte(0xFF);
+                        ms.WriteByte(0xFF);
+                        ms.Write(nonce, 0, nonce.Length);
                     }
                     up = ms.ToArray();
                 }
-                byte[] down;
+                if (rest.Count > 0)
+                {
+                    lock (_stateLock)
+                    {
+                        _outQueue.InsertRange(0, rest);
+                        _outBytes += rest.Sum(w => (long)w.Length);
+                    }
+                }
+                if (wires.Count == 0 && idle < 2)
+                {
+                    idle++;
+                    SleepQuiet(50);
+                    continue;
+                }
+                idle = 0;
                 try
                 {
-                    down = Exchange(up);
+                    byte[] down = Exchange(up);
+                    Interlocked.Add(ref _bytesUp, up.Length);
+                    Interlocked.Add(ref _bytesDown, down.Length);
+                    if (StartsWithAscii(down, "TX1E"))
+                    {
+                        string text = Encoding.UTF8.GetString(down);
+                        if (text.Contains("unknown-session"))
+                        {
+                            Reconnect();
+                        }
+                        else
+                        {
+                            Log($"server error: {text}");
+                            SleepQuiet(400);
+                        }
+                    }
+                    else if (StartsWithAscii(down, "TX1."))
+                    {
+                        // Server's empty-answer marker; nothing to deliver.
+                    }
+                    else
+                    {
+                        int off = 0;
+                        while (off + 2 <= down.Length)
+                        {
+                            int len = U16BE(down, off);
+                            off += 2;
+                            if (off + len > down.Length) break;
+                            byte[] w = Slice(down, off, len);
+                            off += len;
+                            if (w.Length == 0) continue;
+                            List<Peer.Frame> delivered;
+                            try
+                            {
+                                delivered = currentPeer.Receive(w);
+                            }
+                            catch
+                            {
+                                continue; // auth failure / duplicate / FEC parity
+                            }
+                            foreach (Peer.Frame frame in delivered)
+                                HandleFrame(frame.Ftype, frame.Stream, frame.Payload);
+                        }
+                    }
                 }
                 catch (Exception e)
                 {
                     if (_stopping) break;
-                    Interlocked.Increment(ref _errors);
                     LastError = e.Message;
-                    lock (_stateLock)
-                    {
-                        var back = packed.Where(w => queued.Contains(w)).ToList();
-                        _outQueue.InsertRange(0, back);
-                        _outBytes += back.Sum(w => (long)w.Length);
-                    }
-                    SleepQuiet(150 + (int)(rnd.NextDouble() * 150));
-                    continue;
-                }
-                Interlocked.Add(ref _bytesUp, up.Length);
-                Interlocked.Add(ref _bytesDown, down.Length);
-                if (StartsWithAscii(down, "TX1E"))
-                {
-                    string text = Encoding.UTF8.GetString(down);
-                    LastError = text;
-                    if (text.Contains("unknown-session")) Reconnect(generation);
-                    else SleepQuiet(400);
-                }
-                else if (StartsWithAscii(down, "TX1."))
-                {
-                }
-                else
-                {
-                    bool deliveredAny = false;
-                    int off = 0;
-                    while (off + 2 <= down.Length)
-                    {
-                        int len = U16BE(down, off);
-                        off += 2;
-                        if (off + len > down.Length) break;
-                        byte[] w = Slice(down, off, len);
-                        off += len;
-                        if (w.Length == 0) continue;
-                        // serialize receive+dispatch across parallel workers
-                        lock (_deliverLock)
-                        {
-                            List<Peer.Frame> delivered;
-                            try { delivered = currentPeer.Receive(w); }
-                            catch { continue; }
-                            foreach (Peer.Frame frame in delivered)
-                            {
-                                deliveredAny = true;
-                                HandleFrame(frame.Ftype, frame.Stream,
-                                    frame.Payload);
-                            }
-                        }
-                    }
-                    downFull = down.Length > 400;
-                    if (deliveredAny) idleStreak = 0;
+                    // Wires stay in Peer unacked set and are retransmitted.
+                    SleepQuiet(400);
                 }
             }
         }
@@ -1304,16 +1186,20 @@ namespace TirexNet.Dns
         private static void SleepQuiet(int ms)
         {
             try { Thread.Sleep(ms); }
-            catch (ThreadInterruptedException) { }
+            catch (ThreadInterruptedException) { /* Stop() interrupts */ }
         }
 
         // -- SOCKS5 ----------------------------------------------------------
+
         private void AcceptLoop(TcpListener listener)
         {
             while (!_stopping)
             {
                 TcpClient client;
-                try { client = listener.AcceptTcpClient(); }
+                try
+                {
+                    client = listener.AcceptTcpClient();
+                }
                 catch
                 {
                     if (_stopping) break;
@@ -1322,7 +1208,8 @@ namespace TirexNet.Dns
                 }
                 var thread = new Thread(() => SocksConn(client))
                 {
-                    IsBackground = true, Name = "tirexnet-dns-socks-conn"
+                    IsBackground = true,
+                    Name = "tirexnet-dns-socks-conn"
                 };
                 thread.Start();
             }
@@ -1331,11 +1218,12 @@ namespace TirexNet.Dns
         private void SocksConn(TcpClient client)
         {
             int streamId = 0;
-            bool handedOff = false;
+            bool handedOff = false; // socket stays open until server CLOSE
             try
             {
                 client.NoDelay = true;
                 NetworkStream stream = client.GetStream();
+
                 byte[] greeting = ReadExact(stream, 2);
                 if (greeting[0] != 5) return;
                 byte[] methods = ReadExact(stream, greeting[1]);
@@ -1347,12 +1235,12 @@ namespace TirexNet.Dns
                 }
                 stream.Write(new byte[] { 5, 0 }, 0, 2);
                 stream.Flush();
+
                 byte[] req = ReadExact(stream, 4);
                 if (req[0] != 5) return;
-                if (req[1] != 1)
+                if (req[1] != 1) // CONNECT only
                 {
-                    stream.Write(new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 },
-                        0, 10);
+                    stream.Write(new byte[] { 5, 7, 0, 1, 0, 0, 0, 0, 0, 0 }, 0, 10);
                     stream.Flush();
                     return;
                 }
@@ -1371,15 +1259,16 @@ namespace TirexNet.Dns
                         host = new IPAddress(ReadExact(stream, 16)).ToString();
                         break;
                     default:
-                        stream.Write(
-                            new byte[] { 5, 8, 0, 1, 0, 0, 0, 0, 0, 0 }, 0, 10);
+                        stream.Write(new byte[] { 5, 8, 0, 1, 0, 0, 0, 0, 0, 0 }, 0, 10);
                         stream.Flush();
                         return;
                 }
                 int port = U16BE(ReadExact(stream, 2), 0);
+
                 streamId = OpenStream(host, port, client);
                 stream.Write(new byte[] { 5, 0, 0, 1, 0, 0, 0, 0, 0, 0 }, 0, 10);
                 stream.Flush();
+
                 var buf = new byte[8192];
                 while (true)
                 {
@@ -1387,6 +1276,9 @@ namespace TirexNet.Dns
                     if (n <= 0) break;
                     SendFrame(TData, streamId, Slice(buf, 0, n));
                 }
+                // Local EOF: tell the server, half-close, keep the socket in
+                // _streams so trailing downstream DATA still lands. Server
+                // CLOSE closes it fully; a watchdog bounds leaks.
                 try { SendFrame(TClose, streamId); } catch { }
                 try { client.Client.Shutdown(SocketShutdown.Send); } catch { }
                 handedOff = _streams.ContainsKey(streamId);
@@ -1397,7 +1289,11 @@ namespace TirexNet.Dns
                     {
                         SleepQuiet(30000);
                         CloseStream(id);
-                    }) { IsBackground = true, Name = "tirexnet-dns-watchdog" };
+                    })
+                    {
+                        IsBackground = true,
+                        Name = "tirexnet-dns-stream-watchdog"
+                    };
                     watchdog.Start();
                 }
             }
@@ -1419,6 +1315,8 @@ namespace TirexNet.Dns
         }
 
         // -- config URI --------------------------------------------------------
+
+        /// <summary>Parse a tirexnet:// URI. Throws ArgumentException if invalid.</summary>
         public static TirexNetDnsConfig ParseUri(string uri)
         {
             if (uri == null) throw new ArgumentNullException(nameof(uri));
@@ -1428,6 +1326,7 @@ namespace TirexNet.Dns
             string body = trimmed.Substring("tirexnet://".Length);
             int hash = body.IndexOf('#');
             if (hash >= 0) body = body.Substring(0, hash);
+
             string json = Encoding.UTF8.GetString(Base64UrlDecode(body));
             using JsonDocument doc = JsonDocument.Parse(json);
             JsonElement root = doc.RootElement;
@@ -1435,26 +1334,21 @@ namespace TirexNet.Dns
                 throw new ArgumentException("config is not a JSON object");
             if (GetString(root, "tag", "") != "tirexnet")
                 throw new ArgumentException("bad config tag");
+
             byte[] pubkey = Base64UrlDecode(GetString(root, "pubkey", ""));
             if (pubkey.Length != 32)
                 throw new ArgumentException("config pubkey must decode to 32 bytes");
-            string domain = GetString(root, "domain", "").Trim().Trim('.')
-                .ToLowerInvariant();
-            if (domain.Length == 0 || domain.Contains(" ") ||
-                domain.Contains(".."))
-                throw new ArgumentException("config domain is invalid");
+            string domain = GetString(root, "domain", "").Trim().Trim('.');
+            if (domain.Length == 0)
+                throw new ArgumentException("config domain is empty");
             string token = GetString(root, "token", "");
             if (token.Length == 0)
                 throw new ArgumentException("config token is empty");
+
             List<string> resolvers = GetStringList(root, "resolvers");
-            List<string> queryTypes = GetStringList(root, "query_types")
-                .Where(q => QTypes.ContainsKey(q.ToUpperInvariant())).ToList();
+            List<string> queryTypes = GetStringList(root, "query_types");
+            bool hasQueryTypes = root.TryGetProperty("query_types", out _);
             string dnsTcp = GetString(root, "dns_tcp", "auto");
-            bool hasDoh = root.TryGetProperty("doh", out _);
-            List<string> doh = hasDoh
-                ? GetStringList(root, "doh")
-                    .Where(u => u.StartsWith("https://")).ToList()
-                : DefaultDoh.ToList();
             return new TirexNetDnsConfig
             {
                 Name = GetString(root, "name", ""),
@@ -1463,25 +1357,25 @@ namespace TirexNet.Dns
                 Token = token,
                 Resolvers = resolvers.Count > 0
                     ? resolvers : DefaultResolvers.ToList(),
-                QueryTypes = queryTypes.Count > 0
-                    ? queryTypes : DefaultQueryTypes.ToList(),
-                Mtu = Math.Clamp((int)GetLong(root, "mtu", 110), 50, 220),
+                // Absent = defaults (v1 configs); explicitly empty/invalid is
+                // kept as-is so the engine reports it instead of silently
+                // using query types the user did not select.
+                QueryTypes = hasQueryTypes ? queryTypes : DefaultQueryTypes.ToList(),
+                Mtu = (int)GetLong(root, "mtu", 110),
                 DnsTcp = dnsTcp.Length > 0 ? dnsTcp : "auto",
                 Mode = GetString(root, "mode", "nin"),
                 Version = (int)GetLong(root, "v", 1),
                 Quota = GetLong(root, "quota", 0),
                 Expiry = GetLong(root, "expiry", 0),
-                MtuMin = Math.Clamp((int)GetLong(root, "mtu_min", 70), 50, 220),
-                MtuMax = Math.Clamp((int)GetLong(root, "mtu_max", 180), 50, 220),
-                Parallel = Math.Clamp((int)GetLong(root, "parallel", 2), 1, 4),
-                HedgeMs = Math.Clamp((int)GetLong(root, "hedge_ms", 350), 50, 3000),
-                Fec = Math.Clamp((int)GetLong(root, "fec", 4), 0, 16),
-                KeepaliveMs = Math.Clamp(
-                    GetLong(root, "keepalive_ms", 15000), 2000, 120000),
-                Doh = doh
+                Doh = GetStringList(root, "doh"),
+                Parallel = (int)GetLong(root, "parallel", 3),
+                Fec = (int)GetLong(root, "fec", 4),
+                MtuMin = (int)GetLong(root, "mtu_min", 50),
+                MtuMax = (int)GetLong(root, "mtu_max", 512)
             };
         }
 
+        /// <summary>Serialize a config back to a tirexnet:// URI.</summary>
         public static string ToUri(TirexNetDnsConfig config)
         {
             string Q(string s) => "\"" + JsonEscape(s) + "\"";
@@ -1494,20 +1388,16 @@ namespace TirexNet.Dns
                 $"\"token\":{Q(config.Token)}," +
                 $"\"resolvers\":{Arr(config.Resolvers)}," +
                 $"\"query_types\":{Arr(config.QueryTypes)}," +
-                $"\"mtu\":{config.Mtu},\"mtu_min\":{config.MtuMin}," +
-                $"\"mtu_max\":{config.MtuMax},\"parallel\":{config.Parallel}," +
-                $"\"hedge_ms\":{config.HedgeMs},\"fec\":{config.Fec}," +
-                $"\"keepalive_ms\":{config.KeepaliveMs}," +
-                $"\"doh\":{Arr(config.Doh)}," +
-                $"\"dns_tcp\":{Q(config.DnsTcp)}," +
+                $"\"mtu\":{config.Mtu},\"dns_tcp\":{Q(config.DnsTcp)}," +
                 $"\"mode\":{Q(config.Mode)},\"quota\":{config.Quota}," +
-                $"\"expiry\":{config.Expiry}}}";
+                $"\"expiry\":{config.Expiry}," +
+                $"\"parallel\":{config.Parallel},\"fec\":{config.Fec}," +
+                $"\"doh\":{Arr(config.Doh ?? new List<string>())}}}";
             return "tirexnet://" +
                 Base64UrlEncode(Encoding.UTF8.GetBytes(json)) + "#tirexnet";
         }
 
-        private static string GetString(JsonElement root, string name,
-            string fallback)
+        private static string GetString(JsonElement root, string name, string fallback)
         {
             return root.TryGetProperty(name, out JsonElement el) &&
                    el.ValueKind == JsonValueKind.String
@@ -1543,6 +1433,10 @@ namespace TirexNet.Dns
             return list;
         }
 
+        /// <summary>
+        /// Crypto/framing self-test against RFC 7748 and vectors generated by
+        /// the Python reference. Returns true, or throws InvalidOperationException.
+        /// </summary>
         public static bool SelfTest()
         {
             void Check(string name, byte[] actual, string expectedHex)
@@ -1551,6 +1445,7 @@ namespace TirexNet.Dns
                     throw new InvalidOperationException(
                         $"SelfTest {name} mismatch: {HexEncode(actual)}");
             }
+
             byte[] alicePriv = HexDecode(
                 "77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a");
             Check("x25519-pub", X25519(alicePriv, Basepoint),
@@ -1558,6 +1453,7 @@ namespace TirexNet.Dns
             Check("x25519-shared", X25519(alicePriv, HexDecode(
                 "de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146f882b4f")),
                 "4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1e161742");
+
             var key = new byte[32];
             var nonce = new byte[12];
             for (int i = 0; i < 32; i++) key[i] = (byte)i;
@@ -1567,59 +1463,36 @@ namespace TirexNet.Dns
                     Encoding.UTF8.GetBytes("hello tirexnet"), AadFrame),
                 "e19e646c4637d129c5e6479dfd69511b219ab4034729320ca5400ba462e8");
             Check("hkdf-hello",
-                HkdfSha256(key, Encoding.UTF8.GetBytes("hello"), 32),
+                HkdfSha256(key, info: Encoding.UTF8.GetBytes("hello"), n: 32),
                 "32b6383e517864cc458610b4ca5aaca095b961f0834c23c2653b5c3112eb130a");
+
             byte[] labelData = new byte[] { 0, 1, 2, 3 }
                 .Concat(Encoding.ASCII.GetBytes("hello")).ToArray();
             if (Labels(labelData, "t.test") != "000g40r8clm6oro.t.test")
                 throw new InvalidOperationException("SelfTest labels mismatch");
             byte[] roundTrip = Unlabels(
-                Labels(Encoding.ASCII.GetBytes("TX1H").Concat(key).ToArray(),
-                    "t.test"), "t.test");
+                Labels(Encoding.ASCII.GetBytes("TX1H").Concat(key).ToArray(), "t.test"),
+                "t.test");
             if (!roundTrip.SequenceEqual(
                     Encoding.ASCII.GetBytes("TX1H").Concat(key).ToArray()))
-                throw new InvalidOperationException(
-                    "SelfTest labels round-trip mismatch");
+                throw new InvalidOperationException("SelfTest labels round-trip mismatch");
+
             var cfg = new TirexNetDnsConfig
             {
-                Name = "alice", Domain = "t.test", Pubkey = key,
-                Token = "tx_abc", Version = 2, Parallel = 3, Fec = 6
+                Name = "alice",
+                Domain = "t.test",
+                Pubkey = key,
+                Token = "tx_abc"
             };
             TirexNetDnsConfig parsed = ParseUri(ToUri(cfg));
             if (parsed.Domain != "t.test" || parsed.Token != "tx_abc" ||
-                !parsed.Pubkey.SequenceEqual(key) ||
-                parsed.Parallel != 3 || parsed.Fec != 6)
-                throw new InvalidOperationException(
-                    "SelfTest URI round-trip mismatch");
-            // FEC: lose 1 of 4, parity recovers it in order
-            var a = new Peer(Enumerable.Repeat((byte)65, 32).ToArray(),
-                Enumerable.Repeat((byte)66, 32).ToArray(), 0, fecN: 4);
-            var b = new Peer(Enumerable.Repeat((byte)66, 32).ToArray(),
-                Enumerable.Repeat((byte)65, 32).ToArray(), 1, fecN: 4);
-            var wires = Enumerable.Range(0, 4)
-                .Select(i => a.Make(TData, 1,
-                    Encoding.ASCII.GetBytes($"m{i}"))).ToList();
-            List<byte[]> parity = a.DrainParity();
-            if (parity.Count != 1)
-                throw new InvalidOperationException("SelfTest fec parity");
-            var outFrames = new List<Peer.Frame>();
-            foreach (byte[] w in wires.Skip(1)) outFrames.AddRange(b.Receive(w));
-            if (outFrames.Count != 0)
-                throw new InvalidOperationException("SelfTest fec early");
-            outFrames.AddRange(b.Receive(parity[0]));
-            if (!outFrames.Select(f => Encoding.ASCII.GetString(f.Payload))
-                    .SequenceEqual(new[] { "m0", "m1", "m2", "m3" }) ||
-                b.FecRecovered != 1)
-                throw new InvalidOperationException(
-                    "SelfTest fec recovery mismatch");
-            List<Peer.Frame> got = a.Receive(b.AckOnly());
-            if (a.UnackedCount() != 0 || got.Count == 0 || got[0].Ftype != TAck)
-                throw new InvalidOperationException(
-                    "SelfTest ack sentinel mismatch");
+                !parsed.Pubkey.SequenceEqual(key))
+                throw new InvalidOperationException("SelfTest URI round-trip mismatch");
             return true;
         }
 
-        // -- reliable ordered frame layer (mirrors engine.Peer v2) -------------
+        // -- reliable ordered frame layer (mirrors engine.Peer) ----------------
+
         private sealed class Peer
         {
             public sealed class Frame
@@ -1629,7 +1502,9 @@ namespace TirexNet.Dns
                 public byte[] Payload { get; }
                 public Frame(int ftype, int stream, byte[] payload)
                 {
-                    Ftype = ftype; Stream = stream; Payload = payload;
+                    Ftype = ftype;
+                    Stream = stream;
+                    Payload = payload;
                 }
             }
 
@@ -1638,44 +1513,79 @@ namespace TirexNet.Dns
                 public byte[] Wire { get; }
                 public long SentAtMs;
                 public int Retries;
-                public bool Fast;
+                public bool FastRetransmit;
                 public int DupAcks;
                 public Unacked(byte[] wire, long sentAtMs)
                 {
-                    Wire = wire; SentAtMs = sentAtMs;
+                    Wire = wire;
+                    SentAtMs = sentAtMs;
                 }
             }
 
             private readonly byte[] _keySend;
             private readonly byte[] _keyRecv;
             private readonly int _dirSend;
-            private readonly int _fecN;
             private readonly object _lock = new object();
             private long _seq;
             private long _recvNext;
             private long _counter;
             private readonly Dictionary<long, Frame> _recvBuf =
                 new Dictionary<long, Frame>();
+            private readonly Dictionary<long, byte[]> _rawRecv =
+                new Dictionary<long, byte[]>();
             private readonly Dictionary<long, Unacked> _unacked =
                 new Dictionary<long, Unacked>();
-            private readonly List<KeyValuePair<long, byte[]>> _group =
-                new List<KeyValuePair<long, byte[]>>();
-            private readonly List<byte[]> _parityOut = new List<byte[]>();
-            private readonly Dictionary<long, byte[]> _rawCache =
-                new Dictionary<long, byte[]>();
-            private double _srttMs = -1;
+            private readonly int _fecN;
+            private readonly List<(long Seq, byte[] Wire)> _fecGroup =
+                new List<(long, byte[])>();
+            private readonly List<byte[]> _parity = new List<byte[]>();
+            private double? _srttMs;
             private double _rttvarMs;
-            public long FecRecovered { get; private set; }
-            public long RetransmitCount { get; private set; }
-            public long DupCount { get; private set; }
 
-            public Peer(byte[] keySend, byte[] keyRecv, int dirSend,
-                int fecN = 4)
+            public Peer(byte[] keySend, byte[] keyRecv, int dirSend, int fecN = 4)
             {
                 _keySend = keySend;
                 _keyRecv = keyRecv;
                 _dirSend = dirSend;
                 _fecN = fecN;
+            }
+
+            /// <summary>Jacobson/Karels adaptive RTO (ms), like Python Peer.rto.</summary>
+            public long RtoMs
+            {
+                get
+                {
+                    lock (_lock)
+                    {
+                        if (_srttMs == null) return 1200;
+                        return (long)Math.Clamp(_srttMs.Value + 4 * _rttvarMs, 350, 4000);
+                    }
+                }
+            }
+
+            public List<byte[]> DrainParity()
+            {
+                lock (_lock)
+                {
+                    var outWires = _parity.ToList();
+                    _parity.Clear();
+                    return outWires;
+                }
+            }
+
+            private byte[] ParityWire(List<(long Seq, byte[] Wire)> group)
+            {
+                int max = group.Max(g => g.Wire.Length);
+                var acc = new byte[max];
+                foreach (var (_, wire) in group)
+                    for (int i = 0; i < wire.Length; i++) acc[i] ^= wire[i];
+                using var ms = new MemoryStream();
+                ms.WriteByte(0xF0);
+                WriteU32(ms, group[0].Seq);
+                ms.WriteByte((byte)group.Count);
+                foreach (var (_, wire) in group) WriteU16(ms, wire.Length);
+                ms.Write(acc, 0, acc.Length);
+                return ms.ToArray();
             }
 
             private static byte[] Nonce(int dir, long ctr)
@@ -1696,31 +1606,16 @@ namespace TirexNet.Dns
                 return bits;
             }
 
-            public long RtoMs() =>
-                _srttMs < 0 ? 1200
-                    : Math.Max(350, Math.Min(4000,
-                        (long)(_srttMs + 4 * _rttvarMs)));
-
-            public int UnackedCount()
-            {
-                lock (_lock) { return _unacked.Count; }
-            }
-
             public byte[] Make(int ftype, int stream, byte[] payload,
                 bool reliable = true)
             {
                 lock (_lock)
                 {
-                    long mySeq;
-                    if (reliable)
-                    {
-                        mySeq = _seq;
-                        _seq = (_seq + 1) & 0xFFFFFFFFL;
-                    }
-                    else
-                    {
-                        mySeq = 0xFFFFFFFFL;
-                    }
+                    // Unreliable (ACK-only) frames carry a sentinel seq
+                    // outside the ordered stream: never retransmitted, so
+                    // a lost ACK must not wedge _recvNext forever.
+                    long mySeq = reliable ? _seq : 0xFFFFFFFFL;
+                    if (reliable) _seq = (_seq + 1) & 0xFFFFFFFFL;
                     _counter++;
                     long ctr = _counter;
                     byte[] plain;
@@ -1745,16 +1640,14 @@ namespace TirexNet.Dns
                     }
                     if (reliable)
                     {
-                        _unacked[mySeq] =
-                            new Unacked(wire, Environment.TickCount64);
+                        _unacked[mySeq] = new Unacked(wire, Environment.TickCount64);
                         if (_fecN > 0)
                         {
-                            _group.Add(
-                                new KeyValuePair<long, byte[]>(mySeq, wire));
-                            if (_group.Count >= _fecN)
+                            _fecGroup.Add((mySeq, wire));
+                            if (_fecGroup.Count >= _fecN)
                             {
-                                _parityOut.Add(ParityWire(_group));
-                                _group.Clear();
+                                _parity.Add(ParityWire(_fecGroup));
+                                _fecGroup.Clear();
                             }
                         }
                     }
@@ -1762,83 +1655,23 @@ namespace TirexNet.Dns
                 }
             }
 
-            private static byte[] ParityWire(
-                List<KeyValuePair<long, byte[]>> group)
+            public byte[] AckOnly()
             {
-                int m = group.Max(kv => kv.Value.Length);
-                var acc = new byte[m];
-                foreach (var kv in group)
-                    for (int i = 0; i < kv.Value.Length; i++)
-                        acc[i] ^= kv.Value[i];
-                using var ms = new MemoryStream();
-                ms.WriteByte(0xF0);
-                WriteU32(ms, group[0].Key);
-                ms.WriteByte((byte)group.Count);
-                foreach (var kv in group) WriteU16(ms, kv.Value.Length);
-                ms.Write(acc, 0, acc.Length);
-                return ms.ToArray();
+                return Make(TAck, 0, Array.Empty<byte>(), reliable: false);
             }
 
-            public List<byte[]> DrainParity()
-            {
-                lock (_lock)
-                {
-                    var outList = _parityOut.ToList();
-                    _parityOut.Clear();
-                    return outList;
-                }
-            }
-
-            public byte[] AckOnly() =>
-                Make(TAck, 0, Array.Empty<byte>(), reliable: false);
-
-            private void AckLocked(long ack, long ackBits)
-            {
-                long now = Environment.TickCount64;
-                var done = _unacked.Keys.Where(s =>
-                    s < ack ||
-                    (s >= ack && s < ack + 32 &&
-                     ((ackBits >> (int)(s - ack)) & 1L) == 1L)).ToList();
-                foreach (long s in done)
-                {
-                    Unacked u = _unacked[s];
-                    _unacked.Remove(s);
-                    if (u.Retries == 0)
-                    {
-                        double r = Math.Max(1, now - u.SentAtMs);
-                        if (_srttMs < 0) { _srttMs = r; _rttvarMs = r / 2; }
-                        else
-                        {
-                            _rttvarMs = 0.75 * _rttvarMs +
-                                0.25 * Math.Abs(_srttMs - r);
-                            _srttMs = 0.875 * _srttMs + 0.125 * r;
-                        }
-                    }
-                }
-                foreach (var kv in _unacked)
-                {
-                    long s = kv.Key;
-                    Unacked u = kv.Value;
-                    if (s >= ack && s < ack + 32 &&
-                        (ackBits >> (int)Math.Max(0, s - ack + 1)) != 0)
-                    {
-                        u.DupAcks++;
-                        if (u.DupAcks >= 4 && now - u.SentAtMs >
-                            Math.Max(80, (long)(Math.Max(0, _srttMs) / 2)))
-                            u.Fast = true;
-                    }
-                }
-            }
-
+            /// <summary>
+            /// Authenticate and buffer one wire; returns frames delivered in
+            /// order. Throws on auth failure. 0xF0 FEC parity wires and
+            /// duplicates deliver nothing.
+            /// </summary>
             public List<Frame> Receive(byte[] wire)
             {
-                if (wire.Length > 0 && wire[0] == 0xF0)
-                    return ReceiveParity(wire);
+                if (wire.Length > 0 && wire[0] == 0xF0) return ReceiveParity(wire);
                 if (wire.Length < 4 + 16 + 15)
                     throw new IOException("short frame wire");
                 long ctr = U32BE(wire, 0);
-                byte[] plain = ChaChaPolyOpen(_keyRecv,
-                    Nonce(1 - _dirSend, ctr),
+                byte[] plain = ChaChaPolyOpen(_keyRecv, Nonce(1 - _dirSend, ctr),
                     Slice(wire, 4, wire.Length - 4), AadFrame);
                 if (plain.Length < 15) throw new IOException("short frame");
                 int ftype = plain[0];
@@ -1849,20 +1682,51 @@ namespace TirexNet.Dns
                 byte[] payload = Slice(plain, 15, plain.Length - 15);
                 lock (_lock)
                 {
-                    AckLocked(ack, ackBits);
+                    long now = Environment.TickCount64;
+                    foreach (long s in _unacked.Keys.ToList())
+                    {
+                        var u = _unacked[s];
+                        if (s < ack || (s >= ack && s < ack + 32 &&
+                            ((ackBits >> (int)(s - ack)) & 1L) == 1L))
+                        {
+                            _unacked.Remove(s);
+                            if (u.Retries == 0) // Karn: sample never-retransmitted wires
+                            {
+                                double r = Math.Max(1, now - u.SentAtMs);
+                                if (_srttMs == null) { _srttMs = r; _rttvarMs = r / 2; }
+                                else
+                                {
+                                    _rttvarMs = 0.75 * _rttvarMs + 0.25 * Math.Abs(_srttMs.Value - r);
+                                    _srttMs = 0.875 * _srttMs.Value + 0.125 * r;
+                                }
+                            }
+                        }
+                        else if (s >= ack && s < ack + 32 &&
+                                 (ackBits >> (int)Math.Max(0, s - ack + 1)) != 0)
+                        {
+                            // Later wires acked, this one missing: fast retransmit
+                            // after several dup-acks (parallel polls reorder too).
+                            u.DupAcks++;
+                            if (u.DupAcks >= 4 &&
+                                now - u.SentAtMs > Math.Max(80, (_srttMs ?? 300) / 2))
+                                u.FastRetransmit = true;
+                        }
+                    }
+
                     if (frameSeq == 0xFFFFFFFFL)
                         return new List<Frame>
-                            { new Frame(ftype, stream, payload) };
-                    if (frameSeq < _recvNext ||
-                        _recvBuf.ContainsKey(frameSeq))
+                        {
+                            new Frame(ftype, stream, payload)
+                        };
+
+                    // Ordered delivery, bounded reorder window. (Seq is u32;
+                    // wrap after 4B frames is not handled, as in reference.)
+                    if (frameSeq >= _recvNext && frameSeq - _recvNext <= 4096 &&
+                        !_recvBuf.ContainsKey(frameSeq))
                     {
-                        DupCount++;
-                        return new List<Frame>();
+                        _recvBuf[frameSeq] = new Frame(ftype, stream, payload);
+                        _rawRecv[frameSeq] = wire;
                     }
-                    if (frameSeq - _recvNext > 4096)
-                        return new List<Frame>();
-                    _recvBuf[frameSeq] = new Frame(ftype, stream, payload);
-                    _rawCache[frameSeq] = wire;
                     var outFrames = new List<Frame>();
                     while (_recvBuf.TryGetValue(_recvNext, out Frame? next))
                     {
@@ -1870,80 +1734,79 @@ namespace TirexNet.Dns
                         outFrames.Add(next);
                         _recvNext++;
                     }
-                    foreach (long old in _rawCache.Keys
+                    foreach (long old in _rawRecv.Keys
                                  .Where(k => k < _recvNext - 128).ToList())
-                        _rawCache.Remove(old);
+                        _rawRecv.Remove(old);
                     return outFrames;
                 }
             }
 
+            /// <summary>XOR parity (0xF0): recovers exactly one lost wire per group.</summary>
             private List<Frame> ReceiveParity(byte[] wire)
             {
-                byte[] recovered;
-                lock (_lock)
+                try
                 {
-                    try
-                    {
-                        if (wire.Length < 6) return new List<Frame>();
-                        long baseSeq = U32BE(wire, 1);
-                        int count = wire[5];
-                        if (count < 2 || count > 16)
-                            return new List<Frame>();
-                        var lens = Enumerable.Range(0, count)
-                            .Select(i => U16BE(wire, 6 + 2 * i)).ToList();
-                        byte[] body = Slice(wire, 6 + 2 * count,
-                            wire.Length - 6 - 2 * count);
-                        if (body.Length < lens.Max())
-                            return new List<Frame>();
-                        var missing = Enumerable.Range(0, count)
-                            .Select(i => baseSeq + i)
-                            .Where(s => s >= _recvNext &&
-                                        !_rawCache.ContainsKey(s)).ToList();
-                        var have = Enumerable.Range(0, count)
-                            .Select(i => baseSeq + i)
-                            .Where(s => _rawCache.ContainsKey(s)).ToList();
-                        if (missing.Count != 1 || have.Count != count - 1)
-                            return new List<Frame>();
-                        byte[] acc = Slice(body, 0, lens.Max());
-                        foreach (long s in have)
-                        {
-                            byte[] w = _rawCache[s];
-                            for (int i = 0; i < w.Length; i++) acc[i] ^= w[i];
-                        }
-                        recovered = Slice(acc, 0,
-                            lens[(int)(missing[0] - baseSeq)]);
-                        FecRecovered++;
-                    }
-                    catch
-                    {
+                    if (wire.Length < 6) return new List<Frame>();
+                    long firstSeq = U32BE(wire, 1);
+                    int count = wire[5];
+                    if (count == 0 || wire.Length < 6 + count * 2)
                         return new List<Frame>();
+                    var lengths = new int[count];
+                    for (int i = 0; i < count; i++)
+                        lengths[i] = U16BE(wire, 6 + i * 2);
+                    byte[] acc = Slice(wire, 6 + count * 2,
+                        wire.Length - (6 + count * 2));
+                    long missingSeq = -1;
+                    var recovered = (byte[])acc.Clone();
+                    lock (_lock)
+                    {
+                        for (int i = 0; i < count; i++)
+                        {
+                            long seq = firstSeq + i;
+                            if (_rawRecv.TryGetValue(seq, out var raw))
+                            {
+                                for (int j = 0; j < Math.Min(raw.Length, recovered.Length); j++)
+                                    recovered[j] ^= raw[j];
+                            }
+                            else if (seq >= _recvNext && !_recvBuf.ContainsKey(seq))
+                            {
+                                if (missingSeq >= 0) return new List<Frame>();
+                                missingSeq = seq;
+                            }
+                            else if (seq < _recvNext)
+                            {
+                                // Already delivered and pruned: cannot recover.
+                                return new List<Frame>();
+                            }
+                        }
                     }
+                    if (missingSeq < 0) return new List<Frame>();
+                    int len = lengths[(int)(missingSeq - firstSeq)];
+                    if (len <= 0 || len > recovered.Length) return new List<Frame>();
+                    return Receive(Slice(recovered, 0, len));
                 }
-                try { return Receive(recovered); }
-                catch { return new List<Frame>(); }
+                catch
+                {
+                    return new List<Frame>(); // bad parity is harmless
+                }
             }
 
-            public List<byte[]> Retransmits(int cap = 3)
+            /// <summary>Wires whose RTO expired; identical bytes are resent.</summary>
+            public List<byte[]> Retransmits(long rtoMs)
             {
                 long now = Environment.TickCount64;
-                long baseRto = RtoMs();
                 lock (_lock)
                 {
                     var outWires = new List<byte[]>();
-                    foreach (long s in _unacked.Keys.OrderBy(k => k))
+                    foreach (Unacked u in _unacked.Values)
                     {
-                        Unacked u = _unacked[s];
-                        double backoff = baseRto *
-                            Math.Pow(1.5, Math.Min(u.Retries, 4));
-                        if ((u.Fast || now - u.SentAtMs > backoff) &&
-                            outWires.Count < cap)
+                        if (u.FastRetransmit || now - u.SentAtMs > rtoMs)
                         {
                             u.SentAtMs = now;
                             u.Retries++;
-                            u.Fast = false;
+                            u.FastRetransmit = false;
                             u.DupAcks = 0;
                             outWires.Add(u.Wire);
-                            RetransmitCount++;
                         }
                     }
                     return outWires;

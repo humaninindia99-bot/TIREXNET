@@ -11,7 +11,7 @@ public static class ShareExport
     /// <summary>Null when the profile may be shared; otherwise the reason it may not.</summary>
     public static string? WhyNotShareable(Profile p)
     {
-        if (p.Protected) return "This is a protected profile. It cannot be edited, copied or shared.";
+        // No lock concept: every profile can be edited, copied and shared.
         if (p.ReadOnly || !string.Equals(p.Source, "local", StringComparison.OrdinalIgnoreCase))
             return "Profiles synced from your account cannot be shared directly.";
         if (string.IsNullOrWhiteSpace(p.Raw)) return "This profile has no configuration to share.";

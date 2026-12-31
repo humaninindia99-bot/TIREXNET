@@ -3,7 +3,7 @@ using TIREXNET.Core.Models;
 
 namespace TIREXNET.Core.Parsing;
 
-public enum FieldKind { Text, Number, Secret, Choice, Multiline }
+public enum FieldKind { Text, Number, Secret, Choice, Multiline, ToggleSet }
 
 /// <summary>One input of the manual / decoded-profile form (Android "FieldSpec").</summary>
 public sealed class FieldSpec

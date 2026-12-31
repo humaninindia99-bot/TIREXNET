@@ -591,7 +591,6 @@ namespace TIREXNET.UI
         /// <summary>Android-style one-line summary: decoded fields instead of the raw link. Secrets (UUID, passwords, keys) are never shown here.</summary>
         private static string FormatProfileDetail(Profile p)
         {
-            if (p.Protected) return $"{p.Name} — {p.Badge}, {p.Protocol.ToUpperInvariant()} · Protected profile: server details are hidden";
             var sb = new System.Text.StringBuilder();
             sb.Append($"{p.Name} — {p.Badge}, {p.Protocol.ToUpperInvariant()} · Source: {p.SourceLabel}");
             if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
@@ -605,7 +604,6 @@ namespace TIREXNET.UI
             {
                 sb.Append($" · Endpoint: {p.Endpoint}");
             }
-            if (p.Protected) sb.Append(" · Protected");
             if (p.ReadOnly) sb.Append(" · Synced from your account (read-only)");
             return sb.ToString();
         }
@@ -643,7 +641,7 @@ namespace TIREXNET.UI
 
         private void OnImportUri(object sender, RoutedEventArgs e)
         {
-            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Protected/panel profiles stay non-editable.", "", true);
+            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Every profile stays fully editable.", "", true);
             if (text != null) ImportText(text, null);
         }
 
@@ -703,7 +701,6 @@ namespace TIREXNET.UI
         {
             var p = PickedProfile();
             if (p == null) return;
-            if (p.Protected) { Dialogs.Info(this, "This profile was shared as protected: it can be connected, disconnected and deleted, but not renamed."); return; }
             if (p.ReadOnly) { Dialogs.Info(this, "Profiles synced from your account are read-only."); return; }
             var name = Dialogs.Prompt(this, "Rename profile", "Profile name:", p.Name);
             if (!string.IsNullOrWhiteSpace(name)) AppServices.Profiles.Rename(p.Id, name!);
@@ -770,7 +767,6 @@ namespace TIREXNET.UI
         {
             var p = PickedProfile();
             if (p == null) return;
-            if (p.Protected) { ShowProtectedInfo(p); return; }
             // Every format opens in the structured decoder: each part is its own field and
             // unknown parts are preserved under "Advanced / Preserved fields".
             if (!StructuredDecoder.TryDecode(p.Raw, null, out var decoded, out var decodeError) || decoded == null)
@@ -898,11 +894,11 @@ namespace TIREXNET.UI
 
         private void ShowProtectedInfo(Profile p)
         {
+            // No lock concept: this only shows details; edit/copy/share stay available.
             Dialogs.Info(this,
-                $"{p.Name}\n\nProtocol: {p.Badge} · {p.Protocol.ToUpperInvariant()}\nSource: Imported · Protected share\n\n" +
-                "The server address and credentials are intentionally hidden. This profile can be connected, disconnected and deleted, but not edited, renamed, copied or shared. " +
-                "The lock is enforced by the app only; it cannot stop someone who modifies the app or inspects its storage.",
-                "Protected profile");
+                $"{p.Name}\n\nProtocol: {p.Badge} · {p.Protocol.ToUpperInvariant()}\nSource: {p.SourceLabel}\n\n" +
+                "This profile is fully editable, copyable and shareable.",
+                "Profile details");
         }
 
         private void OnPrivacy(object sender, RoutedEventArgs e)
@@ -1097,6 +1093,7 @@ namespace TIREXNET.UI
             SetSortPing.IsChecked = s.SortByPing;
             SetSlipMode.SelectedIndex = s.SlipResolverMode == "fast" ? 1 : s.SlipResolverMode == "reliable" ? 2 : 0;
             SetSlipTimeout.Text = s.SlipTimeoutSec.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            LoadTirexDnsSettingsToUi(s);
             LoadUpdateSettings(s);
             // Xray / SlipNet now always run as a local proxy plus the Windows system proxy (VPN mode was removed from the UI).
             if (s.Mode != ConnectionMode.Proxy) { s.Mode = ConnectionMode.Proxy; AppServices.Settings.Save(); }
@@ -1138,6 +1135,101 @@ namespace TIREXNET.UI
             }
         }
 
+        private static readonly string[] TirexQueryTypeChoices =
+            { "TXT", "AAAA", "HTTPS", "CNAME", "MX", "SRV", "A" };
+
+        private void LoadTirexDnsSettingsToUi(AppSettings s)
+        {
+            var selected = (s.TirexDnsQueryTypes ?? "")
+                .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(q => q.ToUpperInvariant()).ToList();
+            SetTirexQueryTypes.Children.Clear();
+            foreach (var choice in TirexQueryTypeChoices)
+            {
+                SetTirexQueryTypes.Children.Add(new System.Windows.Controls.Primitives.ToggleButton
+                {
+                    Content = choice,
+                    Tag = choice,
+                    IsChecked = selected.Contains(choice),
+                    MinWidth = 64,
+                    MinHeight = 38,
+                    Margin = new Thickness(0, 0, 8, 8),
+                    Padding = new Thickness(12, 6, 12, 6),
+                });
+            }
+            SetTirexResolvers.Text = s.TirexDnsResolvers ?? "";
+            SetTirexMtu.Text = s.TirexDnsMtu.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            SetTirexParallel.Text = s.TirexDnsParallel.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            SelectComboTag(SetTirexTcp, s.TirexDnsTcp);
+            SelectComboTag(SetTirexMode, s.TirexDnsMode);
+        }
+
+        private static void SelectComboTag(ComboBox combo, string? tag)
+        {
+            foreach (var item in combo.Items.OfType<ComboBoxItem>())
+                if ((item.Tag as string) == tag) { combo.SelectedItem = item; return; }
+            combo.SelectedIndex = 0;
+        }
+
+        private string TirexQueryTypesFromUi() => string.Join(", ",
+            SetTirexQueryTypes.Children
+                .OfType<System.Windows.Controls.Primitives.ToggleButton>()
+                .Where(b => b.IsChecked == true)
+                .Select(b => b.Tag as string ?? ""));
+
+        /// <summary>Writes the dedicated TIREXNET DNS settings into the selected profile (decoder rebuild).</summary>
+        private void OnApplyTirexDnsSettings(object sender, RoutedEventArgs e)
+        {
+            var p = AppServices.Profiles.Selected;
+            if (p == null || p.Engine != EngineKind.TirexNetDns)
+            {
+                Dialogs.Info(this, "Select a TIREXNET DNS profile first, then apply these settings to it.");
+                return;
+            }
+            if (!StructuredDecoder.TryDecode(p.Raw, null, out var decoded, out var err) || decoded == null)
+            {
+                Dialogs.Error(this, err);
+                return;
+            }
+            var values = new Dictionary<string, string>(decoded.Values);
+            values["queryTypes"] = TirexQueryTypesFromUi();
+            if (SetTirexResolvers.Text.Trim().Length > 0)
+                values["resolvers"] = SetTirexResolvers.Text.Trim();
+            values["mtu"] = SetTirexMtu.Text.Trim();
+            values["dnsTcp"] = (SetTirexTcp.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto";
+            values["mode"] = (SetTirexMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "nin";
+            var result = decoded.Rebuild(values);
+            if (!result.Ok || string.IsNullOrWhiteSpace(result.Raw))
+            {
+                Dialogs.Error(this, result.Error ?? "The settings could not be applied.");
+                return;
+            }
+            p.Raw = result.Raw.Trim();
+            AppServices.Profiles.Update(p);
+            SettingsMessage.Text = $"TIREXNET DNS settings applied to \"{p.Name}\". Query types: {TirexQueryTypesFromUi()}.";
+            SettingsMessage.Foreground = (Brush)FindResource("MintBrush");
+            RefreshProfiles();
+        }
+
+        private void OnLoadTirexDnsSettings(object sender, RoutedEventArgs e)
+        {
+            var p = AppServices.Profiles.Selected;
+            if (p == null || p.Engine != EngineKind.TirexNetDns ||
+                !TirexNetDnsProfile.TryDecode(p.Raw, out var config, out _) || config == null)
+            {
+                Dialogs.Info(this, "Select a TIREXNET DNS profile first.");
+                return;
+            }
+            var s = AppServices.Settings.Current;
+            s.TirexDnsQueryTypes = string.Join(", ", config.QueryTypes);
+            s.TirexDnsResolvers = string.Join("\n", config.Resolvers);
+            s.TirexDnsMtu = config.Mtu;
+            s.TirexDnsTcp = config.DnsTcp;
+            s.TirexDnsMode = config.Mode;
+            s.TirexDnsParallel = config.Parallel;
+            LoadTirexDnsSettingsToUi(s);
+        }
+
         private void OnSaveSettings(object sender, RoutedEventArgs e)
         {
             if (AppServices.Manager.State is ConnectionState.Connected or ConnectionState.Connecting)
@@ -1171,6 +1263,12 @@ namespace TIREXNET.UI
                 SortByPing = SetSortPing.IsChecked == true,
                 SlipResolverMode = SetSlipMode.SelectedIndex == 1 ? "fast" : SetSlipMode.SelectedIndex == 2 ? "reliable" : "default",
                 SlipTimeoutSec = int.TryParse(SetSlipTimeout.Text.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var slipT) ? slipT : 0,
+                TirexDnsQueryTypes = TirexQueryTypesFromUi(),
+                TirexDnsResolvers = SetTirexResolvers.Text.Trim(),
+                TirexDnsMtu = int.TryParse(SetTirexMtu.Text.Trim(), out var tirexMtu) ? tirexMtu : 0,
+                TirexDnsTcp = (SetTirexTcp.SelectedItem as ComboBoxItem)?.Tag as string ?? "auto",
+                TirexDnsMode = (SetTirexMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "nin",
+                TirexDnsParallel = int.TryParse(SetTirexParallel.Text.Trim(), out var tirexPar) ? tirexPar : 0,
                 LastUpdateCheckUtc = cur.LastUpdateCheckUtc,
             };
             if (!ReadUpdateSettings(next, out var updateError))

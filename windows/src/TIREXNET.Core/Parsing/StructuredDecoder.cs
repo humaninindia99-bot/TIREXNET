@@ -20,6 +20,8 @@ public sealed class DecodedProfile
     public string FileName { get; init; } = "";
     public string Note { get; init; } = "";
     public string OriginalRaw { get; init; } = "";
+    /// <summary>Link form variant ("uri" for URL-style vmess, "whitedns" for nested profile JSON).</summary>
+    public string Form { get; init; } = "";
 
     // Original structure, kept so rebuild starts from it and only overwrites edited parts.
     internal JsonObject? BaseJson { get; init; }
@@ -54,9 +56,12 @@ public static partial class StructuredDecoder
                 DnsChangerProfile.IsScheme(text) ? DecodeDnsChanger(text) :
                 SoarProfile.IsScheme(text) ? DecodeSoar(text) :
                 SlipNetProfile.LooksLikeSlipNet(text) ? DecodeSlipNet(text) :
-                text.StartsWith("masterdns://", StringComparison.OrdinalIgnoreCase) ? DecodeMasterDns(text) :
-                text.StartsWith("stormdns://", StringComparison.OrdinalIgnoreCase) ? DecodeTomlTunnel(text, "stormdns") :
-                text.StartsWith("cottendns://", StringComparison.OrdinalIgnoreCase) ? DecodeTomlTunnel(text, "cottendns") :
+                text.StartsWith("masterdns://", StringComparison.OrdinalIgnoreCase) ?
+                    WhiteDnsProfile.IsWhiteDns(text) ? DecodeWhiteDns(text, "masterdns") : DecodeMasterDns(text) :
+                text.StartsWith("stormdns://", StringComparison.OrdinalIgnoreCase) ?
+                    WhiteDnsProfile.IsWhiteDns(text) ? DecodeWhiteDns(text, "stormdns") : DecodeTomlTunnel(text, "stormdns") :
+                text.StartsWith("cottendns://", StringComparison.OrdinalIgnoreCase) ?
+                    WhiteDnsProfile.IsWhiteDns(text) ? DecodeWhiteDns(text, "cottendns") : DecodeTomlTunnel(text, "cottendns") :
                 MhrvProfile.IsScheme(text) ? DecodeMhrv(text) :
                 SniSpoofProfile.IsScheme(text) ? DecodePatterniha(text) :
                 text.StartsWith("vless://", StringComparison.OrdinalIgnoreCase) ? DecodeXrayUri(text, "vless") :
@@ -107,8 +112,8 @@ public static partial class StructuredDecoder
             "tirexnet-share" => RebuildShare(d, values),
             "soar" => RebuildSoar(d, values),
             _ when d.ProtocolId.StartsWith("slipnet", StringComparison.Ordinal) => RebuildSlipNet(d, values),
-            "masterdns" => RebuildMasterDns(d, values),
-            "stormdns" or "cottendns" => RebuildTomlTunnel(d, values),
+            "masterdns" => d.Form == "whitedns" ? RebuildWhiteDns(d, values) : RebuildMasterDns(d, values),
+            "stormdns" or "cottendns" => d.Form == "whitedns" ? RebuildWhiteDns(d, values) : RebuildTomlTunnel(d, values),
             "mhrv" => RebuildMhrv(d, values),
             "patterniha" => RebuildPatterniha(d, values),
             "openvpn" => RebuildOpenVpn(d, values),
@@ -337,7 +342,9 @@ public static partial class StructuredDecoder
             AddQueryPreserved(uriFields, uriValues, query, uriPath);
             return new DecodedProfile
             {
-                ProtocolId = "vmess", Label = "VMess", Fields = uriFields, Values = uriValues, OriginalRaw = raw,
+                ProtocolId = "vmess", Label = "VMess (URL form)", Fields = uriFields, Values = uriValues,
+                OriginalRaw = raw, Form = "uri",
+                Note = "URL-style vmess://uuid@host:port link; saving keeps this form.",
             };
         }
         if (!ProfileParser.TryParseEndpoint(raw, out var ep, out var err) || ep == null)
@@ -368,17 +375,60 @@ public static partial class StructuredDecoder
 
     private static ManualResult RebuildVmess(DecodedProfile d, IReadOnlyDictionary<string, string> values)
     {
-        if (d.BaseJson == null) return RebuildXrayUri(d, values); // URI form
+        if (d.Form == "uri" || d.BaseJson == null)
+        {
+            // URL form rebuilds as a URL (never silently converted to base64 JSON),
+            // unknown query parameters preserved.
+            var host = Get(values, "host");
+            if (host.Length == 0) return Fail("Address is required.", "host");
+            if (!int.TryParse(Get(values, "port"), out var port) || port is < 1 or > 65535)
+                return Fail("Port must be between 1 and 65535.", "port");
+            if (Get(values, "id").Length == 0) return Fail("UUID is required.", "id");
+            var q = new List<string>();
+            void Add(string k, string v) { if (v.Length > 0) q.Add(k + "=" + Uri.EscapeDataString(v)); }
+            Add("encryption", Get(values, "vmessSecurity") is { Length: > 0 } scyU ? scyU : "auto");
+            if (Get(values, "alterId") is { Length: > 0 } aidU && aidU != "0") Add("aidU", aidU);
+            Add("type", Get(values, "netUwork") is { Length: > 0 } netU ? ProfileParser.NormalizeNetwork(netU) : "tcp");
+            Add("security", Get(values, "security").ToLowerInvariant() is { Length: > 0 } sec ? sec : "none");
+            Add("sni", Get(values, "sni"));
+            Add("alpn", Get(values, "alpn"));
+            Add("fp", Get(values, "fingerprint"));
+            Add("pbk", Get(values, "publicKey"));
+            Add("sid", Get(values, "shortId"));
+            Add("spx", Get(values, "spiderX"));
+            Add("path", Get(values, "netUwork") == "grpc" ? Get(values, "serviceName") : Get(values, "path"));
+            Add("host", Get(values, "hostHeader"));
+            Add("serviceName", Get(values, "serviceName"));
+            Add("mode", Get(values, "mode"));
+            Add("headerType", Get(values, "headerType") is { Length: > 0 } ht && ht != "none" ? ht : "");
+            Add("seed", Get(values, "seed"));
+            Add("extra", Get(values, "extra"));
+            if (Get(values, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase))
+                Add("allowInsecure", "1");
+            var hostText = host.Contains(':') && !host.StartsWith('[') ? "[" + host + "]" : host;
+            var uriLink = $"vmess://{Uri.EscapeDataString(Get(values, "id"))}@{hostText}:{port}?" +
+                       string.Join("&", q);
+            if (Get(values, "name").Length > 0)
+                uriLink += "#" + Uri.EscapeDataString(Get(values, "name"));
+            return new ManualResult { Raw = AppendPreservedQuery(uriLink, values) };
+        }
         var built = ManualProfile.Build("vmess", values);
         if (!built.Ok) return built;
         // Start from the original payload so unknown keys survive, overwrite known ones.
         var json = (JsonObject)d.BaseJson.DeepClone();
-        json["v"] = Get(values, "preserved:vmess:v") is { Length: > 0 } ver ? ver : "2";
+        // Keep the original JSON types (numeric port/aid/v stay numeric).
+        JsonNode Typed(string key, string text) =>
+            d.BaseJson![key]?.GetValueKind() == JsonValueKind.Number &&
+            long.TryParse(text, out var num) ? JsonValue.Create(num) : text;
+        json["v"] = Typed("v", Get(values, "preserved:vmess:v") is { Length: > 0 } ver ? ver : "2");
         json["ps"] = Get(values, "name");
         json["add"] = Get(values, "host");
-        json["port"] = Get(values, "port");
+        json["port"] = Typed("port", Get(values, "port"));
         json["id"] = Get(values, "id");
-        json["aid"] = Get(values, "alterId") is { Length: > 0 } aid ? aid : "0";
+        json["aid"] = Typed("aid", Get(values, "alterId") is { Length: > 0 } aid ? aid : "0");
+        if (Get(values, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase))
+            json["allowInsecure"] = true;
+        else json.Remove("allowInsecure");
         json["scy"] = Get(values, "vmessSecurity") is { Length: > 0 } scy ? scy : "auto";
         var network = Get(values, "network") is { Length: > 0 } net ? ProfileParser.NormalizeNetwork(net) : "tcp";
         json["net"] = network;
@@ -662,7 +712,7 @@ public static partial class StructuredDecoder
             new() { Key = "engine", Label = "Engine (Android ConfigEngine)" },
             new() { Key = "innerRaw", Label = "Inner configuration", Kind = FieldKind.Multiline, Required = true,
                 Hint = "The wrapped config itself; decode it separately to edit its fields" },
-            new() { Key = "protected", Label = "Protected (recipient cannot edit)", Kind = FieldKind.Choice,
+            new() { Key = "protected", Label = "Protected flag in link (ignored — no lock in this app)", Kind = FieldKind.Choice,
                 Choices = new[] { "false", "true" }, Default = "false" },
             new() { Key = "origin", Label = "Origin", Advanced = true },
             new() { Key = "country", Label = "Country code", Advanced = true },
@@ -751,6 +801,8 @@ public static partial class StructuredDecoder
             new() { Key = "publicKey", Label = "Soar Ed25519 public key", Kind = FieldKind.Secret, Required = true },
             new() { Key = "resolvers", Label = "DNS resolvers (one per line)", Kind = FieldKind.Multiline, Required = true },
             new() { Key = "country", Label = "Discovery country", Advanced = true },
+            new() { Key = "encryptionMethod", Label = "Encryption method", Advanced = true },
+            new() { Key = "encryptionKey", Label = "Encryption key", Kind = FieldKind.Secret, Advanced = true },
             new() { Key = "form", Label = "Link form", Kind = FieldKind.Choice, Choices = new[] { "json", "url" }, Advanced = true },
         };
         var values = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -761,7 +813,14 @@ public static partial class StructuredDecoder
             ["resolvers"] = string.Join("\n", data.Resolvers),
             ["country"] = data.Country,
             ["form"] = data.JsonForm ? "json" : "url",
+            ["encryptionMethod"] = "",
+            ["encryptionKey"] = "",
         };
+        if (data.JsonForm && WhiteDnsProfile.TryDecode(raw, out var wdSoar, out _) && wdSoar != null)
+        {
+            values["encryptionMethod"] = wdSoar.EncryptionMethod?.ToString() ?? "";
+            values["encryptionKey"] = wdSoar.EncryptionKey;
+        }
         foreach (var kv in data.Settings)
         {
             var key = "preserved:soar-setting:" + kv.Key;
@@ -779,7 +838,10 @@ public static partial class StructuredDecoder
             };
             foreach (var (path, node) in FlattenJson(json))
             {
-                if (mapped.Contains(path) || path.StartsWith("profile.soarSettings", StringComparison.Ordinal)) continue;
+                if (mapped.Contains(path)) continue;
+                // soarSettings leaves already shown as named settings above.
+                if (path.StartsWith("profile.soarSettings.", StringComparison.Ordinal) &&
+                    data.Settings.ContainsKey(path["profile.soarSettings.".Length..])) continue;
                 var key = "preserved:soar-json:" + path;
                 fields.Add(Preserved(key, path));
                 values[key] = JsonText(node);
@@ -834,6 +896,15 @@ public static partial class StructuredDecoder
                 else settings[name] = ParseJsonValue(kv.Value.Trim(), settings[name]);
             }
             if (settings.Count > 0) profile["soarSettings"] = settings; else profile.Remove("soarSettings");
+            if (Get(values, "encryptionMethod").Length > 0 || RawGet(values, "encryptionKey").Length > 0)
+            {
+                var enc = profile["encryption"] as JsonObject ?? new JsonObject();
+                if (int.TryParse(Get(values, "encryptionMethod"), out var encMethod))
+                    enc["method"] = encMethod;
+                if (RawGet(values, "encryptionKey").Length > 0)
+                    enc["key"] = RawGet(values, "encryptionKey");
+                profile["encryption"] = enc;
+            }
             foreach (var kv in values)
             {
                 if (!kv.Key.StartsWith("preserved:soar-json:", StringComparison.Ordinal)) continue;

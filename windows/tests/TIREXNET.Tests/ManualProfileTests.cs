@@ -195,14 +195,16 @@ public class ShareExportTests
     }
 
     [Fact]
-    public void ProtectedShare_ImportsLocked_AndCannotBeSharedAgain()
+    public void ProtectedShare_ImportsUnlocked_NoLockConcept()
     {
+        // 2026-12-31: no lock concept — a protected-flag share imports as a
+        // normal editable/copyable/shareable profile.
         var link = ShareExport.CreateLink(Local(), protectedShare: true);
         var imported = Assert.Single(ProfileParser.ParseText(link).Profiles);
-        Assert.True(imported.Protected);
-        Assert.Equal("Protected profile", imported.DisplayEndpoint);
-        Assert.NotNull(ShareExport.WhyNotShareable(imported));
-        Assert.Throws<InvalidOperationException>(() => ShareExport.CreateLink(imported, false));
+        Assert.False(imported.Protected);
+        Assert.Equal(imported.Endpoint, imported.DisplayEndpoint);
+        Assert.Null(ShareExport.WhyNotShareable(imported));
+        Assert.StartsWith(TirexShare.Scheme, ShareExport.CreateLink(imported, false));
     }
 
     [Fact]

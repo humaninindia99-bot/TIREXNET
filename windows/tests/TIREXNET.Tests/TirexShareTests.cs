@@ -61,12 +61,12 @@ public class TirexShareTests
     }
 
     [Fact]
-    public void ParseText_SlipNet_BecomesASlipNetProfileAndKeepsProtection()
+    public void ParseText_SlipNet_BecomesASlipNetProfile_ProtectionFlagIgnoredNoLock()
     {
         var r = ProfileParser.ParseText(SlipLink);
         var prof = Assert.Single(r.Profiles);
         Assert.Equal(EngineKind.SlipNet, prof.Engine);
-        Assert.True(prof.Protected);
+        Assert.False(prof.Protected); // no lock concept on import
         Assert.Equal("1.1.1.1", prof.SelectedResolver);
         Assert.Equal(new[] { "1.1.1.1", "9.9.9.9" }, prof.DnsResolvers);
         Assert.Equal("v", prof.CustomSettings["k"]);

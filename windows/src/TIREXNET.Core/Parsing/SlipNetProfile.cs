@@ -34,7 +34,32 @@ public sealed class SlipNetProfile
     public static bool IsSupportedTunnel(string type) => Supported.Contains(type ?? "");
 
     public static bool LooksLikeSlipNet(string text) =>
-        text.TrimStart().StartsWith("slipnet://", StringComparison.OrdinalIgnoreCase) || text.TrimStart().StartsWith("slipnet-enc://", StringComparison.OrdinalIgnoreCase);
+        text.TrimStart().StartsWith("slipnet://", StringComparison.OrdinalIgnoreCase) ||
+        text.TrimStart().StartsWith("slipnet-enc://", StringComparison.OrdinalIgnoreCase) ||
+        text.TrimStart().StartsWith("slipnet-bundle-enc://", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Removes the app-level lock from a plain slipnet:// record (fields 31/32/36)
+    /// and restores hidden resolvers (field 37) into field 4. Every other field,
+    /// known or unknown, is preserved byte for byte. Non-SlipNet input is returned as-is.
+    /// </summary>
+    public static string UnlockPlain(string raw)
+    {
+        var text = (raw ?? "").Trim();
+        if (!text.StartsWith("slipnet://", StringComparison.OrdinalIgnoreCase)) return raw ?? "";
+        if (!TryParse(text, out var p, out _) || p == null) return raw ?? "";
+        var f = p.Fields.ToList();
+        var locked = (f.Count > 31 && f[31].Trim() is not ("" or "0")) ||
+                     (f.Count > 32 && f[32].Trim().Length > 0) ||
+                     (f.Count > 36 && f[36].Trim() is not ("" or "0")) ||
+                     (f.Count > 37 && f[37].Trim().Length > 0);
+        if (!locked) return text;
+        while (f.Count < 38) f.Add("");
+        if (f[4].Trim().Length == 0 && f[37].Trim().Length > 0) f[4] = f[37].Trim();
+        f[31] = "0"; f[32] = ""; f[36] = "0"; f[37] = "";
+        return "slipnet://" + Convert.ToBase64String(
+            Encoding.UTF8.GetBytes(string.Join("|", f))).TrimEnd('=');
+    }
 
     public static bool TryParse(string raw, out SlipNetProfile? profile, out string error)
     {
@@ -165,7 +190,7 @@ public sealed class SlipNetProfile
         var text = (raw ?? "").Trim();
         if (text.StartsWith("slipnet-bundle-enc://", StringComparison.OrdinalIgnoreCase))
         {
-            error = "Password-protected SlipNet bundles cannot be opened here; import the individual slipnet:// links.";
+            error = "SlipNet encrypted bundle cannot run on Windows yet: password-protected bundles cannot be opened here; import the individual slipnet:// links.";
             return false;
         }
         if (!text.StartsWith("slipnet-enc://", StringComparison.OrdinalIgnoreCase))

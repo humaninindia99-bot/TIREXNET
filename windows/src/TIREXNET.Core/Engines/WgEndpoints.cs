@@ -22,7 +22,9 @@ internal static class WgEndpoints
                 var ips = await ServerResolver.ResolveAsync(host, ct).ConfigureAwait(false);
                 if (ips.Count > 0)
                 {
-                    WgConfig.Set(peer, "Endpoint", $"{ips[0]}:{port.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+                    // IPv6 endpoints must stay bracketed or the tunnel service rejects them.
+                    var ipText = ips[0].AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 ? "[" + ips[0] + "]" : ips[0].ToString();
+                    WgConfig.Set(peer, "Endpoint", $"{ipText}:{port.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
                     Log.Info("WireGuard: the server address was resolved before connecting.");
                 }
                 else Log.Warn("WireGuard: could not resolve the server name; the tunnel service will try by itself.");

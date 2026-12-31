@@ -58,6 +58,18 @@ public sealed class AmneziaWgEngine : IEngine
             if (code != 0) throw new EngineException($"AmneziaWG could not start the tunnel: {Trim(output)}");
             _installed = true;
             var nic = await WaitForAdapterAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+            if (nic != null)
+            {
+                // Adapter present is not proof: the tunnel service must still be running
+                // (a bad key/endpoint makes it exit right after creating the adapter).
+                await Task.Delay(1200, ct).ConfigureAwait(false);
+                var svc = await Cmd.RunAsync(Cmd.SystemExe("sc.exe"),
+                    new[] { "query", ServiceName }, 8000).ConfigureAwait(false);
+                if (svc.ExitCode != 0 || !svc.Output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                    throw new EngineException(
+                        "The AmneziaWG tunnel service stopped right after starting. " +
+                        "Check the private/public keys, the endpoint host:port and AllowedIPs, then try again.");
+            }
             if (nic == null) throw new EngineException("The AmneziaWG adapter did not come up. Check the endpoint address, the obfuscation parameters and your internet connection.");
             Log.Info($"AmneziaWG tunnel \"{profile.Name}\" is up.");
         }

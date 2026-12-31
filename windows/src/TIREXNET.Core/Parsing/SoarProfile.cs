@@ -59,33 +59,17 @@ public static class SoarProfile
 
     private static bool TryDecodeJson(string json, out SoarData? data, out string error)
     {
+        // Nested whitedns.profile shape, all alias spellings (see WhiteDnsProfile).
         data = null;
-        error = "The Soar profile data is damaged.";
-        JsonObject? root;
-        try { root = JsonNode.Parse(json) as JsonObject; }
-        catch (JsonException) { return false; }
-        if (root == null) return false;
-        var schema = Str(root, "schema");
-        if (schema.Length > 0 && !schema.Contains("profile", StringComparison.OrdinalIgnoreCase))
-        { error = "Unsupported Soar profile schema."; return false; }
-        var version = root["version"] is JsonValue v && v.TryGetValue<int>(out var vi) ? vi : 1;
-        if (version != 1) { error = $"Unsupported Soar profile version {version}."; return false; }
-        if (root["profile"] is not JsonObject p) { error = "The Soar profile has no \"profile\" section."; return false; }
-        if (p["server"] is not JsonObject server) { error = "The Soar profile has no server section."; return false; }
-        var resolvers = new List<string>();
-        if (p["resolvers"] is JsonArray arr)
-            foreach (var e in arr)
-                if (e?.GetValueKind() == JsonValueKind.String && e.GetValue<string>().Trim() is { Length: > 0 } r)
-                    resolvers.Add(r);
-        var settings = new Dictionary<string, string>(StringComparer.Ordinal);
-        if (p["soarSettings"] is JsonObject soarSettings)
-            foreach (var kv in soarSettings)
-                settings[kv.Key] = kv.Value?.GetValueKind() == JsonValueKind.String
-                    ? kv.Value.GetValue<string>() ?? "" : kv.Value?.ToJsonString() ?? "";
-        var country = settings.TryGetValue("country", out var c) && c.Length > 0 ? c : Str(p, "country");
+        var link = Scheme + Convert.ToBase64String(Encoding.UTF8.GetBytes(json))
+            .TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        if (!WhiteDnsProfile.TryDecode(link, out var wd, out error) || wd == null)
+            return false;
+        var settings = new Dictionary<string, string>(wd.Settings, StringComparer.Ordinal);
+        var country = WhiteDnsProfile.Setting(wd, "country");
         settings.Remove("country");
-        return Build(Str(p, "name"), Str(server, "domain"), Str(server, "public_key"),
-            resolvers, country, settings, jsonForm: true, out data, out error);
+        return Build(wd.Name, wd.Domains[0], wd.PublicKey,
+            wd.Resolvers.ToList(), country, settings, jsonForm: true, out data, out error);
     }
 
     private static bool TryDecodeUrl(string body, out SoarData? data, out string error)
@@ -114,8 +98,8 @@ public static class SoarProfile
         out SoarData? data, out string error)
     {
         data = null;
-        domain = (domain ?? "").Trim();
-        key = (key ?? "").Trim();
+        domain = (domain ?? "").Trim().Trim('.').Split(':')[0];
+        key = WhiteDnsProfile.NormalizeKey(key ?? "");
         if (domain.Length == 0) { error = "The Soar profile has no server domain."; return false; }
         if (!HostRx.IsMatch(domain)) { error = "The Soar server domain is not valid."; return false; }
         if (key.Length == 0) { error = "The Soar profile has no public key."; return false; }
@@ -153,8 +137,17 @@ public static class SoarProfile
     {
         slipNetLink = "";
         if (!TryDecode(raw, out var d, out error) || d == null) return false;
-        string Setting(string k, string fallback) =>
-            d.Settings.TryGetValue(k, out var v) && v.Length > 0 ? v : fallback;
+        string Setting(string k, string fallback)
+        {
+            foreach (var candidate in new[] { k, ToSnake(k) })
+                if (d.Settings.TryGetValue(candidate, out var v) && v.Length > 0) return v;
+            foreach (var kv in d.Settings)
+                if (kv.Key.Equals(k, StringComparison.OrdinalIgnoreCase) && kv.Value.Length > 0)
+                    return kv.Value;
+            return fallback;
+        }
+        static string ToSnake(string s) =>
+            System.Text.RegularExpressions.Regex.Replace(s, "(?<!^)([A-Z])", "_$1").ToLowerInvariant();
         var values = ManualProfile.Defaults("slipnet-soar");
         values["name"] = d.Name;
         values["domain"] = d.Domain;

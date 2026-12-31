@@ -43,7 +43,7 @@ namespace TIREXNET.UI
             private Dictionary<string, string> _original = new Dictionary<string, string>(StringComparer.Ordinal);
             private readonly Dictionary<string, FieldSpec> _specs = new Dictionary<string, FieldSpec>(StringComparer.Ordinal);
             private readonly Dictionary<string, FrameworkElement> _rows = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal);
-            private readonly Dictionary<string, Control> _inputs = new Dictionary<string, Control>(StringComparer.Ordinal);
+            private readonly Dictionary<string, FrameworkElement> _inputs = new Dictionary<string, FrameworkElement>(StringComparer.Ordinal);
             private readonly StackPanel _main = new StackPanel();
             private readonly StackPanel _adv = new StackPanel();
             private readonly StackPanel _preserved = new StackPanel();
@@ -99,8 +99,50 @@ namespace TIREXNET.UI
                         TextWrapping = TextWrapping.Wrap,
                         Margin = new Thickness(0, 0, 0, 4),
                     });
-                    Control input;
-                    if (spec.Kind == FieldKind.Choice)
+                    FrameworkElement input;
+                    if (spec.Kind == FieldKind.ToggleSet)
+                    {
+                        // Toggle buttons: any subset, value keeps tap order.
+                        var selected = value.Split(new[] { ',', ';', ' ' },
+                            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                            .Select(x => x.ToUpperInvariant()).ToList();
+                        var choices = spec.Choices.ToList();
+                        foreach (var extra in selected)
+                            if (!choices.Contains(extra)) choices.Add(extra);
+                        var wrap = new WrapPanel();
+                        var order = new List<string>(selected);
+                        foreach (var choice in choices)
+                        {
+                            var toggle = new System.Windows.Controls.Primitives.ToggleButton
+                            {
+                                Content = choice,
+                                IsChecked = selected.Contains(choice),
+                                IsEnabled = !_readOnly,
+                                MinWidth = 64,
+                                MinHeight = 38,
+                                Margin = new Thickness(0, 0, 8, 8),
+                                Padding = new Thickness(12, 6, 12, 6),
+                                FontSize = 13,
+                                Tag = choice,
+                            };
+                            toggle.Checked += (_, _) =>
+                            {
+                                if (!order.Contains(choice)) order.Add(choice);
+                                wrap.Tag = string.Join(", ", order);
+                                OnChanged();
+                            };
+                            toggle.Unchecked += (_, _) =>
+                            {
+                                order.Remove(choice);
+                                wrap.Tag = string.Join(", ", order);
+                                OnChanged();
+                            };
+                            wrap.Children.Add(toggle);
+                        }
+                        wrap.Tag = string.Join(", ", order);
+                        input = wrap;
+                    }
+                    else if (spec.Kind == FieldKind.Choice)
                     {
                         var items = spec.Choices.ToList();
                         if (!items.Contains(value)) items.Add(value);
@@ -110,11 +152,14 @@ namespace TIREXNET.UI
                     }
                     else
                     {
-                        var masked = _readOnly && spec.Kind == FieldKind.Secret;
+                        // Secrets are masked by default with a Show/Hide reveal,
+                        // in both edit and read-only mode.
+                        var isSecret = spec.Kind == FieldKind.Secret && value.Length > 0;
                         var box = new TextBox
                         {
-                            Text = masked ? "••••••••" : value,
-                            IsReadOnly = _readOnly,
+                            Text = isSecret ? "••••••••" : value,
+                            Tag = isSecret ? value : null,
+                            IsReadOnly = _readOnly || isSecret,
                             FontSize = 13,
                             MinHeight = 38,
                             TextWrapping = TextWrapping.Wrap,
@@ -131,8 +176,44 @@ namespace TIREXNET.UI
                             box.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
                         }
                         if (!string.IsNullOrEmpty(spec.Hint)) box.ToolTip = spec.Hint;
-                        box.TextChanged += (_, _) => OnChanged();
+                        box.TextChanged += (_, _) =>
+                        {
+                            if (box.Tag is string) box.Tag = box.Text;
+                            OnChanged();
+                        };
                         input = box;
+                        if (isSecret)
+                        {
+                            var row = new Grid();
+                            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                            Grid.SetColumn(box, 0);
+                            row.Children.Add(box);
+                            var reveal = new Button
+                            {
+                                Content = "Show",
+                                Margin = new Thickness(8, 0, 0, 0),
+                                MinWidth = 64,
+                                Style = St("GhostButton"),
+                            };
+                            var shown = false;
+                            reveal.Click += (_, _) =>
+                            {
+                                shown = !shown;
+                                reveal.Content = shown ? "Hide" : "Show";
+                                box.IsReadOnly = _readOnly || !shown;
+                                box.Text = shown ? (box.Tag as string ?? "") : "••••••••";
+                            };
+                            Grid.SetColumn(reveal, 1);
+                            row.Children.Add(reveal);
+                            panel.Children.Add(row);
+                            _rows[spec.Key] = panel;
+                            _inputs[spec.Key] = input;
+                            if (spec.Preserved) anyPreserved = true;
+                            else if (spec.Advanced) anyAdvanced = true;
+                            (spec.Preserved ? _preserved : spec.Advanced ? _adv : _main).Children.Add(panel);
+                            continue;
+                        }
                     }
                     panel.Children.Add(input);
                     if (!string.IsNullOrEmpty(spec.Hint) && spec.Kind != FieldKind.Choice && !_readOnly)
@@ -157,7 +238,10 @@ namespace TIREXNET.UI
                 foreach (var kv in _inputs)
                 {
                     if (_readOnly) { d[kv.Key] = _original.TryGetValue(kv.Key, out var o) ? o : ""; continue; }
-                    d[kv.Key] = kv.Value is ComboBox c ? (c.SelectedItem as string ?? "") : ((TextBox)kv.Value).Text;
+                    d[kv.Key] = kv.Value is ComboBox c ? (c.SelectedItem as string ?? "")
+                        : kv.Value is WrapPanel w ? (w.Tag as string ?? "")
+                        : kv.Value is TextBox tb && tb.Tag is string secret && tb.Text == "••••••••" ? secret
+                        : ((TextBox)kv.Value).Text;
                 }
                 return d;
             }
@@ -179,13 +263,14 @@ namespace TIREXNET.UI
 
             public void ClearErrors()
             {
-                foreach (var input in _inputs.Values) input.ClearValue(Control.BorderBrushProperty);
+                foreach (var input in _inputs.Values)
+                    if (input is Control c) c.ClearValue(Control.BorderBrushProperty);
             }
 
             public void MarkError(string? key)
             {
                 if (key == null || !_inputs.TryGetValue(key, out var input)) return;
-                input.BorderBrush = B("RedBrush");
+                if (input is Control control) control.BorderBrush = B("RedBrush");
                 if (_specs[key].Preserved) _preservedExpander.IsExpanded = true;
                 else if (_specs[key].Advanced) _expander.IsExpanded = true;
                 input.Focus();
@@ -428,11 +513,10 @@ namespace TIREXNET.UI
 
         // ------------------------------------------------------------------ share / export
 
-        /// <summary>Share a profile like the Android app: Normal share, Protected share (locked for the recipient), or the plain config; copy, save or show a QR code.</summary>
+        /// <summary>Share a profile: Normal share (no lock — recipient can edit/copy/re-share) or the plain config; copy, save or show a QR code.</summary>
         public static void Share(Window? owner, Profile p)
         {
             var rbNormal = new RadioButton { Content = "Normal share — the recipient can edit, duplicate and re-share", IsChecked = true, GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 6) };
-            var rbProtected = new RadioButton { Content = "Protected share — the recipient can only connect, disconnect and delete (app-level lock)", GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 6) };
             var rbPlain = new RadioButton { Content = "Plain configuration — NOT encrypted, works in other clients", GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 10) };
             var box = new TextBox
             {
@@ -462,11 +546,8 @@ namespace TIREXNET.UI
                     }
                     else
                     {
-                        var prot = rbProtected.IsChecked == true;
-                        box.Text = ShareExport.CreateLink(p, prot);
-                        note.Text = prot
-                            ? "Protected: the recipient's TIREXNET locks this profile (no edit, copy or re-share). This is an app-level lock, not strong protection against someone who modifies the app. Older app versions ignore the lock."
-                            : "Sensitive fields are encrypted: casual readers cannot see the host or credentials. Open it in TIREXNET on Android or Windows.";
+                        box.Text = ShareExport.CreateLink(p, protectedShare: false);
+                        note.Text = "Sensitive fields are encrypted: casual readers cannot see the host or credentials. Open it in TIREXNET on Android or Windows. There is no lock: the recipient can edit, copy and re-share.";
                     }
                 }
                 catch (Exception ex) when (ex is ShareException or InvalidOperationException or ArgumentException)
@@ -476,7 +557,6 @@ namespace TIREXNET.UI
                 }
             }
             rbNormal.Checked += (_, _) => Refresh();
-            rbProtected.Checked += (_, _) => Refresh();
             rbPlain.Checked += (_, _) => Refresh();
 
             var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
@@ -543,7 +623,6 @@ namespace TIREXNET.UI
             stack.Children.Add(Caption("How do you want to share \"" + p.Name + "\"?"));
             stack.Children.Add(new Border { Height = 8 });
             stack.Children.Add(rbNormal);
-            stack.Children.Add(rbProtected);
             stack.Children.Add(rbPlain);
             stack.Children.Add(box);
             stack.Children.Add(note);

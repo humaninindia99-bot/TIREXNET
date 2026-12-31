@@ -56,6 +56,18 @@ public sealed class WireGuardEngine : IEngine
             _installed = true;
 
             var nic = await WaitForAdapterAsync(TimeSpan.FromSeconds(20), ct).ConfigureAwait(false);
+            if (nic != null)
+            {
+                // Adapter present is not proof: the tunnel service must still be running
+                // (a bad key/endpoint makes it exit right after creating the adapter).
+                await Task.Delay(1200, ct).ConfigureAwait(false);
+                var svc = await Cmd.RunAsync(Cmd.SystemExe("sc.exe"),
+                    new[] { "query", "WireGuardTunnel$" + TunnelName }, 8000).ConfigureAwait(false);
+                if (svc.ExitCode != 0 || !svc.Output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase))
+                    throw new EngineException(
+                        "The WireGuard tunnel service stopped right after starting. " +
+                        "Check the private/public keys, the endpoint host:port and AllowedIPs, then try again.");
+            }
             if (nic == null) throw new EngineException("The WireGuard adapter did not come up. Check the endpoint address and your internet connection.");
             Log.Info($"WireGuard tunnel \"{profile.Name}\" is up.");
         }

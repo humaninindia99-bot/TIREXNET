@@ -123,9 +123,9 @@ public sealed class Profile
         }
     }
 
-    /// <summary>What lists show: a protected profile never reveals its server.</summary>
+    /// <summary>What lists show. There is no lock concept: every profile shows its server.</summary>
     [JsonIgnore]
-    public string DisplayEndpoint => Protected ? "Protected profile" : Endpoint;
+    public string DisplayEndpoint => Endpoint;
 
     [JsonIgnore]
     public string Endpoint => string.IsNullOrEmpty(Server) ? "—" : (Port > 0 ? $"{Server}:{Port}" : Server);
@@ -157,6 +157,16 @@ public sealed class AppSettings
     public string SlipResolverMode { get; set; } = "default";
     /// <summary>Seconds SlipNet / Soar get to establish the tunnel.</summary>
     public int SlipTimeoutSec { get; set; } = 60;
+
+    // TIREXNET DNS dedicated settings (defaults for manual entry; "Apply" in
+    // Settings rewrites the selected TIREXNET DNS profile with these values).
+    /// <summary>Comma separated query types, exactly the set the engine rotates.</summary>
+    public string TirexDnsQueryTypes { get; set; } = "TXT, AAAA, HTTPS, CNAME, MX, SRV, A";
+    public string TirexDnsResolvers { get; set; } = "";
+    public int TirexDnsMtu { get; set; } = 110;
+    public string TirexDnsTcp { get; set; } = "auto";
+    public string TirexDnsMode { get; set; } = "nin";
+    public int TirexDnsParallel { get; set; } = 3;
 
     // OTA updates
     public bool UpdateAutoCheck { get; set; } = true;

@@ -51,7 +51,8 @@ public sealed class TirexNetDnsAuxEngine : IEngine
         _engine = engine;
         try
         {
-            Log.Info($"Starting TIREXNET DNS (proxy mode, SOCKS5 127.0.0.1:{settings.SocksPort}).");
+            Log.Info($"Starting TIREXNET DNS (proxy mode, SOCKS5 127.0.0.1:{settings.SocksPort}, " +
+                     $"query types: {string.Join(", ", config.QueryTypes)}).");
             // StartSocksAsync blocks on the DNS handshake and has no cancellation token of
             // its own: race it against the caller's token and the start timeout. If the
             // race is lost, Stop() closes the engine's sockets so the handshake aborts,
@@ -121,10 +122,14 @@ public sealed class TirexNetDnsAuxEngine : IEngine
         // The in-process engine has no exit event to watch like a child process does.
         // ConnectionManager polls these totals every second, so a tunnel that died on
         // its own (session dropped, re-handshake exhausted) is reported from here.
-        if (!_stopping && !_failureReported && !engine.IsConnected)
+        // Reconnecting is not a failure: the engine re-handshakes with backoff.
+        // Only a terminal error/stopped state is reported as Failed.
+        if (!_stopping && !_failureReported && !engine.IsConnected &&
+            engine.State is "error" or "stopped")
         {
             _failureReported = true;
-            Failed?.Invoke("TIREXNET DNS stopped unexpectedly. The DNS tunnel session was lost.");
+            Failed?.Invoke("TIREXNET DNS stopped unexpectedly. The DNS tunnel session was lost." +
+                (engine.LastError.Length > 0 ? " (" + engine.LastError + ")" : ""));
         }
         return Task.FromResult((engine.BytesUp, engine.BytesDown));
     }
