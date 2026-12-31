@@ -18,6 +18,11 @@ public static class EngineBootstrap
     public const string ReleaseBase =
         "https://github.com/humaninindia99-bot/TIREXNET/releases/download/windows-latest";
 
+    /// <summary>Opt-out for tests/offline installs: TIREXNET_NO_ENGINE_DOWNLOAD=1
+    /// keeps a missing runtime missing instead of downloading the portable zip.</summary>
+    public static bool DownloadDisabled =>
+        Environment.GetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD") == "1";
+
     /// <summary>Engines that can be restored this way (all ship inside the portable zip).</summary>
     public static bool CanRestore(EngineKind kind) => kind is
         EngineKind.SlipNet or EngineKind.MasterDns or EngineKind.CottenDns or
@@ -51,6 +56,7 @@ public static class EngineBootstrap
     /// <summary>Downloads and installs the engines tree; returns true when the runtime exists afterwards.</summary>
     public static async Task<bool> TryRestoreAsync(EngineKind kind, CancellationToken ct)
     {
+        if (DownloadDisabled) return EngineCatalog.IsRuntimeAvailable(kind);
         if (!CanRestore(kind) || EngineCatalog.IsRuntimeAvailable(kind)) return EngineCatalog.IsRuntimeAvailable(kind);
         var arch = ArchToken(RuntimeInformation.ProcessArchitecture);
         var url = PortableUrl(arch);

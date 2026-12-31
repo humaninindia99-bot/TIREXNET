@@ -127,7 +127,10 @@ public class ProcessLifecycleTests
     {
         var machine = Path.Combine(Path.GetTempPath(), "tirex-m-" + Guid.NewGuid().ToString("N"));
         var previous = Environment.GetEnvironmentVariable("TIREXNET_MACHINE_DIR");
+        var previousNoDownload = Environment.GetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD");
         Environment.SetEnvironmentVariable("TIREXNET_MACHINE_DIR", machine);
+        // Missing-runtime path only: never download the portable engines zip in tests.
+        Environment.SetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD", "1");
         try
         {
             using var m = new ConnectionManager();
@@ -142,6 +145,7 @@ public class ProcessLifecycleTests
         finally
         {
             Environment.SetEnvironmentVariable("TIREXNET_MACHINE_DIR", previous);
+            Environment.SetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD", previousNoDownload);
             if (Directory.Exists(machine)) Directory.Delete(machine, true);
         }
     }
