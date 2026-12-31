@@ -19,7 +19,6 @@ import app.slipnet.domain.model.ServerProfile
 import app.slipnet.domain.model.SshAuthType
 import app.slipnet.domain.repository.ProfileRepository
 import app.slipnet.service.VpnConnectionManager
-import app.slipnet.util.LockPasswordUtil
 import com.tirexnet.app.engine.ProfileSettingsStore
 import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.flow.first
@@ -191,7 +190,13 @@ class TirexSlipNetRuntime(context: Context) {
                 }
                 val selected = firstSaved
                     ?: return TirexSlipNetImportResult.Failure("No valid SlipNet profile was found.")
-                preparedProfile = selected
+                // No lock concept: a locked share connects without a profile
+                // password (bundle password above is the file's own crypto).
+                preparedProfile = if (selected.isLocked) {
+                    runCatching {
+                        selected.copy(isLocked = false, lockPasswordHash = "")
+                    }.getOrDefault(selected)
+                } else selected
                 TirexSlipNetImportResult.Ready(selected.name, importedCount, parsed.warnings)
             }
         }
@@ -252,7 +257,7 @@ class TirexSlipNetRuntime(context: Context) {
             val low = k.lowercase(Locale.US)
             (low.contains("bound") || low.contains("bind")) && ((v is Boolean && v) || (v is String && v.isNotBlank()))
         }
-        val locked = values["isLocked"] == true
+        val locked = false // no lock concept; field kept for API compat
         return TirexSlipNetInspection(
             name = profile.name,
             fields = fields,
@@ -264,14 +269,10 @@ class TirexSlipNetRuntime(context: Context) {
         )
     }
 
-    fun preparedProfileNeedsPassword(): Boolean = preparedProfile?.isLocked == true
+    /** No lock concept: never ask for a SlipNet profile password. */
+    fun preparedProfileNeedsPassword(): Boolean = false
 
-    fun verifyPreparedProfilePassword(password: String): Boolean {
-        val profile = preparedProfile ?: return false
-        if (!profile.isLocked) return true
-        if (password.isBlank() || profile.lockPasswordHash.isBlank()) return false
-        return runCatching { LockPasswordUtil.verifyPassword(password, profile.lockPasswordHash) }.getOrDefault(false)
-    }
+    fun verifyPreparedProfilePassword(password: String): Boolean = true
 
     fun connectPrepared() {
         val profile = preparedProfile ?: error("No SlipNet profile has been prepared.")

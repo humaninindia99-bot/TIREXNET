@@ -13,9 +13,27 @@ object ConfigDetector {
         if (lower.startsWith("dnschanger://")) return if (DnsChangerProfiles.decode(s) != null) ConfigEngine.DNS_CHANGER else ConfigEngine.UNKNOWN
         if (lower.startsWith("snispoof://")) return if (EngineProfiles.decodeSniSpoof(s) != null) ConfigEngine.SNI_SPOOF else ConfigEngine.UNKNOWN
         if (lower.startsWith("mhrv-rs://")) return if (EngineProfiles.decodeMhrv(s) != null) ConfigEngine.MHRV else ConfigEngine.UNKNOWN
-        if (lower.startsWith("cottendns://")) return if (EngineProfiles.decodeCottenDns(s) != null) ConfigEngine.COTTENDNS else ConfigEngine.UNKNOWN
+        // WhiteDNS-family whitedns.profile links (soar/cotten/master): the
+        // nested profile shape is decoded by WhiteDnsProfiles; TIREXNET's own
+        // flat wrappers keep their existing native path (backward compatible).
+        if (lower.startsWith("soar://")) {
+            val white = WhiteDnsProfiles.decode(s)
+            if (white != null) return if (white.isValid) ConfigEngine.SLIPNET else ConfigEngine.UNKNOWN
+            return if (SoarProfile.parse(s) is SoarProfile.Result.Ok) ConfigEngine.SLIPNET else ConfigEngine.UNKNOWN
+        }
+        if (lower.startsWith("cottendns://")) {
+            if (WhiteDnsProfiles.isWhiteDnsProfile(s)) {
+                return if (WhiteDnsProfiles.decode(s)?.isValid == true) ConfigEngine.COTTENDNS else ConfigEngine.UNKNOWN
+            }
+            return if (EngineProfiles.decodeCottenDns(s) != null) ConfigEngine.COTTENDNS else ConfigEngine.UNKNOWN
+        }
         if (lower.startsWith("tirexnet://")) return if (runCatching { tirexnet.dns.TirexNetDnsEngine.parseUri(s) }.isSuccess) ConfigEngine.TIREXNET_DNS else ConfigEngine.UNKNOWN
-        if (lower.startsWith("masterdns://")) return if (MasterDnsProfiles.decode(s) != null) ConfigEngine.MASTERDNS else ConfigEngine.UNKNOWN
+        if (lower.startsWith("masterdns://")) {
+            if (WhiteDnsProfiles.isWhiteDnsProfile(s)) {
+                return if (WhiteDnsProfiles.decode(s)?.isValid == true) ConfigEngine.MASTERDNS else ConfigEngine.UNKNOWN
+            }
+            return if (MasterDnsProfiles.decode(s) != null) ConfigEngine.MASTERDNS else ConfigEngine.UNKNOWN
+        }
         if (lower.startsWith("stormdns://")) return if (EngineProfiles.decodeStormDns(s) != null) ConfigEngine.DNS_TUNNEL else ConfigEngine.UNKNOWN
         if (lower.startsWith("vless://") || lower.startsWith("vmess://") ||
             lower.startsWith("trojan://") || lower.startsWith("ss://") ||

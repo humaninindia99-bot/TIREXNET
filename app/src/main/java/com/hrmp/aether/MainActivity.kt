@@ -90,7 +90,10 @@ import com.tirexnet.app.engine.MasterDnsEngine
 import com.tirexnet.app.engine.CottenDnsEngine
 import com.tirexnet.app.engine.TirexNetDnsAuxEngine
 import com.tirexnet.app.engine.SniSpoofEngine
+import com.tirexnet.app.engine.VmessProfiles
+import com.tirexnet.app.engine.VpnProfileCheck
 import com.tirexnet.app.engine.WgTunnelEngine
+import com.tirexnet.app.engine.WhiteDnsProfiles
 import com.tirexnet.app.engine.XrayVpnService
 import com.tirexnet.app.ui.AmbientBackground
 import com.tirexnet.app.ui.BrandMark
@@ -1348,7 +1351,7 @@ private fun savePanelSession(
                     // Country flag takes the place of the old XR/WG/AW badge. The engine is still detected internally.
                     row.addView(flagBox(46, 14f, item.country, if (sel) Palette.cyan else Palette.ice).also { it.setSelectedState(sel) }, lp(dpi(50), dpi(50)))
                     val info = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(12), 0, dpi(8), 0) }
-                    info.addView(tv((if (isProtected(item)) "🔒 " else "") + item.name, 15f, Palette.text, 2).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
+                    info.addView(tv(item.name, 15f, Palette.text, 2).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END })
                     val sub = listOf(
                         if (sel) "Selected" else "",
                         item.panelName.ifBlank { if (item.panelId.equals("ali", true) || item.panelId.equals("alipanel", true)) "AllPanel" else "" },
@@ -2354,43 +2357,6 @@ private fun savePanelSession(
             .joinToString("") { "%02x".format(it) }
     }.getOrDefault(raw.trim().hashCode().toString())
 
-    /** Limited menu for a protected profile: use, view safe info, remove. Nothing that exposes or alters the config. */
-    private fun showProtectedActions(item: ServerItem) {
-        val sheet = Kit.Sheet(this, item.name, "🔒 Protected Profile • ${engineName(item.engine)}", flagBox(44, 14f, item.country, Palette.violet))
-        sheet.content(Kit.noteCard(this, "The owner shared this profile as protected. Its configuration is hidden and cannot be edited, copied or shared in TIREXNET.", Palette.violet))
-        sheet.action(Icon.POWER, "Use this profile", "Select it, then connect from Home") {
-            setConfig(item.raw)
-            toast("Selected. Tap Connect on Home.")
-        }
-        sheet.action(Icon.INFO, "Profile info", "Name, protocol and status") { showProtectedInfo(item) }
-        sheet.action(Icon.TRASH, "Remove profile", "Delete this profile from your device", danger = true) { removeServerProfile(item) }
-        sheet.show()
-    }
-
-    private fun showProtectedInfo(item: ServerItem) {
-        val active = selectedItem()?.raw?.trim() == item.raw.trim()
-        val status = when {
-            active && state == OrbState.CONNECTED -> "Connected"
-            active && state == OrbState.CONNECTING -> "Connecting…"
-            active -> "Selected"
-            else -> "Not selected"
-        }
-        val sheet = Kit.Sheet(this, "Protected Profile", item.name, Kit.badge(this, Icon.SHIELD, Palette.violet, 44))
-        fun row(label: String, value: String) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dpi(4), dpi(10), dpi(4), dpi(10)) }
-            r.addView(tv(label, 12f, Palette.muted, 1), LinearLayout.LayoutParams(dpi(110), WRAP))
-            r.addView(tv(value, 13f, Palette.text, 1), LinearLayout.LayoutParams(0, WRAP, 1f))
-            sheet.content(r, 0)
-        }
-        row("Name", item.name)
-        row("Protocol", engineName(item.engine))
-        row("Status", status)
-        row("Source", "Imported • Protected share")
-        sheet.content(Kit.noteCard(this,
-            "Server address and credentials are intentionally not shown. The lock is enforced by the app only; it cannot stop someone who modifies the app or inspects its storage.", Palette.violet), 10)
-        sheet.show()
-    }
-
     private fun showServerActions(item: ServerItem) {
         // Subscription data is immutable: no edit/delete action may change or hide it.
         if (!item.local) {
@@ -2399,16 +2365,15 @@ private fun savePanelSession(
         }
         val settings = ProfileSettingsStore(this).get(item.raw)
         val origin = settings.origin
-        if (origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT) { showProtectedActions(item); return }
-        // The owner of an imported SlipNet profile can forbid re-sharing; that limit is honoured here.
-        val canShare = TirexNetShare.canShare(origin, item.local, item.panelId) && slipLimit(item, "slip.noshare") != "1"
+        // No lock concept: every local profile gets the full menu.
+        val canShare = TirexNetShare.canShare(origin, item.local, item.panelId)
         val sheet = Kit.Sheet(
             this, item.name,
             "${engineName(item.engine)} • Local profile",
             flagBox(44, 14f, item.country, Palette.cyan)
         )
         sheet.action(Icon.EDIT, "Edit profile", "Change name, fields and DNS resolvers") { editServerDialog(item) }
-        if (item.engine == ConfigEngine.SLIPNET) sheet.action(Icon.INFO, "Profile details", "All decoded fields, limits and policy") { showSlipNetDetails(item) }
+        if (item.engine == ConfigEngine.SLIPNET) sheet.action(Icon.INFO, "Profile details", "All decoded fields, nothing locked") { showSlipNetDetails(item) }
         sheet.action(Icon.COPY, "Duplicate profile", "Create an independent local copy") { duplicateServerProfile(item) }
         if (canShare) sheet.action(Icon.GLOBE, "Share (TIREXNET)", "Send this profile to another TIREXNET user") { chooseShareMode(item) }
         if (item.engine == ConfigEngine.XRAY) sheet.action(Icon.SHIELD, "Change TLS serverName", "Set the SNI used for the TLS handshake") { showSniDialog(item) }
@@ -2416,23 +2381,12 @@ private fun savePanelSession(
         sheet.show()
     }
 
-    /** True for a profile that was imported from a "Protected Share" (application-level lock). */
-    private fun isProtected(item: ServerItem?): Boolean =
-        item != null && item.local && ProfileSettingsStore(this).get(item.raw).origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT
-
-    private fun toastProtected() = toast("This is a protected profile. It cannot be edited, copied or shared.")
-
     private fun chooseShareMode(item: ServerItem) {
-        if (isProtected(item)) { toastProtected(); return }
-        val sheet = Kit.Sheet(this, "Share profile", item.name)
-        sheet.action(Icon.GLOBE, "Normal Share", "Recipient can edit, duplicate and re-share the profile") { shareTirexNetProfile(item, false) }
-        sheet.action(Icon.SHIELD, "Protected Share", "Recipient can only connect, disconnect and delete (app-level lock)") { shareTirexNetProfile(item, true) }
-        sheet.show()
+        // No lock concept: one share mode, recipient can edit/duplicate/re-share.
+        shareTirexNetProfile(item)
     }
 
-    private fun shareTirexNetProfile(item: ServerItem, protectedShare: Boolean = false) {
-        if (isProtected(item)) { toastProtected(); return }
-        if (slipLimit(item, "slip.noshare") == "1") { toast("The owner of this profile does not allow sharing it."); return }
+    private fun shareTirexNetProfile(item: ServerItem) {
         val store = ProfileSettingsStore(this)
         val settings = store.get(item.raw)
         if (!TirexNetShare.canShare(settings.origin, item.local, item.panelId)) {
@@ -2450,9 +2404,9 @@ private fun savePanelSession(
                 selectedResolver = settings.selectedResolver,
                 customSettings = settings.customSettings,
                 country = item.country,
-                protectedProfile = protectedShare
+                protectedProfile = false
             )
-            showShareSheet(item.name, result.uri, protectedShare)
+            showShareSheet(item.name, result.uri)
         } catch (e: TirexNetShare.ShareError.TooLarge) {
             toast(e.message ?: "URI too large for QR")
         } catch (e: Exception) {
@@ -2460,12 +2414,9 @@ private fun savePanelSession(
         }
     }
 
-    private fun showShareSheet(title: String, uri: String, protectedShare: Boolean = false) {
-        val sheet = Kit.Sheet(this, title, if (protectedShare) "Protected TIREXNET share" else "Encrypted TIREXNET share")
+    private fun showShareSheet(title: String, uri: String) {
+        val sheet = Kit.Sheet(this, title, "Encrypted TIREXNET share")
         sheet.content(Kit.noteCard(this, "Sensitive fields are encrypted. Casual readers cannot see host/port/credentials."))
-        if (protectedShare) sheet.content(Kit.noteCard(this,
-            "Protected: the recipient's TIREXNET locks this profile (no edit, copy or re-share). This is an app-level restriction, not strong encryption against a determined user. Older app versions ignore the lock.",
-            Palette.violet), 8)
         val preview = EditText(this).apply {
             setText(uri)
             textSize = 10f
@@ -2534,7 +2485,6 @@ private fun savePanelSession(
 
 
     private fun editServerDialog(item: ServerItem) {
-        if (isProtected(item)) { toastProtected(); return }
         if (!item.local) {
             toast("Subscription profiles cannot be edited. Import or duplicate one as a local profile first.")
             return
@@ -2770,10 +2720,12 @@ private fun savePanelSession(
         when (item.engine) {
             ConfigEngine.XRAY -> when {
                 item.raw.startsWith("vmess://", true) -> {
-                    val payload = item.raw.substringAfter("vmess://").substringBefore('#')
-                    val bytes = android.util.Base64.decode(payload, android.util.Base64.DEFAULT or android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
-                    val obj = JSONObject(String(bytes, Charsets.UTF_8)).put("ps", newName)
-                    "vmess://" + android.util.Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                    // Standard + URL-style VMess, unknown fields preserved.
+                    VmessProfiles.decode(item.raw)?.let { decoded ->
+                        val values = LinkedHashMap(decoded.values)
+                        values["name"] = newName
+                        VmessProfiles.rebuild(values, decoded.preserved)
+                    }
                 }
                 item.raw.startsWith("vless://", true) || item.raw.startsWith("trojan://", true) || item.raw.startsWith("ss://", true) ->
                     Uri.parse(item.raw).buildUpon().fragment(newName).build().toString()
@@ -2786,11 +2738,13 @@ private fun savePanelSession(
             }
             ConfigEngine.MHRV -> EngineProfiles.decodeMhrv(item.raw)?.let { EngineProfiles.encodeMhrv(newName, JSONObject(it.configJson)) }
             ConfigEngine.DNS_TUNNEL -> EngineProfiles.decodeStormDns(item.raw)?.let { EngineProfiles.encodeStormDns(newName, it.clientConfig, it.resolvers) }
-            ConfigEngine.MASTERDNS -> MasterDnsProfiles.decode(item.raw)?.let { p ->
+            ConfigEngine.MASTERDNS -> if (WhiteDnsProfiles.isWhiteDnsProfile(item.raw)) null
+            else MasterDnsProfiles.decode(item.raw)?.let { p ->
                 val obj = JSONObject(item.raw.substringAfter("://").let { String(android.util.Base64.decode(it, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING), Charsets.UTF_8) }).put("name", newName)
                 "masterdns://" + android.util.Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
             }
-            ConfigEngine.COTTENDNS -> EngineProfiles.decodeCottenDns(item.raw)?.let { EngineProfiles.encodeCottenDns(newName, it.clientConfig, it.resolvers) }
+            ConfigEngine.COTTENDNS -> if (WhiteDnsProfiles.isWhiteDnsProfile(item.raw)) null
+            else EngineProfiles.decodeCottenDns(item.raw)?.let { EngineProfiles.encodeCottenDns(newName, it.clientConfig, it.resolvers) }
             ConfigEngine.DNS_CHANGER -> DnsChangerProfiles.decode(item.raw)?.let { DnsChangerProfiles.encode(newName, it.ipv4Primary, it.ipv4Secondary, it.ipv6Primary, it.ipv6Secondary) }
             else -> null
         } ?: ManualProfileDecoder.decode(item.raw)?.takeIf { it.values.isNotEmpty() }?.let { decoded ->
@@ -2801,16 +2755,17 @@ private fun savePanelSession(
     }.getOrNull()
 
     private fun duplicateServerProfile(item: ServerItem) {
-        if (isProtected(item)) { toastProtected(); return }
         val newName = (item.name + " (copy)").take(80)
         val copiedRaw = runCatching {
             when (item.engine) {
                 ConfigEngine.XRAY -> when {
                     item.raw.startsWith("vmess://", true) -> {
-                        val payload = item.raw.substringAfter("vmess://").substringBefore('#')
-                        val bytes = android.util.Base64.decode(payload, android.util.Base64.DEFAULT or android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP)
-                        val obj = JSONObject(String(bytes, Charsets.UTF_8)).put("ps", newName)
-                        "vmess://" + android.util.Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
+                        // Standard + URL-style VMess, unknown fields preserved.
+                        VmessProfiles.decode(item.raw)?.let { decoded ->
+                            val values = LinkedHashMap(decoded.values)
+                            values["name"] = newName
+                            VmessProfiles.rebuild(values, decoded.preserved)
+                        }
                     }
                     item.raw.startsWith("vless://", true) || item.raw.startsWith("trojan://", true) || item.raw.startsWith("ss://", true) ->
                         Uri.parse(item.raw).buildUpon().fragment(newName).build().toString()
@@ -2823,11 +2778,13 @@ private fun savePanelSession(
                 }
                 ConfigEngine.MHRV -> EngineProfiles.decodeMhrv(item.raw)?.let { EngineProfiles.encodeMhrv(newName, JSONObject(it.configJson)) }
                 ConfigEngine.DNS_TUNNEL -> EngineProfiles.decodeStormDns(item.raw)?.let { EngineProfiles.encodeStormDns(newName, it.clientConfig, it.resolvers) }
-                ConfigEngine.MASTERDNS -> MasterDnsProfiles.decode(item.raw)?.let { p ->
+                ConfigEngine.MASTERDNS -> if (WhiteDnsProfiles.isWhiteDnsProfile(item.raw)) null
+            else MasterDnsProfiles.decode(item.raw)?.let { p ->
                     val obj = JSONObject(item.raw.substringAfter("://").let { String(android.util.Base64.decode(it, android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING), Charsets.UTF_8) }).put("name", newName)
                     "masterdns://" + android.util.Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING)
                 }
-                ConfigEngine.COTTENDNS -> EngineProfiles.decodeCottenDns(item.raw)?.let { EngineProfiles.encodeCottenDns(newName, it.clientConfig, it.resolvers) }
+                ConfigEngine.COTTENDNS -> if (WhiteDnsProfiles.isWhiteDnsProfile(item.raw)) null
+            else EngineProfiles.decodeCottenDns(item.raw)?.let { EngineProfiles.encodeCottenDns(newName, it.clientConfig, it.resolvers) }
                 ConfigEngine.DNS_CHANGER -> DnsChangerProfiles.decode(item.raw)?.let { DnsChangerProfiles.encode(newName, it.ipv4Primary, it.ipv4Secondary, it.ipv6Primary, it.ipv6Secondary) }
                 ConfigEngine.SNI_SPOOF -> EngineProfiles.decodeSniSpoof(item.raw)?.let { EngineProfiles.encodeSniSpoof(newName, it.baseProfile, it.connectIp, it.connectPort, it.fakeSni, it.listenPort) }
                 else -> null
@@ -2901,11 +2858,8 @@ private fun savePanelSession(
         return runCatching {
             when {
                 raw.startsWith("vless://") || raw.startsWith("trojan://") -> android.net.Uri.parse(raw).getQueryParameter("sni").orEmpty()
-                raw.startsWith("vmess://") -> {
-                    val encoded = raw.substringAfter("vmess://").substringBefore('#')
-                    val decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT or android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP).toString(Charsets.UTF_8)
-                    JSONObject(decoded).optString("sni", "")
-                }
+                raw.startsWith("vmess://") ->
+                    VmessProfiles.decode(raw)?.values?.get("sni").orEmpty()
                 raw.trimStart().startsWith("{") -> {
                     val obj = JSONObject(raw); val out = obj.optJSONArray("outbounds")?.optJSONObject(0)
                     val stream = out?.optJSONObject("streamSettings")
@@ -2929,12 +2883,11 @@ private fun savePanelSession(
                 b.build().toString()
             }
             raw.startsWith("vmess://") -> {
-                val encoded = raw.substringAfter("vmess://").substringBefore('#')
-                val decoded = android.util.Base64.decode(encoded, android.util.Base64.DEFAULT or android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP).toString(Charsets.UTF_8)
-                val obj = JSONObject(decoded)
-                if (sni.isBlank()) obj.remove("sni") else obj.put("sni", sni)
-                val payload = android.util.Base64.encodeToString(obj.toString().toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-                "vmess://$payload" + raw.substringAfter('#', "").let { if (it.isBlank()) "" else "#$it" }
+                val decoded = VmessProfiles.decode(raw) ?: return null
+                val values = LinkedHashMap(decoded.values)
+                values["sni"] = sni
+                if (sni.isNotBlank()) values["security"] = "tls"
+                VmessProfiles.rebuild(values, decoded.preserved)
             }
             raw.trimStart().startsWith("{") -> {
                 val obj = JSONObject(raw)
@@ -2953,7 +2906,7 @@ private fun savePanelSession(
     }.getOrNull()
 
     private fun showPatternihaBasePicker() {
-        val candidates = servers.filter { it.engine == ConfigEngine.XRAY && EngineProfiles.supportsPatterniha(it.raw) && !isProtected(it) }
+        val candidates = servers.filter { it.engine == ConfigEngine.XRAY && EngineProfiles.supportsPatterniha(it.raw) }
         if (candidates.isEmpty()) {
             toast("ابتدا یک کانفیگ Xray با TLS یا REALITY وارد کن؛ اطلاعات احراز هویت از همان پروفایل حفظ می‌شود.")
             return
@@ -2970,7 +2923,6 @@ private fun savePanelSession(
     }
 
     private fun showPatternihaDialog(item: ServerItem) {
-        if (isProtected(item)) { toastProtected(); return }
         if (item.engine != ConfigEngine.XRAY) {
             toast("Patterniha needs an Xray TLS/REALITY profile as the credential base.")
             return
@@ -3076,7 +3028,6 @@ private fun savePanelSession(
     }
 
     private fun showSniDialog(item: ServerItem) {
-        if (isProtected(item)) { toastProtected(); return }
         val edit = EditText(this).apply { hint = "SNI hostname"; setSingleLine(true); setText(extractSni(item.raw)); textSize = 13f; setPadding(dpi(12), dpi(8), dpi(12), dpi(8)); background = fieldBackground(false) }
         dialogBuilder().setTitle("TLS SERVER NAME")
             .setMessage("Sets the TLS / REALITY serverName for this Xray profile.")
@@ -3579,7 +3530,14 @@ private fun buildLogin(): View {
             return
         }
 
-        slipRestrictionBlock(selectedItem())?.let { toast(it); return }
+        // No lock concept: expiry/sharing/lock metadata never blocks connect.
+        if (SoarProfile.isSoar(config)) {
+            val white = WhiteDnsProfiles.decode(config)
+            if (white != null && white.errors.isNotEmpty()) {
+                toast(white.errors.first())
+                return
+            }
+        }
         pendingRaw = config
         pendingEngine = ConfigEngine.SLIPNET
 
@@ -3617,11 +3575,7 @@ private fun buildLogin(): View {
                         .putString(TirexNotifier.KEY_PROFILE_NAME, result.profileName)
                         .apply()
 
-                    if (slipNetRuntime.preparedProfileNeedsPassword()) {
-                        requestSlipNetProfilePassword()
-                    } else {
-                        connectPreparedSlipNet()
-                    }
+                    connectPreparedSlipNet()
                 }
             }
         }
@@ -3656,41 +3610,6 @@ private fun buildLogin(): View {
 
                 dialog.dismiss()
                 startSlipNetRuntime(raw, password)
-            }
-        }
-
-        dialog.show()
-    }
-
-    private fun requestSlipNetProfilePassword() {
-        val input = EditText(this).apply {
-            hint = "Profile password"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine(true)
-            textSize = 13f
-            setPadding(dpi(12), dpi(9), dpi(12), dpi(9))
-            background = fieldBackground(false)
-        }
-
-        val dialog = dialogBuilder()
-            .setTitle("Unlock SlipNet profile")
-            .setMessage("This profile is protected by its owner. Enter its profile password to connect.")
-            .setView(input)
-            .setNegativeButton("Cancel") { _, _ -> cancelSlipNetStart() }
-            .setPositiveButton("Unlock", null)
-            .create()
-
-        dialog.setOnShowListener {
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val password = input.text.toString()
-
-                if (!slipNetRuntime.verifyPreparedProfilePassword(password)) {
-                    input.error = "Incorrect profile password"
-                    return@setOnClickListener
-                }
-
-                dialog.dismiss()
-                connectPreparedSlipNet()
             }
         }
 
@@ -3792,6 +3711,52 @@ private fun buildLogin(): View {
             .show()
     }
 
+    private fun startOpenVpn(username: String?, password: String?) {
+        applyStatus("در حال راه‌اندازی OpenVPN…", false)
+        OpenVpnEngine.start(this, pendingRaw, username, password) { message, active ->
+            runOnUiThread {
+                applyStatus(message, active)
+                if (!active && message == OpenVpnEngine.NO_CORE_MESSAGE) {
+                    showOpenVpnUnavailableDialog()
+                }
+            }
+        }
+    }
+
+    /** auth-user-pass without an inline block: ask once, never store it. */
+    private fun requestOpenVpnCredentials() {
+        val user = EditText(this).apply {
+            hint = "OpenVPN username"
+            setSingleLine(true)
+            textSize = 13f
+            setPadding(dpi(12), dpi(9), dpi(12), dpi(9))
+            background = fieldBackground(false)
+        }
+        val pass = EditText(this).apply {
+            hint = "OpenVPN password"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+            textSize = 13f
+            setPadding(dpi(12), dpi(9), dpi(12), dpi(9))
+            background = fieldBackground(false)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpi(18), dpi(8), dpi(18), dpi(4))
+            addView(user, lp(MATCH, WRAP, 4))
+            addView(pass, lp(MATCH, WRAP, 10))
+        }
+        dialogBuilder()
+            .setTitle("OpenVPN sign-in")
+            .setMessage("This profile uses auth-user-pass. Credentials are used for this connection only and are not stored.")
+            .setView(box)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Connect") { _, _ ->
+                startOpenVpn(user.text.toString(), pass.text.toString())
+            }
+            .show()
+    }
+
     private fun startSelectedEngineNow() {
         when (pendingEngine) {
             ConfigEngine.XRAY -> {
@@ -3804,18 +3769,29 @@ private fun buildLogin(): View {
             }
             ConfigEngine.WIREGUARD, ConfigEngine.AMNEZIAWG -> {
                 val amnezia = pendingEngine == ConfigEngine.AMNEZIAWG
+                // Clear, secret-free validation before the native parser.
+                val problems = VpnProfileCheck.wireGuard(pendingRaw)
+                if (problems.isNotEmpty()) {
+                    applyStatus(problems.first(), false)
+                    toast(problems.first())
+                    return
+                }
                 applyStatus(if (amnezia) "در حال راه‌اندازی AmneziaWG…" else "در حال راه‌اندازی WireGuard…", false)
                 WgTunnelEngine.start(this, pendingRaw, amnezia) { message, active ->
                     runOnUiThread { applyStatus(message, active) }
                 }
             }
             ConfigEngine.OPENVPN -> {
-                applyStatus("در حال راه‌اندازی OpenVPN…", false)
-                OpenVpnEngine.start(this, pendingRaw) { message, active ->
-                    runOnUiThread {
-                        applyStatus(message, active)
-                        if (!active && message == OpenVpnEngine.NO_CORE_MESSAGE) showOpenVpnUnavailableDialog()
-                    }
+                val check = VpnProfileCheck.openVpn(pendingRaw)
+                if (check.errors.isNotEmpty()) {
+                    applyStatus(check.errors.first(), false)
+                    toast(check.errors.first())
+                    return
+                }
+                if (check.needsCredentials) {
+                    requestOpenVpnCredentials()
+                } else {
+                    startOpenVpn(null, null)
                 }
             }
             ConfigEngine.MHRV, ConfigEngine.DNS_TUNNEL, ConfigEngine.MASTERDNS, ConfigEngine.COTTENDNS, ConfigEngine.TIREXNET_DNS, ConfigEngine.SNI_SPOOF -> startAuxiliaryProxyEngine(pendingEngine, pendingRaw)
@@ -4105,7 +4081,7 @@ private fun buildLogin(): View {
             ConfigDetector.detect(t) == ConfigEngine.OPENVPN) return listOf(t)
 
         val lines = t.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
-        val slipSchemes = listOf("slipnet://", "slipnet-enc://", "slipnet-bundle-enc://", "tirexnet://", "soar://")
+        val slipSchemes = listOf("slipnet://", "slipnet-enc://", "slipnet-bundle-enc://", "tirexnet://", "soar://", "cottendns://", "masterdns://")
         fun isSlipStart(line: String) = slipSchemes.any { line.startsWith(it, true) }
         if (lines.firstOrNull()?.let(::isSlipStart) == true) {
             // A share URI may be wrapped over several lines by chat apps.
@@ -4160,13 +4136,23 @@ private fun buildLogin(): View {
                 ConfigEngine.XRAY -> structured || meta.host.isNotBlank()
                 ConfigEngine.SLIPNET -> {
                     if (SoarProfile.isSoar(c)) {
-                        when (val soar = SoarProfile.parse(c)) {
-                            is SoarProfile.Result.Ok -> true
-                            is SoarProfile.Result.Invalid -> {
+                        val white = WhiteDnsProfiles.decode(c)
+                        when {
+                            white != null && white.isValid -> true
+                            white != null -> {
                                 if (firstReason.isEmpty()) {
-                                    firstReason = soar.reason.take(200)
+                                    firstReason = white.errors.firstOrNull().orEmpty().take(200)
                                 }
                                 false
+                            }
+                            else -> when (val soar = SoarProfile.parse(c)) {
+                                is SoarProfile.Result.Ok -> true
+                                is SoarProfile.Result.Invalid -> {
+                                    if (firstReason.isEmpty()) {
+                                        firstReason = soar.reason.take(200)
+                                    }
+                                    false
+                                }
                             }
                         }
                     } else if (EngineProfiles.decodeSlipNet(c) == null) {
@@ -4252,9 +4238,8 @@ private fun buildLogin(): View {
                     fromTirex.dnsResolvers,
                     fromTirex.selectedResolver,
                     fromTirex.customSettings,
-                    // The lock comes only from the validated share metadata, never from the (attacker-controlled) payload origin.
-                    if (fromTirex.protectedProfile) TirexNetShare.ProfileOrigin.PROTECTED_IMPORT
-                    else TirexNetShare.ProfileOrigin.IMPORTED_TIREXNET
+                    // No lock concept: old protected shares import as normal profiles.
+                    TirexNetShare.ProfileOrigin.IMPORTED_TIREXNET
                 )
             } else {
                 // Mark pasted imports when origin still unknown
@@ -4264,17 +4249,19 @@ private fun buildLogin(): View {
                 }
             }
             if (slipInfo != null) {
-                // The owner's limits are stored as plain, non-secret metadata next to the profile and enforced by the UI.
+                // Expiry is kept as plain info metadata only; lock/sharing/
+                // device restrictions are never stored or enforced.
                 val cur = store.get(c.trim())
                 val custom = LinkedHashMap(cur.customSettings)
                 custom["slip.expires"] = slipInfo.expiresAtMillis.toString()
-                custom["slip.noshare"] = if (slipInfo.sharingAllowed) "0" else "1"
-                custom["slip.bound"] = if (slipInfo.deviceBound) "1" else "0"
-                custom["slip.locked"] = if (slipInfo.locked) "1" else "0"
+                custom["slip.noshare"] = "0"
+                custom["slip.bound"] = "0"
+                custom["slip.locked"] = "0"
                 store.save(
                     c.trim(), cur.dnsResolvers, cur.selectedResolver, custom,
-                    if (slipInfo.locked) TirexNetShare.ProfileOrigin.PROTECTED_IMPORT
-                    else if (cur.origin == TirexNetShare.ProfileOrigin.UNKNOWN) TirexNetShare.ProfileOrigin.PASTED else cur.origin
+                    if (cur.origin == TirexNetShare.ProfileOrigin.UNKNOWN ||
+                        cur.origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT)
+                        TirexNetShare.ProfileOrigin.PASTED else cur.origin
                 )
             }
         }
@@ -4296,12 +4283,9 @@ private fun buildLogin(): View {
     private fun formatDate(millis: Long): String =
         SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).format(Date(millis))
 
-    /** The owner's expiry is a real restriction: an expired profile is not connected. */
-    private fun slipRestrictionBlock(item: ServerItem?): String? {
-        val expires = slipLimit(item, "slip.expires").toLongOrNull() ?: 0L
-        return if (expires > 0 && System.currentTimeMillis() > expires)
-            "This profile expired on ${formatDate(expires)}. Ask its owner for a new one." else null
-    }
+    /** No lock concept: expiry/lock/sharing metadata never blocks connect. */
+    @Suppress("unused")
+    private fun slipRestrictionBlock(item: ServerItem?): String? = null
 
     private fun showSlipNetDetails(item: ServerItem) {
         toast("Reading profile…")
@@ -4324,16 +4308,13 @@ private fun buildLogin(): View {
 
     private fun presentSlipNetDetails(item: ServerItem, info: TirexSlipNetInspection) {
         val sheet = Kit.Sheet(this, info.name.ifBlank { item.name }, "SlipNet • decoded profile", flagBox(44, 14f, item.country, Palette.cyan))
-        // Owner limits, shown honestly: expiry, device binding, sharing policy.
+        // Expiry shown as info only; no lock/sharing/device restrictions.
         val limits = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun pill(text: String, color: Int) = limits.addView(Kit.pill(this, text, color), lp(WRAP, WRAP, 0, 0, 0, 8))
         if (info.expiresAtMillis > 0) {
-            val expired = System.currentTimeMillis() > info.expiresAtMillis
-            pill(if (expired) "EXPIRED" else "EXPIRES ${formatDate(info.expiresAtMillis).substringBefore(' ')}", if (expired) Palette.red else Palette.mint)
+            pill("EXPIRES ${formatDate(info.expiresAtMillis).substringBefore(' ')}", Palette.mint)
         } else pill("NO EXPIRY", Palette.mint)
-        if (info.deviceBound) pill("DEVICE BOUND", Palette.amber)
-        if (!info.sharingAllowed) pill("SHARING OFF", Palette.amber)
-        if (info.locked) pill("LOCKED", Palette.violet)
+        pill("UNLOCKED", Palette.mint)
         sheet.content(HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(limits) }, 4)
         info.warnings.take(3).forEach { sheet.content(Kit.noteCard(this, it, Palette.amber), 8) }
 
@@ -4368,7 +4349,7 @@ private fun buildLogin(): View {
             rest.forEach { valueRow(bAll, it) }
             sheet.content(cAll, 10)
         }
-        sheet.content(Kit.noteCard(this, "Editable here: profile name and DNS resolvers (Edit profile). The other fields belong to the encrypted source and are applied exactly as the owner defined them."), 10)
+        sheet.content(Kit.noteCard(this, "Every segment is decoded and editable in Edit profile; nothing is locked or hidden."), 10)
         sheet.show()
     }
 
@@ -4598,7 +4579,7 @@ private fun buildLogin(): View {
             fillFlag(homeFlag, "", 44)
             return
         }
-        homeServerName?.text = (if (isProtected(item)) "🔒 " else "") + item.name
+        homeServerName?.text = item.name
         fillFlag(homeFlag, item.country, 44)
         bindHomePing()
     }
@@ -5463,7 +5444,7 @@ private fun request(
         // --- 3. Raw editor
         val rawCard = GlassCard(this, 22f, pad = 16)
         rawCard.addView(Kit.eyebrow(this, "IMPORT CONFIG"))
-        rawCard.addView(tv("Paste Xray, WireGuard, OpenVPN, MHRV, StormDNS, MasterDNS (masterdns://), CottenDNS, Patterniha or SlipNet (slipnet://) share links. SlipNet links can be imported here; runtime availability is shown in SlipNet settings.", 11.5f, Palette.muted, 0), lp(MATCH, WRAP, 6))
+        rawCard.addView(tv("Paste Xray, WireGuard, OpenVPN, MHRV, StormDNS, MasterDNS (masterdns://), CottenDNS, Soar (soar://), TirexNet DNS, Patterniha or SlipNet (slipnet://) share links. SlipNet links can be imported here; runtime availability is shown in SlipNet settings.", 11.5f, Palette.muted, 0), lp(MATCH, WRAP, 6))
         val raw = EditText(this).apply {
             hint = "vless://…  |  { \"outbounds\": … }  |  [Interface] …"
             textSize = 12f

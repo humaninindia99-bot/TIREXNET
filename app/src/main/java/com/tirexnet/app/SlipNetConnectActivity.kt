@@ -20,7 +20,6 @@ import app.slipnet.data.export.ImportResult
 import app.slipnet.domain.model.ServerProfile
 import app.slipnet.domain.repository.ProfileRepository
 import app.slipnet.service.VpnConnectionManager
-import app.slipnet.util.LockPasswordUtil
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -234,45 +233,12 @@ class SlipNetConnectActivity : ComponentActivity() {
             return
         }
 
-        if (prepared.isLocked) {
-            askProfileLockPassword(prepared)
-            return
-        }
-        requestVpnPermission(prepared)
-    }
-
-    /** Preserve SlipNet's profile-lock protection instead of auto-connecting a locked share. */
-    private fun askProfileLockPassword(profile: ServerProfile) {
-        val input = EditText(this).apply {
-            hint = "Profile password"
-            inputType = android.text.InputType.TYPE_CLASS_TEXT or
-                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
-            setSingleLine(true)
-        }
-        AlertDialog.Builder(this, if (Palette.dark) R.style.TirexDialogDark else R.style.TirexDialogLight)
-            .setTitle("Unlock SlipNet profile")
-            .setMessage("This profile is password-locked. Enter its profile password to continue.")
-            .setView(input)
-            .setNegativeButton("Cancel") { _, _ -> finish() }
-            .setPositiveButton("Unlock", null)
-            .create().also { dialog ->
-                dialog.setOnShowListener {
-                    dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                        val password = input.text.toString()
-                        val valid = runCatching {
-                            profile.lockPasswordHash.isNotBlank() &&
-                                LockPasswordUtil.verifyPassword(password, profile.lockPasswordHash)
-                        }.getOrDefault(false)
-                        if (!valid) {
-                            input.error = "Incorrect profile password"
-                            return@setOnClickListener
-                        }
-                        dialog.dismiss()
-                        requestVpnPermission(profile)
-                    }
-                }
-                dialog.show()
-            }
+        // No lock concept: locked shares connect without a profile password.
+        val unlocked = if (prepared.isLocked) {
+            runCatching { prepared.copy(isLocked = false, lockPasswordHash = "") }
+                .getOrDefault(prepared)
+        } else prepared
+        requestVpnPermission(unlocked)
     }
 
     private fun requestVpnPermission(profile: ServerProfile) {

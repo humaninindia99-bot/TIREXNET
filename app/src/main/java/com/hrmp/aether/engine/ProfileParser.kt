@@ -51,9 +51,27 @@ object ProfileParser {
                     port = 53
                 }
                 engine == ConfigEngine.MASTERDNS -> {
-                    val profile = MasterDnsProfiles.decode(raw)
-                    name = profile?.name.orEmpty().ifBlank { "MasterDNS" }
-                    host = profile?.host.orEmpty()
+                    val white = WhiteDnsProfiles.decode(raw)
+                    if (white != null) {
+                        name = white.name.ifBlank { "MasterDNS" }
+                        host = white.domain
+                    } else {
+                        val profile = MasterDnsProfiles.decode(raw)
+                        name = profile?.name.orEmpty().ifBlank { "MasterDNS" }
+                        host = profile?.host.orEmpty()
+                    }
+                    port = 53
+                }
+                engine == ConfigEngine.COTTENDNS -> {
+                    val white = WhiteDnsProfiles.decode(raw)
+                    if (white != null) {
+                        name = white.name.ifBlank { "CottenDNS" }
+                        host = white.domain
+                    } else {
+                        val profile = EngineProfiles.decodeCottenDns(raw)
+                        name = profile?.name.orEmpty().ifBlank { "CottenDNS" }
+                        host = profile?.host.orEmpty()
+                    }
                     port = 53
                 }
                 engine == ConfigEngine.TIREXNET_DNS -> {
@@ -73,6 +91,20 @@ object ProfileParser {
                     host = profile?.connectIp.orEmpty()
                     port = profile?.connectPort ?: 443
                 }
+                engine == ConfigEngine.SLIPNET && lower.startsWith("soar://") -> {
+                    val white = WhiteDnsProfiles.decode(raw)
+                    if (white != null) {
+                        name = white.name.ifBlank { "Soar" }
+                        host = white.domain
+                    } else {
+                        val soar = SoarProfile.parse(raw)
+                        if (soar is SoarProfile.Result.Ok) {
+                            name = soar.data.name
+                            host = soar.data.domain
+                        } else name = "Soar"
+                    }
+                    port = 53
+                }
                 engine == ConfigEngine.SLIPNET -> {
                     val profile = EngineProfiles.decodeSlipNet(raw)
                     name = profile?.let { if (it.protocolName == "SlipNet profile") it.name else "${it.name} • ${it.protocolName}" }.orEmpty().ifBlank { "SlipNet profile" }
@@ -82,11 +114,12 @@ object ProfileParser {
                     port = 0
                 }
                 lower.startsWith("vmess://") -> {
-                    val json = decodeBase64(raw.substringAfter("://").substringBefore('#'))
-                    if (json != null && json.trim().startsWith("{")) {
-                        name = jsonString(json, "ps")
-                        host = jsonString(json, "add")
-                        port = jsonString(json, "port").toIntOrNull() ?: 0
+                    // Standard base64-JSON and URL-style, tolerant decoding.
+                    val vmess = VmessProfiles.decode(raw)
+                    if (vmess != null) {
+                        name = vmess.name
+                        host = vmess.values["address"].orEmpty()
+                        port = vmess.values["port"]?.toIntOrNull() ?: 0
                     }
                     if (name.isBlank()) name = fragmentName(raw)
                 }

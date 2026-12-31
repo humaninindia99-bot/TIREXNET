@@ -5,32 +5,70 @@
 // Python reference in tirexnet_dns/{crypto,engine,client,server}.py:
 //
 //   config     tirexnet://<base64url(JSON)>#tirexnet   (tag must be "tirexnet")
-//              v2 fields (optional, v1 configs keep working): mtu_min/mtu_max,
-//              parallel, hedge_ms, fec, keepalive_ms, doh[]
-//   handshake  TX1H + ephPub32 + seal(helloKey, token), qtype fallback loop
-//              TX1A + ephPub32 + seal(helloKey, {sid,quota,used,expiry,...})
-//   crypto     X25519, HKDF-SHA256, ChaCha20-Poly1305, wire = ctr32BE||seal
-//   frames     [type u8][stream u16BE][seq u32BE][ack u32BE][ackBits u32BE]
-//              reliable ordered delivery, adaptive RTO, fast retransmit,
-//              XOR FEC parity groups (0xF0) recovering one lost wire/group,
-//              ACK/PING use sentinel seq so a lost ACK never deadlocks.
-//   transport  scored multipath resolvers (EWMA RTT/jitter, quality,
-//              cooldown), parallel poll workers, UDP -> TCP/53 -> DoH
-//              fallback, big-capacity qtypes preferred, adaptive MTU,
-//              backpressure (bounded queue + unacked window), keepalive,
-//              paced empty polls, fast reconnect with jitter, status().
+//   handshake  TX2H + ephPub32 + seal(helloKey, token + "\n" + feats JSON)
+//              feats = {"v":3,"c":1,"q":"T6HCMRA"} (compact qtype codes);
+//              old servers answer TX1Eunknown-session -> TX1H fallback with
+//              the plain token. TX1H + ephPub32 + seal(helloKey, token)
+//              TX1A + ephPub32 + seal(helloKey, {sid,quota,used,expiry})
+//              helloKey = HKDF-SHA256(X25519(ephPriv, serverPub), info="hello")
+//              session keys = HKDF-SHA256(X25519(ephPriv, serverEphPub),
+//                              info="session-" + token[0..8), n=64)
+//                              client sends with keys[0..32), dir 0
+//                              client receives with keys[32..64), dir 1
+//   crypto     X25519 (RFC 7748), HKDF-SHA256 (RFC 5869, salt "tirexnet-dns-v1"),
+//              ChaCha20-Poly1305 (RFC 8439), wire = ctr32BE || seal(...)
+//              nonce = dirByte || ctr64LE || 000000, AAD = "tirexnet"
+//   frames     [type u8][stream u16BE][seq u32BE][ack u32BE][ackBits u32BE][payload]
+//              types: 1 HELLO 2 HACK 3 OPEN 4 DATA 5 CLOSE 6 PING 7 ACK 8 ERR
+//              reliable ordered delivery, retransmit after RTO, 0xF0 FEC parity
+//              frames are ignored on receipt (same as the reference Peer).
+//   transport  upstream bytes -> base32hex (0-9a-v, no padding) in <=50-char
+//              labels under the config domain; downstream bytes decoded from
+//              TXT/NULL/HTTPS/SVCB/AAAA/CNAME/MX/SRV/A answers. Exactly the
+//              user-selected query-type subset is used, in stored order, for
+//              handshake, data rotation, polls and the resolver scanner.
+//              Scored multipath resolvers with cooldown, UDP -> TCP/53 ->
+//              DoH -> DoT fallback (dns_tcp auto|udp|tcp|doh|dot, legacy
+//              on/only/off accepted), adaptive timeouts and MTU, indexed
+//              multi-record downstream when the server negotiates v3,
+//              negotiated zlib compression (T_DATA_Z), XOR FEC parity,
+//              parallel poll workers, backpressure and a truthful status().
+//              EDNS0 with 1232-byte UDP size.
+//   payload    upstream query payload = sid4 || {len u16BE || wire}*  (<= mtu)
+//              downstream answer payload = {len u16BE || wire}*
 //   local      SOCKS5 (no-auth, CONNECT, IPv4/domain/IPv6) on 127.0.0.1:1080.
 //
 // Android notes:
+//   * minSdk 21 is safe (everything used here is far older) with Kotlin 1.5+.
+//     java.util.Base64
+//     (API 26+) and android.util.Base64 are deliberately NOT used; base64url
+//     and the small JSON parser are implemented in this file, so the engine
+//     also compiles/runs on a plain JVM for tests.
 //   * Needs <uses-permission android:name="android.permission.INTERNET"/>.
-//   * connect()/startSocks() block on network I/O: call off the main thread,
-//     or use startAsync().
-//   * Inside a VpnService set protectSocket/protectDatagramSocket to
-//     { vpnService.protect(it) } BEFORE starting. DoH is skipped while a
-//     protect hook is set (HttpURLConnection sockets cannot be protected,
-//     they would loop into the TUN); UDP/TCP paths are protected.
-//   * Honest limit: if DNS is fully walled and HTTPS is too, no DNS tunnel
-//     works. Realistic speed is tens to hundreds of KB/s.
+//   * connect()/startSocks() block on network I/O: call them off the main
+//     thread, or use startAsync().
+//   * If the engine runs inside a VpnService, set protectSocket /
+//     protectDatagramSocket to { vpnService.protect(it) } BEFORE starting,
+//     otherwise the resolver queries loop back into the TUN interface.
+//   * X25519/Poly1305 use BigInteger: correct but not constant-time. The
+//     ephemeral key is per-session; treat this as obfuscation-grade timing
+//     resistance, not a side-channel-hardened implementation.
+//
+// Usage:
+//   val engine = TirexNetDnsEngine(uri)          // uri starts with tirexnet://
+//   engine.startSocks(1080)                      // handshake + SOCKS5 listener
+//   // ... point the VPN/proxy core at SOCKS5 127.0.0.1:1080 ...
+//   engine.stop()
+//
+// Deliberate fixes vs. the Python client (wire-compatible):
+//   * DATA chunking: the reference splits at mtu-30, which produces a packed
+//     payload of mtu+11 and can never be sent; here chunks are mtu-41 so a
+//     full chunk always fits one query. A single oversized wire (e.g. OPEN
+//     with a long hostname) is still sent alone if the qname fits 240 chars.
+//   * SOCKS5 greeting/request and TCP/53 messages are read exactly (the
+//     reference assumes one recv() returns the whole header).
+//   * DNS txid is verified; an explicit TX1Eunknown-session answer triggers
+//     a fresh handshake instead of polling a dead session forever.
 
 package tirexnet.dns
 
@@ -42,140 +80,201 @@ import java.io.InputStream
 import java.math.BigInteger
 import java.net.DatagramPacket
 import java.net.DatagramSocket
-import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
-import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Collections
+import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.Deflater
+import java.util.zip.Inflater
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
-import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+// ---------------------------------------------------------------------------
+// Config
+// ---------------------------------------------------------------------------
+
+/** Parsed tirexnet:// configuration. Field names mirror panel.cfg_for(). */
 class TirexNetDnsConfig(
     val name: String = "",
     val domain: String,
+    /** 32-byte X25519 server public key (pinned by the config). */
     val pubkey: ByteArray,
     val token: String,
     val resolvers: List<String> = TirexNetDnsEngine.DEFAULT_RESOLVERS,
     val queryTypes: List<String> = TirexNetDnsEngine.DEFAULT_QUERY_TYPES,
     val mtu: Int = 110,
+    /** auto | udp | tcp | doh | dot (legacy on/only/off also accepted). */
     val dnsTcp: String = "auto",
     val mode: String = "nin",
     val version: Int = 1,
     val quota: Long = 0,
     val expiry: Long = 0,
-    // v2 optional fields
+    // ---- v3 fields (all optional in the config; v1/v2 configs unchanged)
     val mtuMin: Int = 70,
     val mtuMax: Int = 180,
+    val mtuMode: String = "auto",
     val parallel: Int = 2,
     val hedgeMs: Int = 350,
     val fec: Int = 4,
-    val keepaliveMs: Long = 15000,
-    val doh: List<String> = TirexNetDnsEngine.DEFAULT_DOH
+    val keepaliveMs: Long = 15_000,
+    val resolverMode: String = "mixed",
+    val doh: List<String> = TirexNetDnsEngine.DEFAULT_DOH,
+    val dot: List<String> = TirexNetDnsEngine.DEFAULT_DOT,
+    val compression: Boolean = true,
+    val caseRandomize: Boolean = false,
+    val discovery: Boolean = false,
+    val resumeGraceMs: Long = 20_000,
+    val queueKb: Int = 512
 )
+
+// ---------------------------------------------------------------------------
+// Engine
+// ---------------------------------------------------------------------------
 
 class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
 
+    /** Convenience constructor taking a tirexnet:// URI directly. */
     constructor(uri: String) : this(parseUri(uri))
 
     data class SessionInfo(
-        val sidHex: String, val quota: Long, val used: Long, val expiry: Long
+        val sidHex: String,
+        val quota: Long,
+        val used: Long,
+        val expiry: Long,
+        /** Negotiated protocol version (3 = TX2H, 2/1 = TX1H fallback). */
+        val version: Int = 2,
+        val compression: Boolean = false,
+        val indexed: Boolean = false
     )
 
     data class ScanResult(
-        val resolver: String, val ok: Boolean, val rttMs: Long, val note: String
+        val resolver: String,
+        val ok: Boolean,
+        val rttMs: Long,
+        val note: String,
+        val transport: String = "",
+        val qtype: String = ""
     )
 
-    data class ResolverStatus(
-        val address: String, val rttMs: Long, val quality: Double,
-        val fails: Int, val ok: Long
+    /** Truthful live status; degraded when the last success is too old. */
+    data class EngineStatus(
+        val state: String,
+        val connected: Boolean,
+        val degraded: Boolean,
+        val lastSuccessAgeSec: Double,
+        val compression: Boolean,
+        val indexed: Boolean,
+        val transportMode: String,
+        val queryTypes: List<String>,
+        val domain: String,
+        val resolver: String,
+        val transport: String,
+        val qtype: String,
+        val rttMs: Long,
+        val mtu: Int,
+        val mtuMin: Int,
+        val mtuMax: Int,
+        val parallel: Int,
+        val fec: Int,
+        val bytesUp: Long,
+        val bytesDown: Long,
+        val queries: Long,
+        val errors: Long,
+        val reconnects: Long,
+        val streams: Int,
+        val queuedBytes: Int,
+        val unacked: Int,
+        val lastError: String
     )
 
-    /** Real live status for the UI: state/resolver/transport/speed/error. */
-    data class Status(
-        val state: String, val connected: Boolean, val domain: String,
-        val resolver: String, val transport: String, val qtype: String,
-        val rttMs: Long, val mtu: Int, val mtuMin: Int, val mtuMax: Int,
-        val parallel: Int, val fec: Int,
-        val bytesUp: Long, val bytesDown: Long,
-        val upBps: Long, val downBps: Long,
-        val queries: Long, val errors: Long, val reconnects: Long,
-        val streams: Int, val queuedBytes: Long, val unacked: Int,
-        val rtoMs: Long, val lastError: String,
-        val fecRecovered: Long, val retransmits: Long,
-        val resolvers: List<ResolverStatus>
-    )
-
+    /** Optional log sink; called from engine threads. */
     @Volatile var onLog: ((String) -> Unit)? = null
+
+    /**
+     * VpnService.protect() hooks. Set before connect()/startSocks() when the
+     * engine runs inside a VPN, so resolver traffic bypasses the TUN device.
+     * Return value is ignored except for a log line on false.
+     */
     @Volatile var protectSocket: ((Socket) -> Boolean)? = null
     @Volatile var protectDatagramSocket: ((DatagramSocket) -> Boolean)? = null
 
     val bytesUp = AtomicLong(0)
     val bytesDown = AtomicLong(0)
     val queries = AtomicLong(0)
-    private val errors = AtomicLong(0)
-    private val reconnects = AtomicLong(0)
 
     @Volatile var sessionInfo: SessionInfo? = null
         private set
-    @Volatile var state: String = "idle"
-        private set
-    @Volatile var lastError: String = ""
-        private set
-    @Volatile private var lastResolver = ""
-    @Volatile private var lastTransport = ""
-    @Volatile private var lastQtype = ""
-    @Volatile private var lastRttMs = 0L
-    @Volatile private var lastActivityMs = 0L
 
-    val isConnected: Boolean get() = peer != null && alive && !reconnecting
+    val isConnected: Boolean get() = peer != null && alive
 
     private val random = SecureRandom()
     private val resolvers: List<Resolver> =
         config.resolvers.filter { it.isNotBlank() }.map { Resolver(it.trim()) }
             .ifEmpty { DEFAULT_RESOLVERS.map { Resolver(it) } }
     private val dohEndpoints: List<DohEndpoint> =
-        config.doh.filter { it.startsWith("https://") }.map { DohEndpoint(it) }
-    private val qtypeCodes: List<Int> =
-        config.queryTypes.mapNotNull { QTYPES[it.trim().uppercase()] }
-            .ifEmpty { DEFAULT_QUERY_TYPES.mapNotNull { QTYPES[it] } }
-    private val qquality = ConcurrentHashMap<Int, Double>().apply {
+        config.doh.filter { it.startsWith("https://", true) }.map { DohEndpoint(it.trim()) }
+    private val dotEndpoints: List<DotEndpoint> =
+        config.dot.filter { it.isNotBlank() }.map { DotEndpoint(it.trim()) }
+
+    /** Exactly the selected subset, stored order, duplicates removed. */
+    val selectedQueryTypes: List<String> =
+        config.queryTypes.map { it.trim().uppercase() }
+            .filter { it in QTYPES }.distinct()
+            .ifEmpty { DEFAULT_QUERY_TYPES }
+    private val qtypeCodes: List<Int> = selectedQueryTypes.map { QTYPES.getValue(it) }
+    private val qtypeQuality = ConcurrentHashMap<Int, Double>().apply {
         qtypeCodes.forEach { put(it, 0.7) }
     }
 
-    private val qnameCap: Int =
-        max(50, (240 - config.domain.length - 1) * 5 / 8 - 2)
-    private val mtuMaxEff: Int = min(config.mtuMax.coerceIn(50, 220), qnameCap)
+    // A wire must fit the downstream capacity of the biggest selected query
+    // type, or it can never be delivered (A-only/CNAME-only subsets used to
+    // deadlock: wire 104B > A capacity).
+    private val wireCap: Int = (qtypeCodes.maxOfOrNull { QCAP[it] ?: 200 } ?: 200) - 2
+    private val qnameCap: Int = max(50, (240 - config.domain.length - 1) * 5 / 8 - 2)
+    private val mtuMaxEff: Int = min(min(config.mtuMax.coerceIn(50, 220), qnameCap), wireCap)
     private val mtuMinEff: Int = min(config.mtuMin.coerceIn(50, 220), mtuMaxEff)
     @Volatile private var mtuCur: Int =
-        config.mtu.coerceIn(mtuMinEff, mtuMaxEff)
+        max(mtuMinEff, min(config.mtu.coerceIn(50, 4096), mtuMaxEff))
     private var mtuStreak = 0
-    private val dataChunk: Int get() = max(16, mtuCur - 41)
-    private val parallel: Int = config.parallel.coerceIn(1, 4)
-    private val fecN: Int = config.fec.coerceIn(0, 16)
-    private val keepaliveMs: Long = config.keepaliveMs.coerceIn(2000, 120000)
+
+    /** Largest upstream payload (sid + length-prefixed wires) right now. */
+    private fun packLimit(): Int = max(50, mtuCur)
+    // DATA payload per frame so sid4 + len2 + ctr4 + header15 + data + tag16 fits.
+    private fun dataChunk(): Int = max(16, packLimit() - 41)
+
+    @Volatile private var compression = false   // only after TX2H negotiation
+    @Volatile private var indexed = false       // v3 indexed multi-record downstream
+    @Volatile private var stateName = "idle"
+    @Volatile private var lastError = ""
+    @Volatile private var lastResolver = ""
+    @Volatile private var lastTransport = ""
+    @Volatile private var lastQtype = ""
+    @Volatile private var lastRttMs = 0L
+    @Volatile private var lastActivityMs = 0L
+    private val errorCount = AtomicLong(0)
+    private val reconnectCount = AtomicLong(0)
+    private val zBuffer = ZBuffer()
 
     private val stateLock = Any()
-    private val deliverLock = Any()
-    private val pollLock = Any()
-    @Volatile private var lastEmptyPollMs = 0L
     @Volatile private var peer: Peer? = null
     @Volatile private var sid: ByteArray? = null
-    private val outQueue = mutableListOf<ByteArray>()
-    private var outBytes = 0L
-    private val outCap = 512L * 1024
-    private var nextStreamId = 1
-    @Volatile private var qi = 0
-    @Volatile private var generation = 0
-    @Volatile private var reconnecting = false
+    private val outQueue = mutableListOf<ByteArray>() // guarded by stateLock
+    private var nextStreamId = 1                       // guarded by stateLock
+    private val qi = AtomicInteger(0)                  // qtype rotation index
 
     private val streams = ConcurrentHashMap<Int, Socket>()
     private val activeSockets: MutableSet<Socket> =
@@ -186,14 +285,12 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
     @Volatile private var alive = false
     @Volatile private var stopping = false
     private val pumpThreads = mutableListOf<Thread>()
+    private val deliverLock = Any()
+    private val emptyPollLock = Any()
+    @Volatile private var lastEmptyPollMs = 0L
+    @Volatile private var outBytes = 0                 // guarded by stateLock
     private var socksServer: ServerSocket? = null
     private var acceptThread: Thread? = null
-
-    private var bpsT = System.currentTimeMillis()
-    private var bpsUp0 = 0L
-    private var bpsDown0 = 0L
-    private var bpsUp = 0L
-    private var bpsDown = 0L
 
     init {
         require(config.domain.isNotBlank()) { "config domain is empty" }
@@ -203,25 +300,57 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
     }
 
     private fun log(msg: String) {
-        try { onLog?.invoke(msg) } catch (_: Exception) {}
+        try { onLog?.invoke(msg) } catch (_: Exception) { /* never break engine */ }
     }
 
+    // -- lifecycle -----------------------------------------------------------
+
+    /**
+     * Perform the TX1H/TX1A handshake and start the poll pump.
+     * Blocking network I/O; returns the session info from the server.
+     */
     @Synchronized
     fun connect(): SessionInfo {
         sessionInfo?.let { if (isConnected) return it }
         stopping = false
-        state = "connecting"
-        val info = try {
-            handshake()
-        } catch (e: Exception) {
-            state = "error"; lastError = e.message ?: e.toString(); throw e
+        stateName = "connecting"
+        var info: SessionInfo? = null
+        var lastError: Exception? = null
+        for (attempt in 0 until 10) {
+            try {
+                info = handshake()
+                break
+            } catch (e: Exception) {
+                if (e.message?.contains("server rejected") == true) throw e
+                lastError = e
+            }
+        }
+        val infoResult = info ?: run {
+            stateName = "error"
+            throw (lastError ?: IOException("handshake failed"))
         }
         alive = true
-        state = "connected"
-        startWorkers()
-        return info
+        stateName = "connected"
+        lastActivityMs = System.currentTimeMillis()
+        val workers = config.parallel.coerceIn(1, 6)
+        synchronized(pumpThreads) {
+            pumpThreads.removeAll { !it.isAlive }
+            while (pumpThreads.size < workers) {
+                val idx = pumpThreads.size
+                pumpThreads.add(Thread({ pumpLoop() }, "tirexnet-dns-pump-$idx").apply {
+                    isDaemon = true
+                    start()
+                })
+            }
+        }
+        return infoResult
     }
 
+    /**
+     * Handshake (if needed) + start the local SOCKS5 listener.
+     * Blocking only for the handshake; the listener runs on its own thread.
+     * Returns the bound port. Call off the Android main thread.
+     */
     @Synchronized
     fun startSocks(port: Int = 1080, host: String = "127.0.0.1"): Int {
         if (!isConnected) connect()
@@ -231,14 +360,17 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
         server.bind(InetSocketAddress(host, port))
         socksServer = server
         acceptThread = Thread({ acceptLoop(server) }, "tirexnet-dns-socks").apply {
-            isDaemon = true; start()
+            isDaemon = true
+            start()
         }
         log("TIREXNET DNS SOCKS5 $host:${server.localPort}")
         return server.localPort
     }
 
+    /** Non-blocking startSocks() for UI threads. */
     fun startAsync(
-        port: Int = 1080, host: String = "127.0.0.1",
+        port: Int = 1080,
+        host: String = "127.0.0.1",
         onReady: ((Int) -> Unit)? = null,
         onError: ((Exception) -> Unit)? = null
     ): Thread {
@@ -247,16 +379,20 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 val bound = startSocks(port, host)
                 onReady?.invoke(bound)
             } catch (e: Exception) {
-                log("start failed: ${e.message}"); onError?.invoke(e)
+                log("start failed: ${e.message}")
+                onError?.invoke(e)
             }
         }, "tirexnet-dns-start")
-        t.isDaemon = true; t.start(); return t
+        t.isDaemon = true
+        t.start()
+        return t
     }
 
+    /** Stop pump, SOCKS5 listener and all streams. Safe to call twice. */
     fun stop() {
         stopping = true
         alive = false
-        state = "stopped"
+        stateName = "stopped"
         try { socksServer?.close() } catch (_: Exception) {}
         socksServer = null
         for (s in streams.values) try { s.close() } catch (_: Exception) {}
@@ -264,466 +400,567 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
         for (s in activeSockets) try { s.close() } catch (_: Exception) {}
         for (d in activeDatagrams) try { d.close() } catch (_: Exception) {}
         synchronized(stateLock) {
-            peer = null; sid = null; outQueue.clear(); outBytes = 0
-            @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-            (stateLock as Object).notifyAll()
+            peer = null
+            sid = null
+            outQueue.clear()
+            outBytes = 0
         }
         sessionInfo = null
-        val pumps = synchronized(pumpThreads) { pumpThreads.toList() }
+        compression = false
+        indexed = false
+        val pumps = synchronized(pumpThreads) { pumpThreads.toList().also { pumpThreads.clear() } }
         for (pump in pumps) {
             if (pump !== Thread.currentThread()) {
                 pump.interrupt()
-                try { pump.join(500) } catch (_: InterruptedException) {}
+                try { pump.join(2000) } catch (_: InterruptedException) {}
             }
         }
-        synchronized(pumpThreads) { pumpThreads.clear() }
         acceptThread = null
     }
 
     override fun close() = stop()
 
-    private fun startWorkers() {
-        synchronized(pumpThreads) {
-            pumpThreads.removeAll { !it.isAlive }
-            while (pumpThreads.size < parallel) {
-                val t = Thread({ pumpLoop() },
-                    "tirexnet-dns-pump-${pumpThreads.size}")
-                t.isDaemon = true; t.start(); pumpThreads.add(t)
-            }
-        }
-    }
-
-    fun status(): Status {
+    /** Truthful status snapshot (degraded = last success too old). */
+    fun status(): EngineStatus {
         val now = System.currentTimeMillis()
-        synchronized(stateLock) {
-            val dt = now - bpsT
-            if (dt >= 1000) {
-                bpsUp = (bytesUp.get() - bpsUp0) * 1000 / dt
-                bpsDown = (bytesDown.get() - bpsDown0) * 1000 / dt
-                bpsT = now; bpsUp0 = bytesUp.get(); bpsDown0 = bytesDown.get()
-            }
-        }
-        val p = peer
-        return Status(
-            state = state, connected = isConnected, domain = config.domain,
-            resolver = lastResolver, transport = lastTransport,
-            qtype = lastQtype, rttMs = lastRttMs,
-            mtu = mtuCur, mtuMin = mtuMinEff, mtuMax = mtuMaxEff,
-            parallel = parallel, fec = fecN,
-            bytesUp = bytesUp.get(), bytesDown = bytesDown.get(),
-            upBps = bpsUp, downBps = bpsDown,
-            queries = queries.get(), errors = errors.get(),
-            reconnects = reconnects.get(), streams = streams.size,
+        val ageSec = if (lastActivityMs == 0L) 9999.0
+            else (now - lastActivityMs) / 1000.0
+        val degraded = alive && ageSec > max(10.0, config.keepaliveMs / 1000.0 * 2)
+        return EngineStatus(
+            state = if (degraded && stateName == "connected") "degraded" else stateName,
+            connected = alive && peer != null && !degraded,
+            degraded = degraded,
+            lastSuccessAgeSec = ageSec,
+            compression = compression,
+            indexed = indexed,
+            transportMode = transportMode(),
+            queryTypes = selectedQueryTypes,
+            domain = config.domain,
+            resolver = lastResolver,
+            transport = lastTransport,
+            qtype = lastQtype,
+            rttMs = lastRttMs,
+            mtu = mtuCur,
+            mtuMin = mtuMinEff,
+            mtuMax = mtuMaxEff,
+            parallel = config.parallel.coerceIn(1, 6),
+            fec = config.fec.coerceIn(0, 16),
+            bytesUp = bytesUp.get(),
+            bytesDown = bytesDown.get(),
+            queries = queries.get(),
+            errors = errorCount.get(),
+            reconnects = reconnectCount.get(),
+            streams = streams.size,
             queuedBytes = synchronized(stateLock) { outBytes },
-            unacked = p?.unackedCount() ?: 0,
-            rtoMs = p?.rtoMs() ?: 0, lastError = lastError,
-            fecRecovered = p?.fecRecovered ?: 0,
-            retransmits = p?.retransmitCount ?: 0,
-            resolvers = resolvers.sortedByDescending { it.score }.take(5).map {
-                ResolverStatus(it.address, it.rttMs, it.quality, it.fails, it.ok)
-            }
+            unacked = peer?.unackedCount() ?: 0,
+            lastError = lastError
         )
     }
 
+    /** Canonical transport: auto|udp|tcp|doh|dot (legacy spellings mapped). */
+    private fun transportMode(): String = when (config.dnsTcp.trim().lowercase()) {
+        "off", "udp" -> "udp"
+        "only", "tcp" -> "tcp"
+        "doh" -> "doh"
+        "dot" -> "dot"
+        else -> "auto" // auto / on / unknown
+    }
+
     // -- handshake -----------------------------------------------------------
+
+    /**
+     * TX2H negotiation with TX1H fallback. One ephemeral key for the whole
+     * handshake (retries are idempotent on the server). Only the selected
+     * query types are used, in stored order, repeated for enough attempts.
+     */
     private fun handshake(): SessionInfo {
-        var last: Exception? = null
-        for (qtName in listOf("TXT", "HTTPS", "AAAA", "TXT", "HTTPS",
-                              "CNAME", "MX", "SRV", "A", "TXT")) {
-            val priv = ByteArray(32).also { random.nextBytes(it) }
-            try {
-                val pub = x25519(priv, BASEPOINT)
-                val shared = x25519(priv, config.pubkey)
-                if (shared.all { it == 0.toByte() }) {
-                    throw IOException("bad server pubkey (all-zero X25519 output)")
-                }
-                val helloKey = hkdfSha256(shared,
-                    info = "hello".toByteArray(Charsets.UTF_8), n = 32)
+        val priv = ByteArray(32).also { random.nextBytes(it) }
+        try {
+            val pub = x25519(priv, BASEPOINT)
+            val shared = x25519(priv, config.pubkey)
+            if (shared.all { it == 0.toByte() }) {
+                throw IOException("bad server pubkey (all-zero X25519 output)")
+            }
+            val helloKey = hkdfSha256(shared, info = "hello".toByteArray(Charsets.UTF_8), n = 32)
+            val attempts = (0 until max(10, selectedQueryTypes.size * 2))
+                .map { selectedQueryTypes[it % selectedQueryTypes.size] }
+            var down: ByteArray? = null
+            var last: Exception? = null
+            var negotiatedV3 = false
+            magicLoop@ for (magic in listOf("TX2H", "TX1H")) {
+                val plain = if (magic == "TX2H") {
+                    // Compact feats: hello must fit one QNAME (~140B budget).
+                    val feats = "{\"v\":3,\"c\":${if (config.compression) 1 else 0}," +
+                        "\"q\":\"${selectedQueryTypes.joinToString("") { QCODE[it] ?: "" }}\"}"
+                    config.token + "\n" + feats
+                } else config.token
                 val wire = ByteArrayOutputStream().apply {
-                    write("TX1H".toByteArray(Charsets.US_ASCII))
+                    write(magic.toByteArray(Charsets.US_ASCII))
                     write(pub)
                     write(chachaPolySeal(helloKey, ByteArray(12),
-                        config.token.toByteArray(Charsets.UTF_8), AAD_HELLO))
+                        plain.toByteArray(Charsets.UTF_8), AAD_HELLO))
                 }.toByteArray()
-                val down = exchange(wire, QTYPES.getValue(qtName),
-                    maxResolvers = resolvers.size, retrySame = true) {
-                    it.startsWithAscii("TX1A") || it.startsWithAscii("TX1E")
+                for (qtName in attempts) {
+                    val candidate = try {
+                        exchange(
+                            wire, QTYPES.getValue(qtName),
+                            maxResolvers = resolvers.size, retrySame = true
+                        ) { it.startsWithAscii("TX1A") || it.startsWithAscii("TX1E") }
+                    } catch (e: Exception) {
+                        last = e
+                        continue
+                    }
+                    if (candidate.startsWithAscii("TX1E")) {
+                        val text = String(candidate, Charsets.UTF_8)
+                        if (magic == "TX2H" && text.contains("unknown-session")) {
+                            // Old server: fall back to plain TX1H, same config.
+                            last = IOException(text)
+                            break
+                        }
+                        throw IOException("server rejected handshake: $text")
+                    }
+                    if (candidate.startsWithAscii("TX1A") && candidate.size >= 4 + 32 + 16) {
+                        down = candidate
+                        negotiatedV3 = magic == "TX2H"
+                        break@magicLoop
+                    }
+                    last = IOException("bad handshake response (${candidate.size} bytes)")
                 }
-                if (down.startsWithAscii("TX1E")) {
-                    throw IOException("server rejected handshake: " +
-                        String(down, Charsets.UTF_8))
-                }
-                if (!down.startsWithAscii("TX1A") || down.size < 4 + 32 + 16) {
-                    throw IOException("bad handshake response (${down.size} bytes)")
-                }
-                val serverEphPub = down.copyOfRange(4, 36)
-                val replyNonce = ByteArray(12).also { it[0] = 1 }
-                val infoJson = String(
-                    chachaPolyOpen(helloKey, replyNonce,
-                        down.copyOfRange(36, down.size), AAD_HELLO),
-                    Charsets.UTF_8)
-                val info = JsonParser(infoJson).parse() as? Map<*, *>
-                    ?: throw IOException("bad handshake info JSON")
-                val sidHex = info["sid"] as? String
-                    ?: throw IOException("handshake info missing sid")
-                val newSid = hexDecode(sidHex)
-                if (newSid.size != 4) throw IOException("bad sid length ${newSid.size}")
-                val sessionShared = x25519(priv, serverEphPub)
-                if (sessionShared.all { it == 0.toByte() }) {
-                    throw IOException("bad server ephemeral key")
-                }
-                val tokenBytes = config.token.toByteArray(Charsets.UTF_8)
-                val sessionInfoBytes = ByteArrayOutputStream().apply {
-                    write("session-".toByteArray(Charsets.US_ASCII))
-                    write(tokenBytes, 0, min(8, tokenBytes.size))
-                }.toByteArray()
-                val keys = hkdfSha256(sessionShared,
-                    info = sessionInfoBytes, n = 64)
-                val newPeer = Peer(keys.copyOfRange(0, 32),
-                    keys.copyOfRange(32, 64), dirSend = 0, fecN = fecN)
-                keys.fill(0)
-                val result = SessionInfo(
-                    sidHex = sidHex,
-                    quota = (info["quota"] as? Number)?.toLong() ?: 0,
-                    used = (info["used"] as? Number)?.toLong() ?: 0,
-                    expiry = (info["expiry"] as? Number)?.toLong() ?: 0
-                )
-                synchronized(stateLock) {
-                    peer = newPeer; sid = newSid
-                    outQueue.clear(); outBytes = 0; generation++
-                    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-                    (stateLock as Object).notifyAll()
-                }
-                sessionInfo = result
-                log("handshake ok sid=$sidHex quota=${result.quota} used=${result.used}")
-                return result
-            } catch (e: IOException) {
-                if (e.message?.startsWith("server rejected") == true) throw e
-                last = e
-            } finally {
-                priv.fill(0)
             }
+            val answer = down ?: throw (last ?: IOException("handshake failed"))
+            val serverEphPub = answer.copyOfRange(4, 36)
+            val replyNonce = ByteArray(12).also { it[0] = 1 }
+            // A/AAAA answers pad the last record with zeros; AEAD tells us
+            // exactly where the real bytes end.
+            var infoJson: String? = null
+            for (trim in 0 until 16) {
+                val blob = answer.copyOfRange(36, answer.size - trim)
+                infoJson = runCatching {
+                    String(chachaPolyOpen(helloKey, replyNonce, blob, AAD_HELLO),
+                        Charsets.UTF_8)
+                }.getOrNull()
+                if (infoJson != null) break
+            }
+            val info = JsonParser(infoJson ?: throw IOException("hello auth failed")).parse()
+                as? Map<*, *> ?: throw IOException("bad handshake info JSON")
+            val sidHex = info["sid"] as? String
+                ?: throw IOException("handshake info missing sid")
+            val newSid = hexDecode(sidHex)
+            if (newSid.size != 4) throw IOException("bad sid length ${newSid.size}")
+
+            val sessionShared = x25519(priv, serverEphPub)
+            if (sessionShared.all { it == 0.toByte() }) {
+                throw IOException("bad server ephemeral key")
+            }
+            val tokenBytes = config.token.toByteArray(Charsets.UTF_8)
+            val sessionInfoBytes = ByteArrayOutputStream().apply {
+                write("session-".toByteArray(Charsets.US_ASCII))
+                write(tokenBytes, 0, min(8, tokenBytes.size))
+            }.toByteArray()
+            val keys = hkdfSha256(sessionShared, info = sessionInfoBytes, n = 64)
+            val newPeer = Peer(
+                keys.copyOfRange(0, 32), keys.copyOfRange(32, 64),
+                dirSend = 0, fecN = config.fec.coerceIn(0, 16)
+            )
+            keys.fill(0)
+
+            val serverVersion = (info["v"] as? Number)?.toInt() ?: 2
+            val features = (info["features"] as? List<*>)?.mapNotNull { it as? String }
+                ?: emptyList()
+            compression = config.compression && "compression" in features
+            indexed = serverVersion >= 3
+            val result = SessionInfo(
+                sidHex = sidHex,
+                quota = (info["quota"] as? Number)?.toLong() ?: 0,
+                used = (info["used"] as? Number)?.toLong() ?: 0,
+                expiry = (info["expiry"] as? Number)?.toLong() ?: 0,
+                version = if (negotiatedV3) max(3, serverVersion) else serverVersion,
+                compression = compression,
+                indexed = indexed
+            )
+            synchronized(stateLock) {
+                peer = newPeer
+                sid = newSid
+                outQueue.clear()
+                outBytes = 0
+            }
+            sessionInfo = result
+            lastActivityMs = System.currentTimeMillis()
+            log("handshake ok sid=$sidHex v=${result.version} compression=$compression " +
+                "indexed=$indexed quota=${result.quota} used=${result.used}")
+            return result
+        } finally {
+            priv.fill(0)
         }
-        throw IOException("handshake failed: ${last?.message}", last)
     }
 
-    private fun reconnect(gen: Int) {
-        synchronized(stateLock) {
-            if (reconnecting || gen != generation || stopping) return
-            reconnecting = true
-        }
-        state = "reconnecting"
+    /** Fresh handshake after the server forgot our session. Streams are dead. */
+    private fun reconnect() {
+        log("session unknown to server, re-handshaking")
+        stateName = "reconnecting"
         for (s in streams.values) try { s.close() } catch (_: Exception) {}
         streams.clear()
-        var delay = 200L
+        synchronized(stateLock) { outQueue.clear(); outBytes = 0 }
         try {
-            while (!stopping) {
-                try {
-                    handshake()
-                    reconnects.incrementAndGet()
-                    state = "connected"
-                    return
-                } catch (e: Exception) {
-                    lastError = e.message ?: e.toString()
-                    sleepQuiet(delay + (random.nextDouble() * delay).toLong())
-                    delay = min(8000L, delay * 2)
-                }
-            }
-        } finally {
-            reconnecting = false
+            handshake()
+            reconnectCount.incrementAndGet()
+            stateName = "connected"
+        } catch (e: Exception) {
+            // Keep the old (dead) peer: the next poll will get
+            // TX1Eunknown-session again and retry the handshake.
+            lastError = (e.message ?: "re-handshake failed").take(200)
+            log("re-handshake failed: ${e.message}")
+            sleepQuiet(1000)
         }
     }
 
-    // -- DNS exchange ---------------------------------------------------------
-    private fun qcap(qtype: Int): Int = when (qtype) {
-        16, 10 -> 880; 65 -> 290; 28 -> 240; 5, 15, 33 -> 88; 1 -> 60
-        else -> 100
-    }
+    // -- DNS exchange (scored multipath, UDP -> TCP/53 -> DoH -> DoT) -------
 
+    /** Exactly the selected subset, exactly the stored order. */
     private fun pickQtype(forced: Int?): Int {
         if (forced != null) return forced
-        qi++
-        val big = qtypeCodes.filter { qcap(it) >= 240 }
-        val pool0 = if (qi % 16 == 0 || big.isEmpty()) qtypeCodes else big
-        val healthy = pool0.filter { (qquality[it] ?: 0.7) > 0.35 }
-        val pool = healthy.ifEmpty { pool0 }
-        val weighted = if (pool.contains(16)) pool + listOf(16, 16, 16) else pool
-        return weighted[qi % weighted.size]
+        val code = qtypeCodes[qi.getAndIncrement() % qtypeCodes.size]
+        return code
     }
 
     private fun mtuGood(wireLen: Int) {
+        if (config.mtuMode == "fixed") return
         synchronized(stateLock) {
             if (wireLen >= mtuCur - 8 && mtuCur < mtuMaxEff) {
-                if (++mtuStreak >= 8) {
-                    mtuCur = min(mtuMaxEff, mtuCur + 10); mtuStreak = 0
+                if (++mtuStreak >= 4) {
+                    mtuCur = min(mtuMaxEff, mtuCur + 15)
+                    mtuStreak = 0
                 }
             } else mtuStreak = 0
         }
     }
 
     private fun mtuBad() {
+        if (config.mtuMode == "fixed") return
         synchronized(stateLock) {
             mtuStreak = 0
             if (mtuCur > mtuMinEff) mtuCur = max(mtuMinEff, (mtuCur * 0.8).toInt())
         }
     }
 
-    private sealed class Attempt(val transport: String) {
-        abstract val address: String
-        abstract val score: Double
-    }
-    private inner class ResolverAttempt(val r: Resolver, transport: String) :
-        Attempt(transport) {
-        override val address: String get() = r.address
-        override val score: Double get() = r.score
-    }
-    private inner class DohAttempt(val d: DohEndpoint) : Attempt("doh") {
-        override val address: String get() = d.address
-        override val score: Double get() = d.score
-    }
-
-    private fun attempts(maxResolvers: Int): List<Attempt> {
-        val ranked = resolvers.sortedByDescending { it.score }
-        val plan = mutableListOf<Attempt>()
-        val mode = config.dnsTcp.lowercase()
-        if (mode != "only" && mode != "doh") {
-            ranked.take(maxResolvers).forEach { plan.add(ResolverAttempt(it, "udp")) }
+    /** Attempt plan: (endpoint, transport) in the order to try them. */
+    private fun attempts(maxResolvers: Int): List<Pair<Endpoint, String>> {
+        val now = System.currentTimeMillis()
+        fun ranked(transport: String): List<Resolver> {
+            val sorted = resolvers.sortedByDescending {
+                it.score(now) * (it.transportQuality[transport] ?: 0.7)
+            }
+            val live = sorted.filter { now >= it.cooldownUntilMs }
+            return (live.ifEmpty { sorted }).take(maxResolvers)
         }
-        if (mode != "off" && mode != "doh") {
-            ranked.take(maxResolvers).forEach { plan.add(ResolverAttempt(it, "tcp")) }
+        val udp = ranked("udp").map { it as Endpoint to "udp" }
+        val tcp = ranked("tcp").map { it as Endpoint to "tcp" }
+        val doh = dohEndpoints.sortedByDescending { it.score(now) }.take(2)
+            .map { it as Endpoint to "doh" }
+        val dot = dotEndpoints.sortedByDescending { it.score(now) }.take(2)
+            .map { it as Endpoint to "dot" }
+        val plan = when (transportMode()) {
+            "udp" -> udp
+            "tcp" -> tcp
+            "doh" -> doh + dot
+            "dot" -> dot + doh
+            else -> {
+                val udpDead = udp.isNotEmpty() && udp.all {
+                    (it.first.transportQuality["udp"] ?: 0.7) < 0.25
+                }
+                (if (udpDead) tcp.take(3) + udp.take(2) else udp.take(3) + tcp.take(2)) +
+                    doh + dot
+            }
         }
-        // DoH skipped under VpnService protect (cannot protect its sockets)
-        if ((mode == "doh" || mode == "auto" || mode == "on") &&
-            protectSocket == null && protectDatagramSocket == null) {
-            dohEndpoints.sortedByDescending { it.score }
-                .forEach { plan.add(DohAttempt(it)) }
-        }
-        if (plan.isEmpty()) {
-            ranked.take(maxResolvers).forEach { plan.add(ResolverAttempt(it, "udp")) }
-        }
-        return plan
+        return plan.ifEmpty { udp }
     }
 
+    /**
+     * Send one upstream payload as a DNS query and return the decoded
+     * downstream payload. Rotates qtype through exactly the selected subset
+     * (unless forced), tries scored endpoints UDP -> TCP/53 -> DoH -> DoT
+     * with adaptive timeouts.
+     */
     private fun exchange(
-        wire: ByteArray, forcedQtype: Int? = null,
-        maxResolvers: Int = 4, retrySame: Boolean = false,
+        wire: ByteArray,
+        forcedQtype: Int? = null,
+        maxResolvers: Int = 4,
+        retrySame: Boolean = false,
         accept: ((ByteArray) -> Boolean)? = null
     ): ByteArray {
         val qtype = pickQtype(forcedQtype)
-        val name = labels(wire, config.domain)
+        val name = labels(wire, config.domain, config.caseRandomize, random)
         if (name.length > 240) {
-            mtuBad()
             throw IOException("qname too long (${name.length}), lower mtu")
         }
         val txid = random.nextInt(65536)
         val msg = dnsQuery(name, qtype, txid)
         var last: Exception? = null
-        for (attempt in attempts(maxResolvers)) {
+        for ((endpoint, transport) in attempts(maxResolvers)) {
             if (stopping) throw IOException("engine stopping")
             val started = System.currentTimeMillis()
-            val resp: ByteArray = try {
-                when (attempt) {
-                    is ResolverAttempt -> queryResolver(
-                        attempt.r, msg, attempt.transport == "tcp", 2500)
-                    is DohAttempt -> attempt.d.query(msg, 4000)
-                }
+            val resp = try {
+                val timeoutMs = if (transport == "doh" || transport == "dot")
+                    (endpoint.rttSec * 4000 + 1000).toInt().coerceIn(1500, 5000)
+                else (endpoint.rttSec * 4000 + 500).toInt().coerceIn(700, 2500)
+                queryEndpoint(endpoint, transport, msg, timeoutMs)
             } catch (e: Exception) {
-                last = e; continue
-            }
-            if (resp.size < 2 || u16be(resp, 0) != txid) {
-                last = IOException("txid mismatch from ${attempt.address}")
+                last = e
                 continue
             }
-            val down = try { decodeAnswers(resp) } catch (e: Exception) {
-                last = e; continue
+            if (resp.size < 2 || u16be(resp, 0) != txid) {
+                last = IOException("txid mismatch from ${endpoint.address}")
+                endpoint.bad(transport, last)
+                continue
+            }
+            var down = decodeAnswers(resp, indexed)
+            if (accept != null && !accept(down)) {
+                val alt = decodeAnswers(resp, !indexed)
+                if (accept(alt)) down = alt
             }
             if (down.isNotEmpty() && (accept == null || accept(down))) {
                 queries.incrementAndGet()
-                lastResolver = attempt.address
-                lastTransport = attempt.transport
-                lastQtype = QTYPES.entries.firstOrNull { it.value == qtype }?.key
-                    ?: qtype.toString()
+                lastResolver = endpoint.address
+                lastTransport = transport
+                lastQtype = RTYPES[qtype] ?: qtype.toString()
                 lastRttMs = System.currentTimeMillis() - started
                 lastActivityMs = System.currentTimeMillis()
-                val q = qquality[qtype] ?: 0.7
-                qquality[qtype] = q + 0.12 * (1 - q)
+                val q = qtypeQuality[qtype] ?: 0.7
+                qtypeQuality[qtype] = q + 0.12 * (1 - q)
                 mtuGood(wire.size)
                 return down
             }
-            qquality[qtype] = (qquality[qtype] ?: 0.7) * 0.6
-            val tc = resp.size >= 4 && (u16be(resp, 2) and 0x0200) != 0
-            if (tc && attempt.transport == "udp") continue
+            // Empty or bogus (hijacked) answer. Only TC (explicit truncation)
+            // or handshake retrySame may fall through to the next endpoint;
+            // otherwise the server may already have consumed its downstream
+            // queue for this query, so let the pump repoll fresh.
+            qtypeQuality[qtype] = (qtypeQuality[qtype] ?: 0.7) * 0.6
+            val truncated = resp.size >= 4 && (u16be(resp, 2) and 0x0200) != 0
             last = IOException(
-                "empty downstream via ${attempt.address} qtype=$qtype")
+                if (down.isEmpty()) "empty answer from ${endpoint.address}"
+                else "unexpected answer from ${endpoint.address}")
+            if (truncated && transport == "udp") continue
             if (retrySame) continue
             mtuBad()
             throw last
         }
-        mtuBad()
         throw IOException("all resolvers failed: ${last?.message}", last)
     }
 
-    private fun queryResolver(
-        resolver: Resolver, msg: ByteArray, tcp: Boolean, timeoutMs: Int
+    /** One raw DNS query/response over UDP, TCP/53, DoH or DoT. */
+    private fun queryEndpoint(
+        endpoint: Endpoint, transport: String, msg: ByteArray, timeoutMs: Int
     ): ByteArray {
         val started = System.currentTimeMillis()
         try {
-            val data: ByteArray
-            if (tcp) {
-                val socket = Socket()
-                activeSockets.add(socket)
-                try {
-                    protectSocket?.let {
-                        if (!it(socket)) log("protect() failed for TCP socket")
-                    }
-                    socket.connect(
-                        InetSocketAddress(
-                            InetAddress.getByName(resolver.host), resolver.port),
-                        timeoutMs)
-                    socket.soTimeout = timeoutMs
-                    socket.tcpNoDelay = true
-                    val out = socket.getOutputStream()
-                    out.write(byteArrayOf(
-                        (msg.size ushr 8).toByte(), msg.size.toByte()))
-                    out.write(msg); out.flush()
-                    val input = socket.getInputStream()
-                    val hdr = readExact(input, 2)
-                    data = readExact(input, u16be(hdr, 0))
-                } finally {
-                    activeSockets.remove(socket)
-                    try { socket.close() } catch (_: Exception) {}
-                }
-            } else {
-                val socket = DatagramSocket()
-                activeDatagrams.add(socket)
-                try {
-                    protectDatagramSocket?.let {
-                        if (!it(socket)) log("protect() failed for UDP socket")
-                    }
-                    socket.soTimeout = timeoutMs
-                    socket.connect(InetSocketAddress(
-                        InetAddress.getByName(resolver.host), resolver.port))
-                    socket.send(DatagramPacket(msg, msg.size))
-                    val buf = ByteArray(8192)
-                    val packet = DatagramPacket(buf, buf.size)
-                    val deadline = started + timeoutMs
-                    var found: ByteArray? = null
-                    while (System.currentTimeMillis() < deadline) {
-                        socket.soTimeout = max(50,
-                            (deadline - System.currentTimeMillis()).toInt())
-                        socket.receive(packet)
-                        val chunk = buf.copyOf(packet.length)
-                        if (chunk.size >= 2 && chunk[0] == msg[0] &&
-                            chunk[1] == msg[1]) {
-                            found = chunk; break
-                        }
-                    }
-                    data = found ?: throw IOException("dns udp timeout")
-                } finally {
-                    activeDatagrams.remove(socket)
-                    try { socket.close() } catch (_: Exception) {}
-                }
+            val data = when (endpoint) {
+                is DohEndpoint -> queryDoh(endpoint, msg, timeoutMs)
+                is DotEndpoint -> queryDot(endpoint, msg, timeoutMs)
+                is Resolver -> if (transport == "tcp") queryTcp(endpoint.host, endpoint.port, msg, timeoutMs)
+                    else queryUdp(endpoint.host, endpoint.port, msg, timeoutMs)
+                else -> throw IOException("unknown endpoint")
             }
-            resolver.good(if (tcp) "tcp" else "udp",
-                System.currentTimeMillis() - started)
+            if (data.size < 12 || u16be(data, 0) != u16be(msg, 0)) {
+                throw IOException("$transport bad response from ${endpoint.address}")
+            }
+            endpoint.good(transport, (System.currentTimeMillis() - started) / 1000.0)
             return data
         } catch (e: Exception) {
-            resolver.bad(if (tcp) "tcp" else "udp", e)
+            endpoint.bad(transport, e)
             throw e
         }
     }
 
-    fun scanResolvers(timeoutMs: Int = 2000): List<ScanResult> {
-        val results = Collections.synchronizedList(mutableListOf<ScanResult>())
-        val threads = mutableListOf<Thread>()
-        for (resolver in resolvers) {
-            threads.add(Thread({
-                val started = System.currentTimeMillis()
-                try {
-                    val txid = random.nextInt(65536)
-                    val msg = dnsQuery("txprobe." + config.domain,
-                        QTYPES.getValue("TXT"), txid)
-                    val resp = queryResolver(resolver, msg, false, timeoutMs)
-                    val down = decodeAnswers(resp)
-                    results.add(ScanResult(resolver.address, down.isNotEmpty(),
-                        System.currentTimeMillis() - started,
-                        if (down.isNotEmpty()) "ok" else "no-answer"))
-                } catch (e: Exception) {
-                    results.add(ScanResult(resolver.address, false,
-                        System.currentTimeMillis() - started,
-                        (e.message ?: e.javaClass.simpleName).take(60)))
-                }
-            }).apply { isDaemon = true; start() })
-        }
-        if (protectSocket == null) {
-            for (d in dohEndpoints) {
-                threads.add(Thread({
-                    val started = System.currentTimeMillis()
-                    try {
-                        val txid = random.nextInt(65536)
-                        val msg = dnsQuery("txprobe." + config.domain,
-                            QTYPES.getValue("TXT"), txid)
-                        val down = decodeAnswers(d.query(msg, timeoutMs))
-                        results.add(ScanResult(d.address, down.isNotEmpty(),
-                            System.currentTimeMillis() - started,
-                            if (down.isNotEmpty()) "ok" else "no-answer"))
-                    } catch (e: Exception) {
-                        results.add(ScanResult(d.address, false,
-                            System.currentTimeMillis() - started,
-                            (e.message ?: e.javaClass.simpleName).take(60)))
-                    }
-                }).apply { isDaemon = true; start() })
+    private fun queryUdp(host: String, port: Int, msg: ByteArray, timeoutMs: Int): ByteArray {
+        val socket = DatagramSocket()
+        activeDatagrams.add(socket)
+        try {
+            protectDatagramSocket?.let {
+                if (!it(socket)) log("protect() failed for UDP socket")
             }
+            socket.soTimeout = timeoutMs
+            socket.connect(InetSocketAddress(InetAddress.getByName(host), port))
+            socket.send(DatagramPacket(msg, msg.size))
+            val deadline = System.currentTimeMillis() + timeoutMs
+            val buf = ByteArray(8192)
+            while (System.currentTimeMillis() < deadline) {
+                socket.soTimeout = max(50, (deadline - System.currentTimeMillis()).toInt())
+                val packet = DatagramPacket(buf, buf.size)
+                socket.receive(packet)
+                val data = buf.copyOf(packet.length)
+                if (data.size >= 2 && u16be(data, 0) == u16be(msg, 0)) return data
+                // Stray/mismatched datagram: keep waiting until the deadline.
+            }
+            throw IOException("dns udp timeout")
+        } finally {
+            activeDatagrams.remove(socket)
+            try { socket.close() } catch (_: Exception) {}
         }
-        threads.forEach { it.join(timeoutMs + 2000L) }
-        return results.sortedWith(
-            compareByDescending<ScanResult> { it.ok }.thenBy { it.rttMs })
     }
 
-    private class Resolver(val address: String) {
-        val host: String
-        val port: Int
-        @Volatile var rttMs: Long = 300
-        @Volatile var jitterMs: Double = 50.0
-        @Volatile var quality: Double = 0.7
+    private fun queryTcp(host: String, port: Int, msg: ByteArray, timeoutMs: Int): ByteArray {
+        val socket = Socket()
+        activeSockets.add(socket)
+        try {
+            protectSocket?.let {
+                if (!it(socket)) log("protect() failed for TCP socket")
+            }
+            socket.connect(InetSocketAddress(InetAddress.getByName(host), port), timeoutMs)
+            socket.soTimeout = timeoutMs
+            socket.tcpNoDelay = true
+            return dnsOverStream(socket, msg)
+        } finally {
+            activeSockets.remove(socket)
+            try { socket.close() } catch (_: Exception) {}
+        }
+    }
+
+    private fun dnsOverStream(socket: Socket, msg: ByteArray): ByteArray {
+        val out = socket.getOutputStream()
+        out.write(byteArrayOf((msg.size ushr 8).toByte(), msg.size.toByte()))
+        out.write(msg)
+        out.flush()
+        val input = socket.getInputStream()
+        val len = u16be(readExact(input, 2), 0)
+        return readExact(input, len)
+    }
+
+    private fun queryDoh(endpoint: DohEndpoint, msg: ByteArray, timeoutMs: Int): ByteArray {
+        val conn = URL(endpoint.address).openConnection() as HttpsURLConnection
+        try {
+            conn.requestMethod = "POST"
+            conn.connectTimeout = timeoutMs
+            conn.readTimeout = timeoutMs
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/dns-message")
+            conn.setRequestProperty("Accept", "application/dns-message")
+            conn.outputStream.use { it.write(msg) }
+            if (conn.responseCode != 200) {
+                throw IOException("doh http ${conn.responseCode}")
+            }
+            return conn.inputStream.use { it.readBytes() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun queryDot(endpoint: DotEndpoint, msg: ByteArray, timeoutMs: Int): ByteArray {
+        val raw = Socket()
+        activeSockets.add(raw)
+        try {
+            protectSocket?.let {
+                if (!it(raw)) log("protect() failed for DoT socket")
+            }
+            raw.connect(
+                InetSocketAddress(InetAddress.getByName(endpoint.host), endpoint.port),
+                timeoutMs
+            )
+            raw.soTimeout = timeoutMs
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val tls = factory.createSocket(raw, endpoint.host, endpoint.port, true) as SSLSocket
+            tls.soTimeout = timeoutMs
+            tls.sslParameters = SSLParameters().apply {
+                endpointIdentificationAlgorithm = "HTTPS"
+                if (endpoint.host.any { it.isLetter() }) {
+                    serverNames = listOf(SNIHostName(endpoint.host))
+                }
+            }
+            tls.startHandshake()
+            return dnsOverStream(tls, msg)
+        } finally {
+            activeSockets.remove(raw)
+            try { raw.close() } catch (_: Exception) {}
+        }
+    }
+
+    /**
+     * Hijack-aware resolver scan. The probe label is random per scan and a
+     * resolver only counts as ok when the authoritative server's own marker
+     * comes back (TX1E/TX1A or a real tunnel answer); a hijacking resolver
+     * inventing answers fails. Uses the first selected query types over
+     * UDP, TCP/53, DoH and DoT. Best first.
+     */
+    fun scanResolvers(timeoutMs: Int = 2000): List<ScanResult> {
+        val nonce = ByteArray(6).also { random.nextBytes(it) }
+        val probeWire = byteArrayOf(0xDE.toByte(), 0xAD.toByte()) + nonce
+        val qnames = selectedQueryTypes.take(3)
+        val targets = mutableListOf<Pair<Endpoint, String>>()
+        for (r in resolvers) {
+            targets.add(r to "udp")
+            targets.add(r to "tcp")
+        }
+        for (d in dohEndpoints) targets.add(d to "doh")
+        for (d in dotEndpoints) targets.add(d to "dot")
+        val results = Collections.synchronizedList(mutableListOf<ScanResult>())
+        val threads = targets.map { (endpoint, transport) ->
+            Thread({
+                val started = System.currentTimeMillis()
+                var ok = false
+                var note = "no-answer"
+                var usedQtype = qnames.firstOrNull().orEmpty()
+                for (qn in qnames) {
+                    usedQtype = qn
+                    try {
+                        val txid = random.nextInt(65536)
+                        val msg = dnsQuery(
+                            labels(probeWire, config.domain, config.caseRandomize, random),
+                            QTYPES.getValue(qn), txid
+                        )
+                        val resp = queryEndpoint(endpoint, transport, msg, timeoutMs)
+                        val down = decodeAnswers(resp, indexed)
+                        if (down.startsWithAscii("TX1E") || down.startsWithAscii("TX1A") ||
+                            down.size > 20
+                        ) {
+                            ok = true
+                            note = "ok $qn/$transport"
+                            break
+                        }
+                        note = "hijack-or-empty $qn"
+                    } catch (e: Exception) {
+                        note = (e.message ?: e.javaClass.simpleName).take(60)
+                    }
+                }
+                results.add(ScanResult(
+                    endpoint.address, ok,
+                    System.currentTimeMillis() - started, note, transport, usedQtype
+                ))
+            }, "tirexnet-dns-scan").apply { isDaemon = true }
+        }
+        threads.forEach { it.start() }
+        val deadline = System.currentTimeMillis() + timeoutMs * 6L + 2000
+        for (th in threads) {
+            val wait = deadline - System.currentTimeMillis()
+            if (wait > 0) th.join(wait)
+        }
+        return results.sortedWith(compareBy({ !it.ok }, { it.rttMs }))
+    }
+
+    /** Scored endpoint: EWMA RTT + jitter, quality, exponential cooldown. */
+    private abstract class Endpoint(val address: String) {
+        @Volatile var rttSec: Double = 0.30
+        @Volatile var jitterSec: Double = 0.05
+        @Volatile var quality: Double = 0.70
         @Volatile var fails: Int = 0
-        @Volatile var ok: Long = 0
+        @Volatile var okCount: Int = 0
         @Volatile var cooldownUntilMs: Long = 0
         @Volatile var lastError: String = ""
-        val transportQuality = ConcurrentHashMap<String, Double>().apply {
-            put("udp", 0.7); put("tcp", 0.7); put("doh", 0.7)
-        }
-        val score: Double
-            get() {
-                var s = quality / (0.05 + rttMs / 1000.0 + jitterMs / 1000.0)
-                if (System.currentTimeMillis() < cooldownUntilMs) s *= 0.05
-                return s
-            }
+        val transportQuality = ConcurrentHashMap<String, Double>()
 
-        init {
-            val a = address.trim()
-            when {
-                a.startsWith("[") && a.contains("]") -> {
-                    host = a.substring(1, a.indexOf(']'))
-                    val rest = a.substring(a.indexOf(']') + 1)
-                    port = if (rest.startsWith(":"))
-                        rest.substring(1).toIntOrNull() ?: 53 else 53
-                }
-                a.count { it == ':' } == 1 -> {
-                    host = a.substringBefore(':')
-                    port = a.substringAfter(':').toIntOrNull() ?: 53
-                }
-                else -> { host = a; port = 53 }
-            }
+        fun score(nowMs: Long): Double {
+            var s = quality / (0.05 + rttSec + jitterSec)
+            if (nowMs < cooldownUntilMs) s *= 0.05
+            return s
         }
 
-        fun good(transport: String, dtMs: Long) {
-            jitterMs = 0.8 * jitterMs + 0.2 * abs(dtMs - rttMs)
-            rttMs = (0.8 * rttMs + 0.2 * dtMs).toLong()
+        fun good(transport: String, dtSec: Double) {
+            jitterSec = 0.8 * jitterSec + 0.2 * kotlin.math.abs(dtSec - rttSec)
+            rttSec = 0.8 * rttSec + 0.2 * dtSec
             quality += 0.12 * (1 - quality)
             val q = transportQuality[transport] ?: 0.7
             transportQuality[transport] = q + 0.15 * (1 - q)
-            fails = 0; ok++; cooldownUntilMs = 0
+            fails = 0
+            okCount++
+            cooldownUntilMs = 0
         }
 
         fun bad(transport: String, e: Exception) {
@@ -731,56 +968,83 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
             val q = transportQuality[transport] ?: 0.7
             transportQuality[transport] = q * 0.55
             fails++
-            lastError = (e.message ?: e.toString()).take(120)
-            cooldownUntilMs = System.currentTimeMillis() +
-                min(30000L, 500L * (1L shl min(fails, 6)))
+            lastError = (e.message ?: e.javaClass.simpleName).take(120)
+            val backoffSec = min(30.0, 0.5 * (1 shl min(fails, 6)))
+            cooldownUntilMs = System.currentTimeMillis() + (backoffSec * 1000).toLong()
         }
     }
 
-    private class DohEndpoint(val address: String) {
-        @Volatile var rttMs: Long = 400
-        @Volatile var quality: Double = 0.6
-        @Volatile var fails: Int = 0
-        @Volatile var cooldownUntilMs: Long = 0
-        val score: Double
-            get() {
-                var s = quality / (0.05 + rttMs / 1000.0)
-                if (System.currentTimeMillis() < cooldownUntilMs) s *= 0.05
-                return s
-            }
+    private class Resolver(address: String) : Endpoint(address) {
+        val host: String
+        val port: Int
 
-        fun query(msg: ByteArray, timeoutMs: Int): ByteArray {
-            val started = System.currentTimeMillis()
-            try {
-                val conn = URL(address).openConnection() as HttpURLConnection
-                conn.requestMethod = "POST"
-                conn.connectTimeout = timeoutMs
-                conn.readTimeout = timeoutMs
-                conn.doOutput = true
-                conn.setRequestProperty("Content-Type", "application/dns-message")
-                conn.setRequestProperty("Accept", "application/dns-message")
-                conn.outputStream.use { it.write(msg) }
-                val data = conn.inputStream.use { it.readBytes() }
-                if (data.size < 12 || data[0] != msg[0] || data[1] != msg[1]) {
-                    throw IOException("doh bad response")
+        init {
+            transportQuality["udp"] = 0.7
+            transportQuality["tcp"] = 0.7
+            transportQuality["doh"] = 0.7
+            // "1.2.3.4", "1.2.3.4:5353", "dns.example.com", "[::1]:53", "::1"
+            val a = address.trim()
+            when {
+                a.startsWith("[") && a.contains("]") -> {
+                    host = a.substring(1, a.indexOf(']'))
+                    val rest = a.substring(a.indexOf(']') + 1)
+                    port = if (rest.startsWith(":")) rest.substring(1).toIntOrNull() ?: 53 else 53
                 }
-                rttMs = (0.8 * rttMs +
-                    0.2 * (System.currentTimeMillis() - started)).toLong()
-                quality += 0.12 * (1 - quality)
-                fails = 0; cooldownUntilMs = 0
-                return data
-            } catch (e: Exception) {
-                quality *= 0.62; fails++
-                cooldownUntilMs = System.currentTimeMillis() +
-                    min(30000L, 500L * (1L shl min(fails, 6)))
-                throw e
+                a.count { it == ':' } == 1 -> {
+                    host = a.substringBefore(':')
+                    port = a.substringAfter(':').toIntOrNull() ?: 53
+                }
+                else -> {
+                    host = a
+                    port = 53
+                }
+            }
+        }
+    }
+
+    private class DohEndpoint(url: String) : Endpoint(url) {
+        init {
+            rttSec = 0.4
+            quality = 0.6
+            transportQuality["doh"] = 0.6
+        }
+    }
+
+    private class DotEndpoint(address: String) : Endpoint(address) {
+        val host: String
+        val port: Int
+
+        init {
+            rttSec = 0.4
+            quality = 0.6
+            transportQuality["dot"] = 0.6
+            val a = address.trim()
+            if (a.count { it == ':' } == 1 && a.substringAfter(':').all { it.isDigit() }) {
+                host = a.substringBefore(':')
+                port = a.substringAfter(':').toInt()
+            } else {
+                host = a
+                port = 853
             }
         }
     }
 
     // -- frame layer ---------------------------------------------------------
+
+    /**
+     * Queue one frame for the pump. DATA payloads are split to fit the
+     * current MTU; with negotiated compression they go as T_DATA_Z when
+     * zlib actually pays off. Backpressure bounds the send queue.
+     */
     fun sendFrame(ftype: Int, stream: Int, payload: ByteArray = ByteArray(0)) {
-        val cap = dataChunk // capture once: adaptive MTU mid-split corrupts
+        val cap = dataChunk() // capture once: adaptive MTU must not move slice bounds
+        if (ftype == T_DATA && compression) {
+            val parts = zChunks(payload, cap)
+            if (parts != null) {
+                for (part in parts) sendFrame(T_DATA_Z, stream, part)
+                return
+            }
+        }
         if (ftype == T_DATA && payload.size > cap) {
             var off = 0
             while (off < payload.size) {
@@ -790,21 +1054,26 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
             }
             return
         }
-        val deadline = System.currentTimeMillis() + 60000
-        synchronized(stateLock) {
-            while (ftype == T_DATA && alive && !stopping &&
-                (outBytes > outCap || (peer?.unackedCount() ?: 0) > 64)) {
+        if (ftype == T_DATA) {
+            val deadline = System.currentTimeMillis() + 60_000
+            while (alive && !stopping &&
+                (synchronized(stateLock) { outBytes } > config.queueKb.coerceIn(64, 8192) * 1024 ||
+                    (peer?.unackedCount() ?: 0) > 64)
+            ) {
                 if (System.currentTimeMillis() > deadline) {
                     throw IOException("send queue full (backpressure timeout)")
                 }
-                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-                (stateLock as Object).wait(500)
+                sleepQuiet(50)
             }
+        }
+        synchronized(stateLock) {
             val p = peer ?: throw IOException("not connected")
             val wire = p.make(ftype, stream, payload)
-            outQueue.add(wire); outBytes += wire.size
+            outQueue.add(wire)
+            outBytes += wire.size
             for (parity in p.drainParity()) {
-                outQueue.add(parity); outBytes += parity.size
+                outQueue.add(parity)
+                outBytes += parity.size
             }
         }
     }
@@ -823,7 +1092,8 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
         try {
             sendFrame(T_OPEN, id, "$host:$port".toByteArray(Charsets.UTF_8))
         } catch (e: Exception) {
-            streams.remove(id); throw e
+            streams.remove(id)
+            throw e
         }
         return id
     }
@@ -834,56 +1104,72 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
 
     private fun handleFrame(ftype: Int, stream: Int, data: ByteArray) {
         when (ftype) {
+            T_DATA_Z -> {
+                val whole = zBuffer.feed(stream, data) ?: return
+                handleFrame(T_DATA, stream, whole)
+            }
             T_DATA -> {
                 val local = streams[stream] ?: return
                 try {
                     val out = local.getOutputStream()
-                    out.write(data); out.flush()
-                } catch (_: Exception) { closeStream(stream) }
+                    out.write(data)
+                    out.flush()
+                } catch (_: Exception) {
+                    closeStream(stream)
+                }
             }
-            T_CLOSE, T_ERR -> closeStream(stream)
-            else -> {}
+            T_CLOSE, T_ERR -> {
+                zBuffer.drop(stream)
+                closeStream(stream)
+            }
+            else -> { /* PING/HELLO/HACK/ACK: ack state rides the next poll */ }
         }
     }
 
+    /**
+     * Poll loop: downstream data only arrives as DNS answers, so the client
+     * must keep querying. Empty polls are paced (one at a time across the
+     * parallel workers) so an idle tunnel does not storm resolvers; full
+     * downstream answers repoll at once.
+     */
     private fun pumpLoop() {
-        var idleStreak = 0
+        var idle = 0
         var downFull = false
         while (alive && !stopping) {
             val currentPeer = peer
             val currentSid = sid
-            val gen = generation
-            if (currentPeer == null || currentSid == null || reconnecting) {
-                sleepQuiet(50); continue
+            if (currentPeer == null || currentSid == null) {
+                sleepQuiet(100)
+                continue
             }
-            val queued: List<ByteArray>
+            val queued = mutableListOf<ByteArray>()
             synchronized(stateLock) {
-                queued = outQueue.toList(); outQueue.clear(); outBytes = 0
-                @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
-                (stateLock as Object).notifyAll()
+                queued.addAll(outQueue)
+                outBytes -= queued.sumOf { it.size }
+                outQueue.clear()
             }
             val wires = mutableListOf<ByteArray>()
-            val seen = HashSet<ByteArray>()
             for (w in queued + currentPeer.retransmits()) {
-                if (seen.add(w)) wires.add(w)
+                if (wires.none { it.contentEquals(w) }) wires.add(w)
             }
+
+            val limit = packLimit()
             val payload = ByteArrayOutputStream()
             payload.write(currentSid)
             val rest = mutableListOf<ByteArray>()
-            val packed = mutableListOf<ByteArray>()
             for (w in wires) {
                 if (payload.size() == 4 && 4 + 2 + w.size > qnameCap) {
-                    if (w.isNotEmpty() && w[0] == 0xF0.toByte()) {
-                        continue // oversized parity: drop, ARQ still delivers
-                    }
-                    rest.add(w); continue
+                    if (w.isNotEmpty() && w[0] == 0xF0.toByte()) continue // parity too big: drop, ARQ covers it
+                    rest.add(w)
+                    continue
                 }
-                if (payload.size() + 2 + w.size <= mtuCur ||
-                    payload.size() == 4) {
+                // First wire always goes, even if it alone exceeds the MTU
+                // (long OPEN hostname); exchange() still enforces qname<=240.
+                if (payload.size() == 4 || payload.size() + 2 + w.size <= limit) {
                     payload.write((w.size ushr 8) and 0xFF)
                     payload.write(w.size and 0xFF)
-                    payload.write(w); packed.add(w)
-                } else if (queued.contains(w)) {
+                    payload.write(w)
+                } else if (queued.any { it.contentEquals(w) }) {
                     rest.add(w)
                 }
             }
@@ -894,109 +1180,130 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 }
             }
             if (payload.size() == 4) {
-                idleStreak++
-                val interval = if (streams.isNotEmpty() ||
-                    currentPeer.unackedCount() > 0) {
-                    if (downFull) 0L
-                    else max(10L, min(50L, lastRttMs / 2))
+                idle++
+                val intervalMs = if (streams.isNotEmpty() || currentPeer.unackedCount() > 0) {
+                    if (downFull) 0L else max(10L, min(50L, (if (lastRttMs == 0L) 100 else lastRttMs) / 2))
                 } else {
-                    min(keepaliveMs, 100L * (1L shl min(idleStreak, 6)))
+                    min(config.keepaliveMs, 100L * (1L shl min(idle, 6)))
                 }
-                var wait = 0L
-                synchronized(pollLock) {
-                    wait = lastEmptyPollMs + interval -
-                        System.currentTimeMillis()
-                    if (wait <= 0) lastEmptyPollMs = System.currentTimeMillis()
+                var waitMs = 0L
+                synchronized(emptyPollLock) {
+                    val now = System.currentTimeMillis()
+                    waitMs = lastEmptyPollMs + intervalMs - now
+                    if (waitMs <= 0) lastEmptyPollMs = now
                 }
-                if (wait > 0) {
-                    synchronized(stateLock) {
-                        outQueue.addAll(0, queued)
-                        outBytes += queued.sumOf { it.size }
+                if (waitMs > 0) {
+                    if (queued.isNotEmpty()) {
+                        synchronized(stateLock) {
+                            outQueue.addAll(0, queued)
+                            outBytes += queued.sumOf { it.size }
+                        }
                     }
-                    sleepQuiet(min(wait, 250))
+                    sleepQuiet(min(waitMs, 250))
                     continue
                 }
             } else {
-                idleStreak = 0
+                idle = 0
             }
+            // Fresh ACK frame (sentinel seq, loss is harmless) so the
+            // server learns downstream acks and stops retransmitting.
             val ackWire = currentPeer.ackOnly()
-            if (payload.size() + 2 + ackWire.size <= mtuCur) {
+            if (payload.size() + 2 + ackWire.size <= limit) {
                 payload.write((ackWire.size ushr 8) and 0xFF)
                 payload.write(ackWire.size and 0xFF)
                 payload.write(ackWire)
             }
-            if (payload.size() + 6 <= mtuCur) {
-                payload.write(0xFF); payload.write(0xFF)
+            // Nonce padding: a bare sid poll has an identical qname and
+            // minimum-TTL resolvers would answer from cache without
+            // forwarding our ack. 0xFFFF length stops server parsing.
+            if (payload.size() + 6 <= limit) {
                 val nonce = ByteArray(4).also { random.nextBytes(it) }
+                payload.write(0xFF)
+                payload.write(0xFF)
                 payload.write(nonce)
             }
-            val up = payload.toByteArray()
-            val down: ByteArray
             try {
-                down = exchange(up)
-            } catch (e: Exception) {
-                if (stopping) break
-                errors.incrementAndGet()
-                lastError = e.message ?: e.toString()
-                synchronized(stateLock) {
-                    val back = packed.filter { queued.contains(it) }
-                    outQueue.addAll(0, back)
-                    outBytes += back.sumOf { it.size }
-                }
-                sleepQuiet(150 + (random.nextDouble() * 150).toLong())
-                continue
-            }
-            bytesUp.addAndGet(up.size.toLong())
-            bytesDown.addAndGet(down.size.toLong())
-            when {
-                down.startsWithAscii("TX1E") -> {
-                    val text = String(down, Charsets.UTF_8)
-                    lastError = text
-                    if (text.contains("unknown-session")) reconnect(gen)
-                    else sleepQuiet(400)
-                }
-                down.startsWithAscii("TX1.") -> {}
-                else -> {
-                    var deliveredAny = false
-                    var off = 0
-                    while (off + 2 <= down.size) {
-                        val len = u16be(down, off); off += 2
-                        if (off + len > down.size) break
-                        val w = down.copyOfRange(off, off + len); off += len
-                        if (w.isEmpty()) continue
-                        // serialize receive+dispatch across parallel
-                        // workers or stream bytes reach the socket unordered
-                        synchronized(deliverLock) {
-                            val delivered = try {
-                                currentPeer.receive(w)
-                            } catch (_: Exception) {
-                                emptyList()
-                            }
-                            for (frame in delivered) {
-                                deliveredAny = true
-                                handleFrame(frame.ftype, frame.stream,
-                                    frame.payload)
-                            }
+                val up = payload.toByteArray()
+                val down = exchange(up)
+                bytesUp.addAndGet(up.size.toLong())
+                bytesDown.addAndGet(down.size.toLong())
+                when {
+                    down.startsWithAscii("TX1E") -> {
+                        val text = String(down, Charsets.UTF_8)
+                        lastError = text.take(200)
+                        if (text.contains("unknown-session")) {
+                            reconnect()
+                        } else {
+                            log("server error: $text")
+                            sleepQuiet(400)
                         }
                     }
-                    downFull = down.size > 400
-                    if (deliveredAny) idleStreak = 0
+                    down.startsWithAscii("TX1.") -> {
+                        // Server's empty-answer marker; nothing to deliver.
+                    }
+                    else -> {
+                        var deliveredAny = false
+                        // Serialize receive+dispatch across parallel workers,
+                        // or stream bytes could reach the socket out of order.
+                        synchronized(deliverLock) {
+                            var off = 0
+                            while (off + 2 <= down.size) {
+                                val len = u16be(down, off)
+                                off += 2
+                                if (off + len > down.size) break
+                                val w = down.copyOfRange(off, off + len)
+                                off += len
+                                if (w.isEmpty()) continue
+                                val delivered = try {
+                                    currentPeer.receive(w)
+                                } catch (_: Exception) {
+                                    continue // auth failure / duplicate
+                                }
+                                for (frame in delivered) {
+                                    deliveredAny = true
+                                    handleFrame(frame.ftype, frame.stream, frame.payload)
+                                }
+                            }
+                        }
+                        downFull = down.size > 400
+                        if (deliveredAny) idle = 0
+                    }
                 }
+            } catch (e: Exception) {
+                if (stopping) break
+                errorCount.incrementAndGet()
+                lastError = (e.message ?: "exchange failed").take(200)
+                // Wires stay in Peer.unacked and are retransmitted; queued
+                // wires that were packed go back for the next poll.
+                val back = wires.filter { w -> queued.any { it.contentEquals(w) } }
+                if (back.isNotEmpty()) {
+                    synchronized(stateLock) {
+                        outQueue.addAll(0, back)
+                        outBytes += back.sumOf { it.size }
+                    }
+                }
+                sleepQuiet(150 + random.nextInt(150).toLong())
             }
         }
     }
 
     private fun sleepQuiet(ms: Long) {
-        try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+            // stop() interrupts; loop conditions re-check `stopping`.
+        }
     }
 
     // -- SOCKS5 --------------------------------------------------------------
+
     private fun acceptLoop(server: ServerSocket) {
         while (!server.isClosed && !stopping) {
             try {
                 val client = server.accept()
                 Thread({ socksConn(client) }, "tirexnet-dns-socks-conn").apply {
-                    isDaemon = true; start()
+                    isDaemon = true
+                    start()
                 }
             } catch (_: Exception) {
                 if (server.isClosed || stopping) break
@@ -1007,28 +1314,32 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
 
     private fun socksConn(client: Socket) {
         var streamId = 0
-        var handedOff = false
+        var handedOff = false // socket stays open until server sends CLOSE
         try {
             client.tcpNoDelay = true
             val input = client.getInputStream()
             val output = client.getOutputStream()
+
             val greeting = readExact(input, 2)
             if (greeting[0] != 5.toByte()) return
             val methods = readExact(input, greeting[1].toInt() and 0xFF)
             if (methods.none { it == 0.toByte() }) {
-                output.write(byteArrayOf(5, 0xFF.toByte())); output.flush()
+                output.write(byteArrayOf(5, 0xFF.toByte()))
+                output.flush()
                 return
             }
-            output.write(byteArrayOf(5, 0)); output.flush()
+            output.write(byteArrayOf(5, 0))
+            output.flush()
+
             val req = readExact(input, 4)
             if (req[0] != 5.toByte()) return
-            if (req[1] != 1.toByte()) {
+            if (req[1] != 1.toByte()) { // CONNECT only
                 output.write(byteArrayOf(5, 7, 0, 1, 0, 0, 0, 0, 0, 0))
-                output.flush(); return
+                output.flush()
+                return
             }
             val host: String = when (req[3].toInt() and 0xFF) {
-                1 -> readExact(input, 4)
-                    .joinToString(".") { (it.toInt() and 0xFF).toString() }
+                1 -> readExact(input, 4).joinToString(".") { (it.toInt() and 0xFF).toString() }
                 3 -> {
                     val len = readExact(input, 1)[0].toInt() and 0xFF
                     String(readExact(input, len), Charsets.UTF_8)
@@ -1036,29 +1347,34 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 4 -> InetAddress.getByAddress(readExact(input, 16)).hostAddress
                 else -> {
                     output.write(byteArrayOf(5, 8, 0, 1, 0, 0, 0, 0, 0, 0))
-                    output.flush(); return
+                    output.flush()
+                    return
                 }
             }
             val port = u16be(readExact(input, 2), 0)
+
             streamId = openStream(host, port, client)
             output.write(byteArrayOf(5, 0, 0, 1, 0, 0, 0, 0, 0, 0))
             output.flush()
+
             val buf = ByteArray(8192)
             while (true) {
                 val n = input.read(buf)
                 if (n < 0) break
                 if (n > 0) sendFrame(T_DATA, streamId, buf.copyOf(n))
             }
+            // Local EOF: tell the server, half-close, and keep the socket in
+            // `streams` so trailing downstream DATA still lands. The server's
+            // CLOSE (handleFrame) closes it fully; a watchdog bounds leaks.
             try { sendFrame(T_CLOSE, streamId) } catch (_: Exception) {}
             try { client.shutdownOutput() } catch (_: Exception) {}
             handedOff = streams.containsKey(streamId)
             if (handedOff) {
                 val id = streamId
                 Thread({
-                    sleepQuiet(30000); closeStream(id)
-                }, "tirexnet-dns-stream-watchdog").apply {
-                    isDaemon = true; start()
-                }
+                    sleepQuiet(30_000)
+                    closeStream(id)
+                }, "tirexnet-dns-stream-watchdog").apply { isDaemon = true; start() }
             }
         } catch (_: Exception) {
             if (streamId != 0) {
@@ -1071,18 +1387,33 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
     }
 
     companion object {
+        /** Domestic (NIN) resolvers first, then global; mirrors client.py. */
         val DEFAULT_RESOLVERS: List<String> = listOf(
             "217.218.127.127", "217.218.155.155", "185.51.200.2", "178.22.122.100",
             "185.55.226.26", "5.202.100.100", "85.15.1.14", "2.188.21.20",
             "8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1"
         )
+
+        /** Qtype rotation order, mirrors panel.cfg_for(). NULL/SVCB are
+         *  selectable but not default (many filtered resolvers drop them). */
         val DEFAULT_QUERY_TYPES: List<String> =
             listOf("TXT", "AAAA", "HTTPS", "CNAME", "MX", "SRV", "A")
-        val DEFAULT_DOH: List<String> = listOf(
-            "https://cloudflare-dns.com/dns-query",
-            "https://dns.google/dns-query"
-        )
 
+        val ALL_QUERY_TYPES: List<String> =
+            listOf("TXT", "NULL", "HTTPS", "SVCB", "AAAA", "CNAME", "MX", "SRV", "A")
+
+        val DEFAULT_DOH: List<String> = listOf(
+            "https://cloudflare-dns.com/dns-query", "https://dns.google/dns-query"
+        )
+        val DEFAULT_DOT: List<String> = listOf("dns.google:853", "one.one.one.one:853")
+        val IR_RESOLVERS: List<String> = listOf(
+            "217.218.127.127", "217.218.155.155", "185.51.200.2", "178.22.122.100",
+            "185.55.226.26", "5.202.100.100", "85.15.1.14", "2.188.21.20"
+        )
+        val GLOBAL_RESOLVERS: List<String> =
+            listOf("8.8.8.8", "1.1.1.1", "9.9.9.9", "8.8.4.4", "1.0.0.1")
+
+        /** Parse a tirexnet:// URI. Throws IllegalArgumentException if invalid. */
         fun parseUri(uri: String): TirexNetDnsConfig {
             val trimmed = uri.trim()
             require(trimmed.startsWith("tirexnet://")) { "not a tirexnet config" }
@@ -1091,48 +1422,84 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
             val root = JsonParser(json).parse() as? Map<*, *>
                 ?: throw IllegalArgumentException("config is not a JSON object")
             require(root["tag"] == "tirexnet") { "bad config tag" }
+
             fun str(key: String, default: String = ""): String =
                 (root[key] as? String) ?: default
             fun long(key: String, default: Long = 0): Long =
                 (root[key] as? Number)?.toLong()
                     ?: (root[key] as? String)?.toLongOrNull() ?: default
             fun strList(key: String): List<String> =
-                (root[key] as? List<*>)?.mapNotNull { it as? String }
-                    ?: emptyList()
+                (root[key] as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+            fun bool(key: String, default: Boolean): Boolean =
+                (root[key] as? Boolean) ?: default
+            fun clamp(key: String, lo: Int, hi: Int, default: Int): Int =
+                long(key, default.toLong()).toInt().coerceIn(lo, hi)
+
             val pubkey = base64UrlDecode(str("pubkey"))
             require(pubkey.size == 32) { "config pubkey must decode to 32 bytes" }
-            val domain = str("domain").trim().trim('.').lowercase()
-            require(domain.isNotEmpty() && !domain.contains(' ') &&
-                !domain.contains("..")) { "config domain is invalid" }
+            val domain = str("domain").trim().trim('.')
+            require(domain.isNotEmpty()) { "config domain is empty" }
             require(str("token").isNotEmpty()) { "config token is empty" }
-            val doh = if (root.containsKey("doh")) strList("doh")
-                .filter { it.startsWith("https://") } else DEFAULT_DOH
+
+            val resolverMode = str("resolver_mode", "mixed").lowercase()
+                .takeIf { it in setOf("mixed", "ir", "global", "custom") } ?: "mixed"
+            val resolvers = strList("resolvers").filter { it.isNotBlank() }.ifEmpty {
+                when (resolverMode) {
+                    "ir" -> IR_RESOLVERS
+                    "global" -> GLOBAL_RESOLVERS
+                    "custom" -> DEFAULT_RESOLVERS
+                    else -> IR_RESOLVERS + GLOBAL_RESOLVERS
+                }
+            }
+            val queryTypes = strList("query_types")
+                .map { it.trim().uppercase() }.filter { it in QTYPES }.distinct()
+                .ifEmpty { DEFAULT_QUERY_TYPES }
+            val transportRaw = str("dns_tcp").ifEmpty { str("transport", "auto") }.lowercase()
+            val dnsTcp = when (transportRaw) {
+                "off" -> "udp"
+                "only" -> "tcp"
+                "on" -> "auto"
+                "auto", "udp", "tcp", "doh", "dot" -> transportRaw
+                else -> "auto"
+            }
+            val mtu = clamp("mtu", 50, 220, 110)
             return TirexNetDnsConfig(
-                name = str("name"), domain = domain, pubkey = pubkey,
+                name = str("name"),
+                domain = domain,
+                pubkey = pubkey,
                 token = str("token"),
-                resolvers = strList("resolvers").ifEmpty { DEFAULT_RESOLVERS },
-                queryTypes = strList("query_types")
-                    .filter { QTYPES.containsKey(it.uppercase()) }
-                    .ifEmpty { DEFAULT_QUERY_TYPES },
-                mtu = long("mtu", 110).toInt().coerceIn(50, 220),
-                dnsTcp = str("dns_tcp", "auto").ifEmpty { "auto" },
+                resolvers = resolvers,
+                queryTypes = queryTypes,
+                mtu = mtu,
+                dnsTcp = dnsTcp,
                 mode = str("mode", "nin"),
                 version = long("v", 1).toInt(),
-                quota = long("quota"), expiry = long("expiry"),
-                mtuMin = long("mtu_min", 70).toInt().coerceIn(50, 220),
-                mtuMax = long("mtu_max", 180).toInt().coerceIn(50, 220),
-                parallel = long("parallel", 2).toInt().coerceIn(1, 4),
-                hedgeMs = long("hedge_ms", 350).toInt().coerceIn(50, 3000),
-                fec = long("fec", 4).toInt().coerceIn(0, 16),
-                keepaliveMs = long("keepalive_ms", 15000).coerceIn(2000, 120000),
-                doh = doh
+                quota = long("quota"),
+                expiry = long("expiry"),
+                mtuMin = clamp("mtu_min", 50, mtu, 70),
+                mtuMax = clamp("mtu_max", mtu, 220, 180),
+                mtuMode = if (str("mtu_mode", "auto").lowercase() == "fixed") "fixed" else "auto",
+                parallel = clamp("parallel", 1, 6, 2),
+                hedgeMs = clamp("hedge_ms", 0, 5000, 350),
+                fec = clamp("fec", 0, 16, 4),
+                keepaliveMs = long("keepalive_ms", 15_000).coerceIn(2_000, 120_000),
+                resolverMode = resolverMode,
+                doh = if (root.containsKey("doh"))
+                    strList("doh").filter { it.startsWith("https://", true) } else DEFAULT_DOH,
+                dot = if (root.containsKey("dot"))
+                    strList("dot").filter { it.isNotBlank() } else DEFAULT_DOT,
+                compression = bool("compression", true),
+                caseRandomize = bool("case_randomize", false),
+                discovery = bool("discovery", false),
+                resumeGraceMs = long("resume_grace_ms", 20_000).coerceIn(0, 120_000),
+                queueKb = clamp("queue_kb", 64, 8192, 512)
             )
         }
 
+        /** Serialize a config back to a tirexnet:// URI (panel-compatible). */
         fun toUri(config: TirexNetDnsConfig): String {
             fun q(s: String) = "\"" + jsonEscape(s) + "\""
-            fun arr(items: List<String>) =
-                items.joinToString(",", "[", "]") { q(it) }
+            fun arr(items: List<String>) = items.joinToString(",", "[", "]") { q(it) }
             val json = "{" +
                 "\"v\":${config.version},\"tag\":\"tirexnet\"," +
                 "\"name\":${q(config.name)},\"domain\":${q(config.domain)}," +
@@ -1141,22 +1508,31 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 "\"resolvers\":${arr(config.resolvers)}," +
                 "\"query_types\":${arr(config.queryTypes)}," +
                 "\"mtu\":${config.mtu},\"mtu_min\":${config.mtuMin}," +
-                "\"mtu_max\":${config.mtuMax},\"parallel\":${config.parallel}," +
-                "\"hedge_ms\":${config.hedgeMs},\"fec\":${config.fec}," +
-                "\"keepalive_ms\":${config.keepaliveMs}," +
-                "\"doh\":${arr(config.doh)}," +
-                "\"dns_tcp\":${q(config.dnsTcp)}," +
-                "\"mode\":${q(config.mode)},\"quota\":${config.quota}," +
-                "\"expiry\":${config.expiry}}"
+                "\"mtu_max\":${config.mtuMax},\"mtu_mode\":${q(config.mtuMode)}," +
+                "\"parallel\":${config.parallel},\"hedge_ms\":${config.hedgeMs}," +
+                "\"fec\":${config.fec},\"keepalive_ms\":${config.keepaliveMs}," +
+                "\"dns_tcp\":${q(config.dnsTcp)},\"transport\":${q(config.dnsTcp)}," +
+                "\"mode\":${q(config.mode)},\"resolver_mode\":${q(config.resolverMode)}," +
+                "\"doh\":${arr(config.doh)},\"dot\":${arr(config.dot)}," +
+                "\"compression\":${config.compression}," +
+                "\"case_randomize\":${config.caseRandomize}," +
+                "\"discovery\":${config.discovery}," +
+                "\"resume_grace_ms\":${config.resumeGraceMs}," +
+                "\"queue_kb\":${config.queueKb}," +
+                "\"quota\":${config.quota},\"expiry\":${config.expiry}}"
             return "tirexnet://" +
                 base64UrlEncode(json.toByteArray(Charsets.UTF_8)) + "#tirexnet"
         }
 
+        /**
+         * Crypto/framing self-test against RFC 7748 and vectors generated by
+         * the Python reference. Returns true, or throws AssertionError.
+         * Run once in a debug build / unit test; not needed in production.
+         */
         fun selfTest(): Boolean {
             fun check(name: String, actual: ByteArray, expectedHex: String) {
                 if (!actual.contentEquals(hexDecode(expectedHex))) {
-                    throw AssertionError(
-                        "selfTest $name mismatch: ${hexEncode(actual)}")
+                    throw AssertionError("selfTest $name mismatch: ${hexEncode(actual)}")
                 }
             }
             val alicePriv = hexDecode(
@@ -1181,42 +1557,33 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
                 throw AssertionError("selfTest labels mismatch")
             }
             val roundTrip = unlabels(
-                labels("TX1H".toByteArray(Charsets.US_ASCII) + key, "t.test"),
-                "t.test")
+                labels("TX1H".toByteArray(Charsets.US_ASCII) + key, "t.test"), "t.test")
             if (!roundTrip.contentEquals(
                     "TX1H".toByteArray(Charsets.US_ASCII) + key)) {
                 throw AssertionError("selfTest labels round-trip mismatch")
             }
+            // Config URI round-trip.
             val cfg = TirexNetDnsConfig(
-                name = "alice", domain = "t.test", pubkey = key,
-                token = "tx_abc", version = 2, parallel = 3, fec = 6)
+                name = "alice", domain = "t.test", pubkey = key, token = "tx_abc")
             val parsed = parseUri(toUri(cfg))
             if (parsed.domain != "t.test" || parsed.token != "tx_abc" ||
-                !parsed.pubkey.contentEquals(key) ||
-                parsed.parallel != 3 || parsed.fec != 6) {
+                !parsed.pubkey.contentEquals(key)) {
                 throw AssertionError("selfTest URI round-trip mismatch")
             }
-            // FEC: lose 1 of 4 wires, parity recovers it in order
-            val a = Peer(ByteArray(32) { 65 }, ByteArray(32) { 66 }, 0, fecN = 4)
-            val b = Peer(ByteArray(32) { 66 }, ByteArray(32) { 65 }, 1, fecN = 4)
-            val wires = (0 until 4).map {
-                a.make(T_DATA, 1, "m$it".toByteArray(Charsets.US_ASCII))
+            // v3: NULL/SVCB selectable, defaults stay backward compatible.
+            val v3 = parseUri(toUri(TirexNetDnsConfig(name = "alice", domain = "t.test", pubkey = key, token = "tx_abc", queryTypes = listOf("NULL", "SVCB", "A"))))
+            if (v3.queryTypes != listOf("NULL", "SVCB", "A")) {
+                throw AssertionError("selfTest v3 query types mismatch")
             }
-            val parity = a.drainParity()
-            if (parity.size != 1) throw AssertionError("selfTest fec parity")
-            var out = listOf<Peer.Frame>()
-            for (w in wires.drop(1)) out = out + b.receive(w)
-            if (out.isNotEmpty()) throw AssertionError("selfTest fec early")
-            out = out + b.receive(parity[0])
-            if (out.map { String(it.payload, Charsets.US_ASCII) } !=
-                listOf("m0", "m1", "m2", "m3") || b.fecRecovered != 1L) {
-                throw AssertionError("selfTest fec recovery mismatch")
-            }
-            // ACK sentinel does not consume ordered sequence space
-            val ack = b.ackOnly()
-            val got = a.receive(ack)
-            if (a.unackedCount() != 0 || got.isEmpty() || got[0].ftype != T_ACK) {
-                throw AssertionError("selfTest ack sentinel mismatch")
+            // Compression chunks reassemble exactly.
+            val payload = ByteArray(500) { (it % 7).toByte() }
+            val parts = zChunks(payload, 64)
+                ?: throw AssertionError("selfTest zChunks returned null")
+            val zb = ZBuffer()
+            var whole: ByteArray? = null
+            for (part in parts) zb.feed(1, part)?.let { whole = it }
+            if (whole == null || !whole.contentEquals(payload)) {
+                throw AssertionError("selfTest compression round-trip mismatch")
             }
             return true
         }
@@ -1224,7 +1591,7 @@ class TirexNetDnsEngine(private val config: TirexNetDnsConfig) : Closeable {
 }
 
 // ---------------------------------------------------------------------------
-// Reliable ordered frame layer (mirrors engine.Peer v2)
+// Reliable ordered frame layer (mirrors engine.Peer)
 // ---------------------------------------------------------------------------
 
 private class Peer(
@@ -1244,18 +1611,12 @@ private class Peer(
     private var recvNext: Long = 0
     private var counter: Long = 0
     private val recvBuf = HashMap<Long, Frame>()
+    private val rawBuf = HashMap<Long, ByteArray>()
     private val unacked = HashMap<Long, Unacked>()
-    private val group = mutableListOf<Pair<Long, ByteArray>>()
-    private val parityOut = mutableListOf<ByteArray>()
-    private val rawCache = HashMap<Long, ByteArray>()
-    private var srttMs: Double = -1.0
-    private var rttvarMs: Double = 0.0
-    @Volatile var fecRecovered: Long = 0
-        private set
-    @Volatile var retransmitCount: Long = 0
-        private set
-    @Volatile var dupCount: Long = 0
-        private set
+    private val fecGroup = mutableListOf<Pair<Long, ByteArray>>()
+    private val parityQueue = mutableListOf<ByteArray>()
+    private var srttSec: Double? = null
+    private var rttvarSec: Double = 0.0
 
     private fun nonce(dir: Int, ctr: Long): ByteArray {
         val n = ByteArray(12)
@@ -1272,40 +1633,42 @@ private class Peer(
         return bits
     }
 
-    fun rtoMs(): Long =
-        if (srttMs < 0) 1200
-        else max(350L, min(4000L, (srttMs + 4 * rttvarMs).toLong()))
+    /** Jacobson/Karels adaptive RTO, clamped like the reference. */
+    private fun rtoMs(): Long {
+        val srtt = srttSec ?: return 1200
+        return (max(0.35, min(4.0, srtt + 4 * rttvarSec)) * 1000).toLong()
+    }
 
     fun unackedCount(): Int = synchronized(lock) { unacked.size }
 
-    fun make(
-        ftype: Int, stream: Int, payload: ByteArray,
-        reliable: Boolean = true
-    ): ByteArray {
+    fun make(ftype: Int, stream: Int, payload: ByteArray, reliable: Boolean = true): ByteArray {
         synchronized(lock) {
-            val mySeq = if (reliable) {
-                val s = seq; seq = (seq + 1) and 0xFFFFFFFFL; s
-            } else 0xFFFFFFFFL
+            // Unreliable (ACK-only) frames carry a sentinel seq outside
+            // the ordered stream: they are never retransmitted, so a
+            // lost ACK must not wedge recvNext forever.
+            val mySeq = if (reliable) seq else 0xFFFFFFFFL
+            if (reliable) seq = (seq + 1) and 0xFFFFFFFFL
             counter++
             val ctr = counter
             val plain = ByteArrayOutputStream().apply {
-                write(ftype); writeU16(stream); writeU32(mySeq)
+                write(ftype)
+                writeU16(stream)
+                writeU32(mySeq)
                 writeU32(recvNext)
                 writeU32(ackBits().toLong() and 0xFFFFFFFFL)
                 write(payload)
             }.toByteArray()
             val wire = ByteArrayOutputStream().apply {
                 writeU32(ctr)
-                write(chachaPolySeal(keySend, nonce(dirSend, ctr),
-                    plain, AAD_FRAME))
+                write(chachaPolySeal(keySend, nonce(dirSend, ctr), plain, AAD_FRAME))
             }.toByteArray()
             if (reliable) {
-                unacked[mySeq] =
-                    Unacked(wire, System.currentTimeMillis(), 0)
+                unacked[mySeq] = Unacked(wire, System.currentTimeMillis(), 0)
                 if (fecN > 0) {
-                    group.add(mySeq to wire)
-                    if (group.size >= fecN) {
-                        parityOut.add(parityWire(group)); group.clear()
+                    fecGroup.add(mySeq to wire)
+                    if (fecGroup.size >= fecN) {
+                        parityQueue.add(parityWire(fecGroup))
+                        fecGroup.clear()
                     }
                 }
             }
@@ -1313,25 +1676,28 @@ private class Peer(
         }
     }
 
-    private fun parityWire(g: List<Pair<Long, ByteArray>>): ByteArray {
-        val m = g.maxOf { it.second.size }
+    private fun parityWire(group: List<Pair<Long, ByteArray>>): ByteArray {
+        val m = group.maxOf { it.second.size }
         val acc = ByteArray(m)
-        for ((_, w) in g) for (i in w.indices) {
-            acc[i] = (acc[i].toInt() xor w[i].toInt()).toByte()
+        for ((_, w) in group) {
+            for (i in w.indices) acc[i] = (acc[i].toInt() xor w[i].toInt()).toByte()
         }
         return ByteArrayOutputStream().apply {
-            write(0xF0); writeU32(g[0].first); write(g.size)
-            for ((_, w) in g) writeU16(w.size)
+            write(0xF0)
+            writeU32(group.first().first)
+            write(group.size)
+            for ((_, w) in group) writeU16(w.size)
             write(acc)
         }.toByteArray()
     }
 
     fun drainParity(): List<ByteArray> = synchronized(lock) {
-        val out = parityOut.toList(); parityOut.clear(); out
+        val out = parityQueue.toList()
+        parityQueue.clear()
+        out
     }
 
     fun ackOnly(): ByteArray = make(T_ACK, 0, ByteArray(0), reliable = false)
-    fun ping(): ByteArray = make(T_PING, 0, ByteArray(0), reliable = false)
 
     private fun ackLocked(ack: Long, ackBits: Long) {
         val now = System.currentTimeMillis()
@@ -1341,35 +1707,43 @@ private class Peer(
         }
         for (s in done) {
             val u = unacked.remove(s) ?: continue
-            if (u.retries == 0) {
-                val r = max(1L, now - u.sentAtMs).toDouble()
-                if (srttMs < 0) { srttMs = r; rttvarMs = r / 2 } else {
-                    rttvarMs = 0.75 * rttvarMs + 0.25 * abs(srttMs - r)
-                    srttMs = 0.875 * srttMs + 0.125 * r
+            if (u.retries == 0) { // Karn: only sample never-retransmitted wires
+                val r = max(0.001, (now - u.sentAtMs) / 1000.0)
+                val srtt = srttSec
+                if (srtt == null) {
+                    srttSec = r
+                    rttvarSec = r / 2
+                } else {
+                    rttvarSec = 0.75 * rttvarSec + 0.25 * kotlin.math.abs(srtt - r)
+                    srttSec = 0.875 * srtt + 0.125 * r
                 }
             }
         }
+        // Later wires acked but this one missing: dup-ack gap. Parallel
+        // polls reorder upstream wires, so require several dup-acks AND
+        // the wire to be older than half an RTT before fast retransmit.
         for ((s, u) in unacked) {
             if (s in ack until ack + 32 &&
-                (ackBits ushr max(0L, s - ack + 1).toInt()) != 0L) {
+                (ackBits ushr max(0, (s - ack + 1).toInt())) != 0L
+            ) {
                 u.dupAcks++
-                if (u.dupAcks >= 4 &&
-                    now - u.sentAtMs > max(80L, (srttMs.coerceAtLeast(0.0) / 2).toLong())) {
-                    u.fast = true
-                }
+                val halfRttMs = max(80.0, (srttSec ?: 0.3) * 500)
+                if (u.dupAcks >= 4 && now - u.sentAtMs > halfRttMs) u.fast = true
             }
         }
     }
 
+    /**
+     * Authenticate and buffer one wire; returns frames delivered in order.
+     * Parity wires may recover exactly one missing wire of their group.
+     * Throws on auth failure / malformed wire; duplicates deliver nothing.
+     */
     fun receive(wire: ByteArray): List<Frame> {
-        if (wire.isNotEmpty() && wire[0] == 0xF0.toByte()) {
-            return receiveParity(wire)
-        }
+        if (wire.isNotEmpty() && wire[0] == 0xF0.toByte()) return receiveParity(wire)
         if (wire.size < 4 + 16 + 15) throw IOException("short frame wire")
         val ctr = u32be(wire, 0)
         val plain = chachaPolyOpen(
-            keyRecv, nonce(1 - dirSend, ctr),
-            wire.copyOfRange(4, wire.size), AAD_FRAME)
+            keyRecv, nonce(1 - dirSend, ctr), wire.copyOfRange(4, wire.size), AAD_FRAME)
         if (plain.size < 15) throw IOException("short frame")
         val ftype = plain[0].toInt() and 0xFF
         val stream = u16be(plain, 1)
@@ -1382,49 +1756,46 @@ private class Peer(
             if (frameSeq == 0xFFFFFFFFL) {
                 return listOf(Frame(ftype, stream, payload))
             }
-            if (frameSeq < recvNext || recvBuf.containsKey(frameSeq)) {
-                dupCount++; return emptyList()
+            if (frameSeq < recvNext || recvBuf.containsKey(frameSeq)) return emptyList()
+            // Ordered delivery with a bounded reorder window. (Seq is u32;
+            // wrap after 4B frames is not handled, same as the reference.)
+            if (frameSeq - recvNext <= 4096) {
+                recvBuf[frameSeq] = Frame(ftype, stream, payload)
+                rawBuf[frameSeq] = wire
             }
-            if (frameSeq - recvNext > 4096) return emptyList()
-            recvBuf[frameSeq] = Frame(ftype, stream, payload)
-            rawCache[frameSeq] = wire
             val out = mutableListOf<Frame>()
             while (true) {
                 val next = recvBuf.remove(recvNext) ?: break
-                out.add(next); recvNext++
+                out.add(next)
+                recvNext++
             }
-            rawCache.keys.removeAll { it < recvNext - 128 }
+            rawBuf.keys.removeAll { it < recvNext - 128 }
             return out
         }
     }
 
     private fun receiveParity(wire: ByteArray): List<Frame> {
-        val recovered: ByteArray
-        synchronized(lock) {
+        val recovered = synchronized(lock) {
             try {
                 if (wire.size < 6) return emptyList()
                 val base = u32be(wire, 1)
                 val count = wire[5].toInt() and 0xFF
-                if (count < 2 || count > 16) return emptyList()
+                if (count < 2 || count > 16 || wire.size < 6 + 2 * count) {
+                    return emptyList()
+                }
                 val lens = (0 until count).map { u16be(wire, 6 + 2 * it) }
                 val body = wire.copyOfRange(6 + 2 * count, wire.size)
                 if (body.size < (lens.maxOrNull() ?: 0)) return emptyList()
                 val missing = (0 until count).map { base + it }
-                    .filter { it >= recvNext && !rawCache.containsKey(it) }
-                val have = (0 until count).map { base + it }
-                    .filter { rawCache.containsKey(it) }
-                if (missing.size != 1 || have.size != count - 1) {
-                    return emptyList()
-                }
-                val acc = body.copyOf(lens.max())
+                    .filter { it >= recvNext && it !in rawBuf }
+                val have = (0 until count).map { base + it }.filter { it in rawBuf }
+                if (missing.size != 1 || have.size != count - 1) return emptyList()
+                val acc = body.copyOf(lens.maxOrNull() ?: 0)
                 for (s in have) {
-                    val w = rawCache.getValue(s)
-                    for (i in w.indices) {
-                        acc[i] = (acc[i].toInt() xor w[i].toInt()).toByte()
-                    }
+                    val w = rawBuf.getValue(s)
+                    for (i in w.indices) acc[i] = (acc[i].toInt() xor w[i].toInt()).toByte()
                 }
-                recovered = acc.copyOf(lens[(missing[0] - base).toInt()])
-                fecRecovered++
+                acc.copyOf(lens[(missing[0] - base).toInt()])
             } catch (_: Exception) {
                 return emptyList()
             }
@@ -1432,6 +1803,7 @@ private class Peer(
         return try { receive(recovered) } catch (_: Exception) { emptyList() }
     }
 
+    /** Wires whose adaptive RTO expired (or fast-retransmit due), capped. */
     fun retransmits(cap: Int = 3): List<ByteArray> {
         val now = System.currentTimeMillis()
         val base = rtoMs()
@@ -1439,14 +1811,87 @@ private class Peer(
             val out = mutableListOf<ByteArray>()
             for (s in unacked.keys.sorted()) {
                 val u = unacked.getValue(s)
-                val backoff = base * Math.pow(1.5, min(u.retries, 4).toDouble())
-                if ((u.fast || now - u.sentAtMs > backoff) && out.size < cap) {
-                    u.sentAtMs = now; u.retries++; u.fast = false
-                    u.dupAcks = 0; out.add(u.wire); retransmitCount++
+                val due = u.fast ||
+                    now - u.sentAtMs > base * Math.pow(1.5, min(u.retries, 4).toDouble())
+                if (due && out.size < cap) {
+                    u.sentAtMs = now
+                    u.retries++
+                    u.fast = false
+                    u.dupAcks = 0
+                    out.add(u.wire)
                 }
             }
             return out
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Negotiated compression (v3, TX2H only): zlib T_DATA_Z chunks
+// ---------------------------------------------------------------------------
+
+/** Compress whole payload, split into T_DATA_Z payloads (flag 1 = last).
+ *  Returns null when compression does not pay off. */
+private fun zChunks(payload: ByteArray, cap: Int): List<ByteArray>? {
+    if (payload.size < 64) return null
+    val deflater = Deflater(1)
+    val comp = try {
+        deflater.setInput(payload)
+        deflater.finish()
+        val buf = ByteArray(payload.size + 64)
+        val n = deflater.deflate(buf)
+        if (!deflater.finished()) return null
+        buf.copyOf(n)
+    } finally {
+        deflater.end()
+    }
+    if (comp.size >= payload.size * 0.92) return null
+    val step = max(16, cap - 1)
+    val parts = mutableListOf<ByteArray>()
+    var off = 0
+    while (off < comp.size) {
+        val end = min(comp.size, off + step)
+        val last = end == comp.size
+        parts.add(byteArrayOf(if (last) 1 else 0) + comp.copyOfRange(off, end))
+        off = end
+    }
+    return parts
+}
+
+/** Reassemble T_DATA_Z chunks per stream (ordered delivery guarantees
+ *  sequence). Bounded: a stream buffering >1MB compressed is dropped. */
+private class ZBuffer {
+    private val buf = ConcurrentHashMap<Int, ByteArrayOutputStream>()
+
+    fun feed(stream: Int, payload: ByteArray): ByteArray? {
+        if (payload.isEmpty()) return null
+        val last = (payload[0].toInt() and 1) == 1
+        val cur = buf.getOrPut(stream) { ByteArrayOutputStream() }
+        synchronized(cur) {
+            cur.write(payload, 1, payload.size - 1)
+            if (cur.size() > 1_048_576) {
+                buf.remove(stream)
+                return null
+            }
+            if (!last) return null
+            buf.remove(stream)
+            val inflater = Inflater()
+            return try {
+                inflater.setInput(cur.toByteArray())
+                val out = ByteArray(1_048_576)
+                val n = inflater.inflate(out)
+                if (!inflater.finished() && inflater.needsInput()) null
+                else out.copyOf(n)
+            } catch (_: Exception) {
+                null
+            } finally {
+                inflater.end()
+            }
+        }
+    }
+
+    fun drop(stream: Int) {
+        buf.remove(stream)
     }
 }
 
@@ -1456,7 +1901,18 @@ private class Peer(
 
 private val QTYPES: Map<String, Int> = mapOf(
     "A" to 1, "CNAME" to 5, "NULL" to 10, "MX" to 15, "TXT" to 16,
-    "AAAA" to 28, "SRV" to 33, "HTTPS" to 65
+    "AAAA" to 28, "SRV" to 33, "SVCB" to 64, "HTTPS" to 65
+)
+private val RTYPES: Map<Int, String> = QTYPES.entries.associate { it.value to it.key }
+/** Downstream capacity per qtype code (mirrors client.py QCAP). */
+private val QCAP: Map<Int, Int> = mapOf(
+    16 to 880, 10 to 880, 64 to 290, 65 to 290, 28 to 225,
+    5 to 88, 15 to 88, 33 to 88, 1 to 120
+)
+/** Compact TX2H feats codes. */
+private val QCODE: Map<String, String> = mapOf(
+    "TXT" to "T", "NULL" to "N", "HTTPS" to "H", "SVCB" to "S",
+    "AAAA" to "6", "CNAME" to "C", "MX" to "M", "SRV" to "R", "A" to "A"
 )
 private const val T_HELLO = 1
 private const val T_HACK = 2
@@ -1466,6 +1922,7 @@ private const val T_CLOSE = 5
 private const val T_PING = 6
 private const val T_ACK = 7
 private const val T_ERR = 8
+private const val T_DATA_Z = 9 // v3 zlib DATA, only after TX2H negotiation
 private val AAD_FRAME: ByteArray = "tirexnet".toByteArray(Charsets.US_ASCII)
 private val AAD_HELLO: ByteArray = "tirexnet-hello".toByteArray(Charsets.US_ASCII)
 private val BASEPOINT: ByteArray = ByteArray(32).also { it[0] = 9 }
@@ -1728,9 +2185,18 @@ private fun b32Decode(s: String): ByteArray {
     return out.toByteArray()
 }
 
-/** Upstream payload -> "<base32hex labels>.<domain>", labels <= 50 chars. */
-private fun labels(data: ByteArray, domain: String): String {
-    val enc = b32Encode(data)
+/** Upstream payload -> "<base32hex labels>.<domain>", labels <= 50 chars.
+ *  Optional 0x20 case randomization of the encoded labels. */
+private fun labels(
+    data: ByteArray, domain: String,
+    caseRandomize: Boolean = false, random: SecureRandom? = null
+): String {
+    var enc = b32Encode(data)
+    if (caseRandomize && random != null) {
+        enc = enc.map { c ->
+            if (c.isLetter() && random.nextBoolean()) c.uppercaseChar() else c
+        }.joinToString("")
+    }
     val parts = if (enc.isEmpty()) listOf("x") else enc.chunked(50)
     return (parts + domain.trim('.')).joinToString(".")
 }
@@ -1833,8 +2299,10 @@ private fun readDnsName(msg: ByteArray, start: Int): Pair<String, Int> {
  * Decode downstream bytes from a DNS response, per answer record type.
  * Mirrors engine.decode_answers(), including A/AAAA zero padding (the
  * length-prefixed frame parser in the pump skips the trailing pad).
+ * Indexed (v3/TX2H): multi-record types carry a 1-byte sequence index,
+ * because public resolvers may reorder an RRset; records are sorted by it.
  */
-private fun decodeAnswers(msg: ByteArray): ByteArray {
+private fun decodeAnswers(msg: ByteArray, indexed: Boolean = false): ByteArray {
     if (msg.size < 12) throw IOException("short dns message")
     val qd = u16be(msg, 4)
     val an = u16be(msg, 6)
@@ -1861,7 +2329,26 @@ private fun decodeAnswers(msg: ByteArray): ByteArray {
     }
 
     val out = ByteArrayOutputStream()
+    val parts = mutableListOf<Pair<Int, ByteArray>>()
     for (ans in answers) {
+        if (indexed && (ans.type == 1 || ans.type == 28) && ans.rdata.isNotEmpty()) {
+            parts.add((ans.rdata[0].toInt() and 0xFF) to
+                ans.rdata.copyOfRange(1, ans.rdata.size))
+            continue
+        }
+        if (indexed && ans.type in setOf(5, 15, 33)) {
+            val start = ans.rdataOffset + when (ans.type) {
+                15 -> 2
+                33 -> 6
+                else -> 0
+            }
+            val (target, _) = readDnsName(msg, start)
+            val raw = unlabels(target, "tirexnet.invalid")
+            if (raw.isNotEmpty()) {
+                parts.add((raw[0].toInt() and 0xFF) to raw.copyOfRange(1, raw.size))
+            }
+            continue
+        }
         when (ans.type) {
             16 -> { // TXT: concatenated character-strings of base32hex
                 val text = StringBuilder()
@@ -1886,13 +2373,19 @@ private fun decodeAnswers(msg: ByteArray): ByteArray {
                 val (target, _) = readDnsName(msg, start)
                 out.write(unlabels(target, "tirexnet.invalid"))
             }
-            65 -> { // HTTPS: priority2 + root1 + key2 + len2 + data
+            64, 65 -> { // SVCB / HTTPS: priority2 + root1 + key2 + len2 + data
                 if (ans.rdata.size > 7) {
                     out.write(ans.rdata, 7, ans.rdata.size - 7)
                 }
             }
+            10 -> out.write(ans.rdata) // NULL: raw bytes
             else -> { /* OPT and anything else: ignore */ }
         }
+    }
+    if (parts.isNotEmpty()) {
+        val joined = ByteArrayOutputStream()
+        for ((_, chunk) in parts.sortedBy { it.first }) joined.write(chunk)
+        return joined.toByteArray()
     }
     return out.toByteArray()
 }

@@ -41,8 +41,18 @@ object OpenVpnEngine {
         return null
     }
 
-    fun start(context: Context, raw: String, callback: (String, Boolean) -> Unit) {
+    fun start(
+        context: Context, raw: String,
+        username: String? = null, password: String? = null,
+        callback: (String, Boolean) -> Unit
+    ) {
         if (isStarting) { callback("OpenVPN is already starting.", false); return }
+        // Clear, secret-free validation (remote, CA, dangerous directives).
+        val check = VpnProfileCheck.openVpn(raw)
+        if (check.errors.isNotEmpty()) {
+            callback("OpenVPN profile invalid: ${check.errors.first()}", false)
+            return
+        }
         validate(raw)?.let { callback("OpenVPN profile invalid: $it", false); return }
         val c = core
         if (c == null) {
@@ -51,7 +61,7 @@ object OpenVpnEngine {
         }
         isStarting = true
         try {
-            c.start(context.applicationContext, raw, null, null) { message, active ->
+            c.start(context.applicationContext, raw, username, password) { message, active ->
                 isActive = active
                 isStarting = false
                 callback(ConfigSanitizer.redact(message), active)

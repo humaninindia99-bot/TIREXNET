@@ -35,7 +35,7 @@ enum class ManualProtocol(val label: String, val group: String) {
     }
 }
 
-enum class FieldKind { TEXT, NUMBER, SECRET, CHOICE, MULTILINE }
+enum class FieldKind { TEXT, NUMBER, SECRET, CHOICE, MULTILINE, MULTI_CHOICE }
 
 data class FieldSpec(
     val key: String,
@@ -169,7 +169,7 @@ object ManualProfile {
             FieldSpec("sid", "Reality short ID", hint = "optional", showWhen = { it["security"] == "reality" }),
             FieldSpec("spx", "Reality spider X", hint = "optional", showWhen = { it["security"] == "reality" })
         )
-        return when (p) {
+        val result = when (p) {
             ManualProtocol.VLESS -> listOf(name, address, port,
                 FieldSpec("uuid", "UUID", FieldKind.SECRET, required = true,
                     hint = "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx", section = "Credentials"),
@@ -187,7 +187,8 @@ object ManualProfile {
                     default = "tls", section = "TLS & Reality"),
                 FieldSpec("sni", "SNI / server name", hint = "optional", showWhen = { it["security"] == "tls" }),
                 FieldSpec("fp", "Fingerprint", hint = "optional", showWhen = { it["security"] == "tls" }),
-                FieldSpec("alpn", "ALPN", hint = "optional", showWhen = { it["security"] == "tls" })
+                FieldSpec("alpn", "ALPN", hint = "optional", showWhen = { it["security"] == "tls" }),
+                FieldSpec("flow", "Flow", hint = "optional (xtls-rprx-vision)")
             )
             ManualProtocol.TROJAN -> listOf(name, address, port,
                 FieldSpec("password", "Password", FieldKind.SECRET, required = true, section = "Credentials")
@@ -265,58 +266,13 @@ object ManualProfile {
             ManualProtocol.SLIPNET_VLESS ->
                 SlipNetManualProfile.fields(p, name).map { it.copy(section = slipNetSection(it.key)) }
                     .sortedBy { SLIPNET_SECTION_ORDER.indexOf(it.section).let { i -> if (i < 0) 99 else i } }
-            ManualProtocol.SOAR_LINK -> listOf(
-                name,
-                FieldSpec("domain", "Tunnel domain", required = true, section = "Server",
-                    hint = "Domain configured on the Soar server"),
-                FieldSpec("publicKey", "Soar public key", FieldKind.SECRET, required = true,
-                    hint = "32-byte base64 key"),
-                FieldSpec("country", "Country", hint = "IR (optional)"),
-                FieldSpec("resolvers", "DNS resolvers", FieldKind.MULTILINE, required = true, section = "DNS",
-                    hint = "One resolver IP or IP:port per line", default = "1.1.1.1:53\n8.8.8.8:53"),
-                FieldSpec("dnsTransport", "DNS transport", FieldKind.CHOICE,
-                    choices = listOf("udp", "tcp", "dot", "doh"), default = "udp"),
-                FieldSpec("resolverMode", "Resolver strategy", FieldKind.CHOICE,
-                    choices = listOf("roundrobin", "fanout"), default = "roundrobin"),
-                FieldSpec("keepAlive", "Keep-alive (ms)", FieldKind.NUMBER, hint = "5000", default = "5000",
-                    section = "Tunnel tuning"),
-                FieldSpec("tcpListenPort", "Local TCP port", FieldKind.NUMBER, hint = "1080", default = "1080"),
-                FieldSpec("dnsPayloadSize", "DNS payload size", FieldKind.NUMBER, hint = "0 = automatic", default = "0"),
-                FieldSpec("soarDiscovery", "Resolver discovery", FieldKind.CHOICE,
-                    choices = listOf("off", "on"), default = "off", section = "Resolver discovery"),
-                FieldSpec("soarTcpMode", "TCP port 53 mode", FieldKind.CHOICE,
-                    choices = listOf("auto", "on", "only", "off"), default = "auto"),
-                FieldSpec("soarDiscoveryList", "Discovery source", FieldKind.CHOICE,
-                    choices = listOf("soar", "app", "custom"), default = "soar"),
-                FieldSpec("soarDiscoveryCustom", "Custom resolver candidates", FieldKind.MULTILINE,
-                    hint = "IPv4 or IPv4:port; one per line",
-                    showWhen = { it["soarDiscoveryList"] == "custom" })
-            )
-            ManualProtocol.TIREXNET_DNS -> listOf(
-                name,
-                FieldSpec("domain", "Tunnel domain", required = true, section = "Server",
-                    hint = "t.hrm.qzz.io"),
-                FieldSpec("pubkey", "Server public key (pubkey)", FieldKind.SECRET, required = true,
-                    hint = "base64url, 32-byte X25519 key from the panel"),
-                FieldSpec("token", "User token", FieldKind.SECRET, required = true,
-                    hint = "Token from the TirexNet DNS panel (never share it)"),
-                FieldSpec("resolvers", "DNS resolvers", FieldKind.MULTILINE, required = true, section = "DNS",
-                    hint = "One resolver IP per line",
-                    default = "217.218.127.127\n217.218.155.155\n8.8.8.8\n1.1.1.1"),
-                FieldSpec("queryTypes", "Query types", hint = "TXT,AAAA,HTTPS,CNAME,MX,SRV,A",
-                    default = "TXT,AAAA,HTTPS,CNAME,MX,SRV,A"),
-                FieldSpec("dnsTcp", "DNS over TCP", FieldKind.CHOICE,
-                    choices = listOf("auto", "on", "only", "off"), default = "auto"),
-                FieldSpec("mode", "Mode", hint = "nin", default = "nin", section = "Engine"),
-                FieldSpec("mtu", "MTU", FieldKind.NUMBER, hint = "110", default = "110"),
-                FieldSpec("version", "Config version (v)", FieldKind.NUMBER, hint = "1", default = "1"),
-                FieldSpec("tag", "Config tag", hint = "tirexnet", default = "tirexnet"),
-                FieldSpec("quota", "Quota (bytes, 0 = unlimited)", FieldKind.NUMBER, hint = "0", default = "0",
-                    section = "Account"),
-                FieldSpec("expiry", "Expiry (unix time, 0 = none)", FieldKind.NUMBER, hint = "0", default = "0")
-            )
+            ManualProtocol.SOAR_LINK -> whiteDnsFields("soar")
+            ManualProtocol.TIREXNET_DNS -> tirexNetDnsFields()
             ManualProtocol.MASTERDNS -> listOf(
-                name,
+                FieldSpec("__format", "Profile format", FieldKind.CHOICE, section = "Profile",
+                    choices = listOf("flat", "whitedns"), default = "flat",
+                    hint = "flat = TIREXNET wrapper, whitedns = whitedns.profile link"),
+                name.copy(showWhen = { it["__format"] != "whitedns" }),
                 FieldSpec("domains", "Tunnel domains", FieldKind.MULTILINE, required = true, section = "Server",
                     hint = "One domain per line; must match the MasterDNS server"),
                 FieldSpec("encryption", "Data encryption", FieldKind.CHOICE,
@@ -331,7 +287,7 @@ object ManualProfile {
                 FieldSpec("mtu", "MTU", FieldKind.NUMBER, hint = "576-9000", default = "1280"),
                 FieldSpec("logLevel", "Log level", FieldKind.CHOICE,
                     choices = listOf("ERROR", "WARN", "INFO", "DEBUG"), default = "WARN")
-            )
+            ) + whiteDnsFields("masterdns") { it["__format"] == "whitedns" }
             ManualProtocol.MHRV -> listOf(
                 name,
                 FieldSpec("mode", "MHRV mode", FieldKind.CHOICE, section = "Server",
@@ -369,7 +325,10 @@ object ManualProfile {
                     hint = "18000", default = "18000", section = "Performance")
             )
             ManualProtocol.COTTENDNS -> listOf(
-                name,
+                FieldSpec("__format", "Profile format", FieldKind.CHOICE, section = "Profile",
+                    choices = listOf("flat", "whitedns"), default = "flat",
+                    hint = "flat = TIREXNET wrapper, whitedns = whitedns.profile link"),
+                name.copy(showWhen = { it["__format"] != "whitedns" }),
                 FieldSpec("domains", "Tunnel domains", FieldKind.MULTILINE, required = true, section = "Server",
                     hint = "One domain per line; must match the CottenDNS server"),
                 FieldSpec("encryption", "Data encryption (legacy mode)", FieldKind.CHOICE,
@@ -385,7 +344,7 @@ object ManualProfile {
                     choices = listOf("speed", "survival", "tcp-survival", "low-bandwidth"), default = "speed"),
                 FieldSpec("listenPort", "Local SOCKS5 port", FieldKind.NUMBER, required = true,
                     hint = "18000", default = "18000")
-            )
+            ) + whiteDnsFields("cottendns") { it["__format"] == "whitedns" }
             ManualProtocol.DNS_CHANGER -> listOf(
                 name,
                 FieldSpec("ipv4Primary", "IPv4 Primary", hint = "1.1.1.1", default = "1.1.1.1", section = "DNS servers"),
@@ -409,8 +368,99 @@ object ManualProfile {
                     hint = "vless:// / trojan:// / vmess:// link or Xray JSON the relay wraps")
             )
         }
+        // Flat Cotten/MasterDNS fields hide when the whitedns.profile form
+        // is selected (and vice versa via their own showWhen).
+        if (p == ManualProtocol.COTTENDNS || p == ManualProtocol.MASTERDNS) {
+            return result.map { f ->
+                when {
+                    f.key == "__format" -> f
+                    // whitedns fields already carry their own showWhen
+                    f.showWhen != null && f.section in setOf("Profile", "Server", "DNS", "Profile format", "Soar settings") && f.key in WHITEDNS_KEYS -> f
+                    f.showWhen != null -> {
+                        val inner = f.showWhen
+                        f.copy(showWhen = { it["__format"] != "whitedns" && inner.invoke(it) })
+                    }
+                    else -> f.copy(showWhen = { it["__format"] != "whitedns" })
+                }
+            }
+        }
+        return result
     }
 
+    private val WHITEDNS_KEYS = setOf(
+        "name", "profileId", "domain", "engine", "encryptionMethod",
+        "encryptionKey", "resolvers", "country", "schema", "version"
+    )
+
+    /** WhiteDNS-family form fields (soar/cotten/master whitedns.profile). */
+    private fun whiteDnsFields(
+        scheme: String,
+        showWhen: ((Map<String, String>) -> Boolean)? = null
+    ): List<FieldSpec> = WhiteDnsProfiles.fieldSpecs(scheme).map { s ->
+        FieldSpec(
+            key = s.key, label = s.label,
+            kind = when (s.kind) {
+                "secret" -> FieldKind.SECRET
+                "number" -> FieldKind.NUMBER
+                "multiline" -> FieldKind.MULTILINE
+                "choice" -> FieldKind.CHOICE
+                "multi_choice" -> FieldKind.MULTI_CHOICE
+                else -> FieldKind.TEXT
+            },
+            required = s.required,
+            hint = when (s.key) {
+                "domain" -> "Tunnel domain from the profile"
+                "publicKey" -> "32-byte base64 key (standard or url-safe)"
+                "resolvers" -> "One resolver IP or IP:port per line"
+                "country" -> "IR (optional)"
+                else -> ""
+            },
+            choices = s.choices,
+            default = when (s.key) {
+                "resolvers" -> "1.1.1.1:53\n8.8.8.8:53"
+                "schema" -> "whitedns.profile"
+                "version" -> "1"
+                "encryptionMethod" -> if (scheme == "cottendns") "3" else "1"
+                "engine" -> scheme
+                else -> ""
+            },
+            showWhen = showWhen,
+            section = s.section
+        )
+    }
+
+    /** TirexNet DNS form fields from the dedicated settings model (v3). */
+    private fun tirexNetDnsFields(): List<FieldSpec> {
+        val defaults = TirexNetDnsSettings().toValues()
+        return TirexNetDnsSettings.fieldSpecs.map { s ->
+            FieldSpec(
+                key = s.key, label = s.label,
+                kind = when (s.kind) {
+                    "secret" -> FieldKind.SECRET
+                    "number" -> FieldKind.NUMBER
+                    "multiline" -> FieldKind.MULTILINE
+                    "choice" -> FieldKind.CHOICE
+                    "multi_choice" -> FieldKind.MULTI_CHOICE
+                    else -> FieldKind.TEXT
+                },
+                required = s.required,
+                hint = when (s.key) {
+                    "domain" -> "t.hrm.qzz.io"
+                    "pubkey" -> "base64url, 32-byte X25519 key from the panel"
+                    "token" -> "Token from the TirexNet DNS panel (never share it)"
+                    "resolvers" -> "One resolver IP per line"
+                    "queryTypes" -> "Tap to toggle; number = rotation order"
+                    else -> ""
+                },
+                choices = s.choices,
+                default = when (s.key) {
+                    "name", "domain", "pubkey", "token" -> ""
+                    else -> defaults[s.key].orEmpty()
+                },
+                section = s.section
+            )
+        }
+    }
     fun build(p: ManualProtocol, values: Map<String, String>): ManualOutcome {
         val v = values.mapValues { it.value.trim() }
         for (f in fields(p)) {
@@ -458,20 +508,10 @@ object ManualProfile {
             ManualProtocol.VMESS -> {
                 val uuid = v["uuid"].orEmpty()
                 if (!UUID_RE.matches(uuid)) return ManualOutcome.Invalid("uuid", "UUID format is not valid.")
-                val json = PreservedFields.jsonExtras(v, "json.")
-                json.put("v", v["version"].orEmpty().ifBlank { "2" })
-                    .put("ps", name).put("add", address).put("port", port.toString())
-                    .put("id", uuid).put("aid", v["aid"].orEmpty().ifBlank { "0" })
-                    .put("scy", v["cipher"] ?: "auto")
-                    .put("net", v["network"] ?: "tcp")
-                    .put("type", v["headerType"].orEmpty().ifBlank { "none" })
-                    .put("host", v["hostHeader"].orEmpty()).put("path", v["path"].orEmpty())
-                    .put("tls", if (v["security"] == "tls") "tls" else "")
-                    .put("sni", v["sni"].orEmpty())
-                if (v["fp"].orEmpty().isNotBlank()) json.put("fp", v["fp"])
-                if (v["alpn"].orEmpty().isNotBlank()) json.put("alpn", v["alpn"])
-                val b64 = Base64.encodeToString(json.toString().toByteArray(StandardCharsets.UTF_8), Base64.NO_WRAP)
-                ManualOutcome.Ok("vmess://$b64", name)
+                // Standard base64-JSON rebuild; unknown fields preserved.
+                val preserved = PreservedFields.parse(v)
+                    .filter { it.first.startsWith("json.") }
+                ManualOutcome.Ok(VmessProfiles.rebuild(v, preserved), name)
             }
             ManualProtocol.SHADOWSOCKS -> {
                 val userInfo = "${v["method"].orEmpty()}:${v["password"].orEmpty()}"
@@ -519,6 +559,7 @@ object ManualProfile {
     // ------------------------------------------------------------------ DNS tunnels
 
     private fun buildMasterDns(v: Map<String, String>, name: String): ManualOutcome {
+        if (v["__format"] == "whitedns") return buildWhiteDns("masterdns", v, name)
         val domains = v["domains"].orEmpty().split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (domains.isEmpty() || domains.any { !isValidHost(it) || it.contains(':') || it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }) {
             return ManualOutcome.Invalid("domains", "Enter tunnel domain names supplied by your MasterDNS server, not resolver IP addresses.")
@@ -606,6 +647,7 @@ LOG_TO_FILE = true
     }
 
     private fun buildCottenDns(v: Map<String, String>, name: String): ManualOutcome {
+        if (v["__format"] == "whitedns") return buildWhiteDns("cottendns", v, name)
         val domains = v["domains"].orEmpty().split(',', '\n', ';').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         if (domains.isEmpty() || domains.any { !isValidHost(it) || it.contains(':') || it.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) }) {
             return ManualOutcome.Invalid("domains", "Enter tunnel domain names supplied by your CottenDNS server, not resolver IP addresses.")
@@ -657,49 +699,79 @@ TUNNEL_MODE = "$mode"
 
     private fun tomlEscape(value: String): String = value.replace("\\", "\\\\").replace("\"", "\\\"")
 
+    /**
+     * Rebuild a whitedns.profile link (soar/cotten/master) from form values.
+     * Unknown nested fields ride in PreservedFields (root./profile./server./
+     * soarSettings. paths, legacy json.* paths converted) and go back exactly.
+     */
+    private fun buildWhiteDns(scheme: String, v: Map<String, String>, name: String): ManualOutcome {
+        val values = LinkedHashMap(v)
+        if (name.isNotBlank()) values["name"] = name
+        // Legacy flat soar setting keys (old builder) become soarSettings.
+        for (legacy in listOf("dnsTransport", "resolverMode", "keepAlive", "tcpListenPort",
+            "dnsPayloadSize", "soarDiscovery", "soarTcpMode", "soarDiscoveryList",
+            "soarDiscoveryCustom")) {
+            val value = values.remove(legacy)
+            if (!value.isNullOrBlank() && values["soar.$legacy"].isNullOrBlank()) {
+                values["soar.$legacy"] = value
+            }
+        }
+        val preserved = PreservedFields.parse(v).mapNotNull { (k, value) ->
+            when {
+                k.startsWith("root.") || k.startsWith("profile.") ||
+                    k.startsWith("server.") || k.startsWith("soarSettings.") -> k to value
+                k.startsWith("json.root.") -> "root." + k.removePrefix("json.root.") to value
+                k.startsWith("json.profile.") -> "profile." + k.removePrefix("json.profile.") to value
+                k.startsWith("json.server.") -> "server." + k.removePrefix("json.server.") to value
+                k.startsWith("json.settings.") -> "soarSettings." + k.removePrefix("json.settings.") to value
+                else -> null
+            }
+        }
+        val raw = WhiteDnsProfiles.rebuild(scheme, values, preserved)
+        val decoded = WhiteDnsProfiles.decode(raw)
+            ?: return ManualOutcome.Invalid("domain", "The generated ${WhiteDnsProfiles.label(scheme)} profile could not be read back. Check the fields.")
+        if (decoded.errors.isNotEmpty()) {
+            val message = decoded.errors.first()
+            val key = when {
+                message.contains("domain", true) -> "domain"
+                message.contains("public key", true) -> "publicKey"
+                message.contains("encryption key", true) -> "encryptionKey"
+                message.contains("encryption method", true) -> "encryptionMethod"
+                message.contains("resolver", true) -> "resolvers"
+                else -> "name"
+            }
+            return ManualOutcome.Invalid(key, message)
+        }
+        return ManualOutcome.Ok(raw, decoded.name)
+    }
+
     private fun buildTirexNetDns(v: Map<String, String>, name: String): ManualOutcome {
-        val domain = v["domain"].orEmpty().trim().trim('.')
-        if (!isValidHost(domain) || domain.contains(':')) {
-            return ManualOutcome.Invalid("domain", "Enter the tunnel domain from the TirexNet DNS panel, e.g. t.hrm.qzz.io.")
+        val settings = TirexNetDnsSettings.fromValues(v)
+        val errors = settings.validate()
+        if (errors.isNotEmpty()) {
+            val (key, message) = errors.entries.first()
+            return ManualOutcome.Invalid(key, message)
         }
-        val pubkey = v["pubkey"].orEmpty()
-        val pubkeyBytes = runCatching {
-            val padded = pubkey + "=".repeat((4 - pubkey.length % 4) % 4)
-            Base64.decode(padded, Base64.URL_SAFE or Base64.NO_WRAP)
-        }.getOrNull()
-        if (pubkeyBytes == null || pubkeyBytes.size != 32) {
-            return ManualOutcome.Invalid("pubkey", "Server public key must be the base64url 32-byte X25519 key from the panel.")
-        }
-        val token = v["token"].orEmpty()
-        if (token.isBlank()) return ManualOutcome.Invalid("token", "Enter the user token from the TirexNet DNS panel.")
-        val tag = v["tag"].orEmpty().ifBlank { "tirexnet" }
-        if (tag != "tirexnet") return ManualOutcome.Invalid("tag", "Config tag must be \"tirexnet\" or the engine will reject the profile.")
-        val version = v["version"].orEmpty().ifBlank { "1" }.toIntOrNull()
-            ?: return ManualOutcome.Invalid("version", "Config version must be a number.")
-        val mtu = v["mtu"].orEmpty().ifBlank { "110" }.toIntOrNull()
-        if (mtu == null || mtu !in 50..4096) return ManualOutcome.Invalid("mtu", "MTU must be between 50 and 4096.")
-        val dnsTcp = v["dnsTcp"].orEmpty().ifBlank { "auto" }
-        if (dnsTcp !in setOf("auto", "on", "only", "off")) {
-            return ManualOutcome.Invalid("dnsTcp", "Choose auto, on, only or off.")
-        }
-        val resolvers = v["resolvers"].orEmpty().split('\n', ',', ';').map { it.trim() }.filter { it.isNotEmpty() }
-        if (resolvers.isEmpty()) return ManualOutcome.Invalid("resolvers", "Add at least one DNS resolver.")
-        val queryTypes = v["queryTypes"].orEmpty().split(',', '\n', ';', ' ')
-            .map { it.trim().uppercase() }.filter { it.isNotEmpty() }
-            .ifEmpty { listOf("TXT", "AAAA", "HTTPS", "CNAME", "MX", "SRV", "A") }
-        val quota = v["quota"].orEmpty().ifBlank { "0" }.toLongOrNull()
-            ?: return ManualOutcome.Invalid("quota", "Quota must be a number of bytes (0 = unlimited).")
-        val expiry = v["expiry"].orEmpty().ifBlank { "0" }.toLongOrNull()
-            ?: return ManualOutcome.Invalid("expiry", "Expiry must be a unix timestamp (0 = none).")
-        val profileName = name.ifBlank { "TirexNet DNS" }
+        val profileName = name.ifBlank { settings.name }
         val json = PreservedFields.jsonExtras(v, "json.")
-        json.put("v", version).put("tag", tag).put("name", profileName).put("domain", domain)
-            .put("pubkey", pubkey).put("token", token)
-            .put("resolvers", JSONArray(resolvers))
-            .put("query_types", JSONArray(queryTypes))
-            .put("mtu", mtu).put("dns_tcp", dnsTcp)
-            .put("mode", v["mode"].orEmpty().ifBlank { "nin" })
-            .put("quota", quota).put("expiry", expiry)
+        json.put("v", settings.version).put("tag", settings.tag).put("name", profileName)
+            .put("domain", settings.domain)
+            .put("pubkey", settings.pubkey).put("token", settings.token)
+            .put("resolvers", JSONArray(settings.resolvers))
+            .put("query_types", JSONArray(settings.queryTypes))
+            .put("mtu", settings.mtu).put("mtu_min", settings.mtuMin)
+            .put("mtu_max", settings.mtuMax).put("mtu_mode", settings.mtuMode)
+            .put("parallel", settings.parallel).put("hedge_ms", settings.hedgeMs)
+            .put("fec", settings.fec).put("keepalive_ms", settings.keepaliveMs)
+            .put("dns_tcp", settings.dnsTcp)
+            .put("mode", settings.mode).put("resolver_mode", settings.resolverMode)
+            .put("doh", JSONArray(settings.doh)).put("dot", JSONArray(settings.dot))
+            .put("compression", settings.compression)
+            .put("case_randomize", settings.caseRandomize)
+            .put("discovery", settings.discovery)
+            .put("resume_grace_ms", settings.resumeGraceMs)
+            .put("queue_kb", settings.queueKb)
+            .put("quota", settings.quota).put("expiry", settings.expiry)
         val encoded = Base64.encodeToString(json.toString().toByteArray(StandardCharsets.UTF_8),
             Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
         val raw = "tirexnet://$encoded#tirexnet"
@@ -709,46 +781,8 @@ TUNNEL_MODE = "$mode"
         return ManualOutcome.Ok(raw, profileName)
     }
 
-    private fun buildSoarLink(v: Map<String, String>, name: String): ManualOutcome {
-        val domain = v["domain"].orEmpty().trim().trim('.')
-        if (!isValidHost(domain) || domain.contains(':')) {
-            return ManualOutcome.Invalid("domain", "Enter the tunnel domain configured on the Soar server.")
-        }
-        val key = v["publicKey"].orEmpty()
-        if (!Regex("^[A-Za-z0-9+/]{43}=$").matches(key) &&
-            runCatching { Base64.decode(key, Base64.NO_WRAP).size != 32 }.getOrDefault(true)) {
-            return ManualOutcome.Invalid("publicKey", "Soar public key must be a 32-byte base64 key.")
-        }
-        val resolvers = v["resolvers"].orEmpty().split('\n', ',', ';').map { it.trim() }.filter { it.isNotEmpty() }
-        if (resolvers.isEmpty()) return ManualOutcome.Invalid("resolvers", "Add at least one DNS resolver.")
-        val profileName = name.ifBlank { domain }
-        val settings = PreservedFields.jsonExtras(v, "json.settings.")
-        settings.put("dnsTransport", v["dnsTransport"].orEmpty().ifBlank { "udp" })
-            .put("resolverMode", v["resolverMode"].orEmpty().ifBlank { "roundrobin" })
-            .put("keepAlive", v["keepAlive"].orEmpty().ifBlank { "5000" })
-            .put("tcpListenPort", v["tcpListenPort"].orEmpty().ifBlank { "1080" })
-            .put("dnsPayloadSize", v["dnsPayloadSize"].orEmpty().ifBlank { "0" })
-            .put("soarDiscovery", if (v["soarDiscovery"] == "on") "1" else "0")
-            .put("soarTcpMode", v["soarTcpMode"].orEmpty().ifBlank { "auto" })
-            .put("soarDiscoveryList", v["soarDiscoveryList"].orEmpty().ifBlank { "soar" })
-            .put("soarDiscoveryCustom", v["soarDiscoveryCustom"].orEmpty())
-        val server = PreservedFields.jsonExtras(v, "json.server.")
-        server.put("domain", domain).put("public_key", key)
-        val profile = PreservedFields.jsonExtras(v, "json.profile.")
-        profile.put("name", profileName).put("server", server)
-            .put("resolvers", JSONArray(resolvers))
-            .put("country", v["country"].orEmpty().uppercase())
-            .put("soarSettings", settings)
-        val root = PreservedFields.jsonExtras(v, "json.root.")
-        root.put("schema", "whitedns.profile").put("version", 1).put("profile", profile)
-        val encoded = Base64.encodeToString(root.toString().toByteArray(StandardCharsets.UTF_8),
-            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
-        val raw = "soar://$encoded"
-        if (SoarProfile.parse(raw) !is SoarProfile.Result.Ok) {
-            return ManualOutcome.Invalid("domain", "The generated Soar profile was rejected. Check domain, key and resolvers.")
-        }
-        return ManualOutcome.Ok(raw, profileName)
-    }
+    private fun buildSoarLink(v: Map<String, String>, name: String): ManualOutcome =
+        buildWhiteDns("soar", v, name)
 
     // ------------------------------------------------------------------ other formats
 

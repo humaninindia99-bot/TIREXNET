@@ -17,7 +17,16 @@ object MasterDnsEngine {
         val current = process
         if (current != null && current.isAlive) return null
 
-        val profile = MasterDnsProfiles.decode(rawProfile)
+        // whitedns.profile form converts to the flat native wrapper here;
+        // the stored profile stays the original link.
+        val nativeRaw = if (WhiteDnsProfiles.isWhiteDnsProfile(rawProfile)) {
+            val decoded = WhiteDnsProfiles.decode(rawProfile)
+                ?: return "MasterDNS profile is invalid. Check its tunnel domains, encryption key and resolvers."
+            val error = StringBuilder()
+            WhiteDnsProfiles.toNativeRaw(decoded, error)
+                ?: return error.toString().ifBlank { "MasterDNS profile could not be converted for the bundled engine." }
+        } else rawProfile
+        val profile = MasterDnsProfiles.decode(nativeRaw)
             ?: return "MasterDNS profile is invalid. Check its tunnel domains, encryption key and resolvers."
         val profileSettings = ProfileSettingsStore(context).get(rawProfile)
         val customResolvers = (listOf(profileSettings.selectedResolver) + profileSettings.dnsResolvers)

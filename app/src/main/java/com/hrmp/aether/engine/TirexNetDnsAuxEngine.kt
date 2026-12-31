@@ -32,6 +32,13 @@ object TirexNetDnsAuxEngine {
         }
     }
 
+    /** Truthful engine status for the settings/status UI, or null when idle. */
+    fun status(): TirexNetDnsEngine.EngineStatus? = engine?.status()
+
+    /** Hijack-aware resolver scan for a profile (does not connect). */
+    fun scan(rawProfile: String): List<TirexNetDnsEngine.ScanResult> =
+        TirexNetDnsEngine(rawProfile.trim()).use { it.scanResolvers() }
+
     @Synchronized
     fun stop() {
         val current = engine

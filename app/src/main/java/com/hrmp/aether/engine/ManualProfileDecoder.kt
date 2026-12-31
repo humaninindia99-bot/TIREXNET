@@ -38,11 +38,12 @@ object ManualProfileDecoder {
         // It is unwrapped by the import flow; never decode it as TirexNet DNS.
         if (raw.startsWith("tirexnet://share/", true)) return null
         return runCatching {
+            val isEnc = raw.startsWith("slipnet-enc://", true)
             val normalized = when {
-                raw.startsWith("slipnet-enc://", true) -> decryptAndUnlockSlipNetEnc(raw) ?: raw
+                isEnc -> decryptAndUnlockSlipNetEnc(raw) ?: raw
                 else -> raw
             }
-            when {
+            val decoded = when {
                 normalized.startsWith("vless://", true) -> decodeUri(normalized, ManualProtocol.VLESS)
                 normalized.startsWith("trojan://", true) -> decodeUri(normalized, ManualProtocol.TROJAN)
                 normalized.startsWith("vmess://", true) -> decodeVmess(normalized)
@@ -63,6 +64,17 @@ object ManualProfileDecoder {
                 isOpenVpn(normalized) -> decodeOpenVpn(normalized)
                 else -> null
             }
+            if (isEnc && decoded != null && normalized != raw) {
+                val header = SlipNetSegments.encHeader(raw)
+                val headerNote = if (header != null)
+                    " slipnet-enc header: version ${header.version}, nonce ${header.nonceBytes}B, " +
+                        "ciphertext ${header.cipherBytes}B."
+                else ""
+                decoded.copy(note = (decoded.note +
+                    " Decrypted slipnet-enc profile: every segment is shown, editable and " +
+                    "unlocked (no lock concept in TIREXNET); saving writes a plain slipnet:// link." +
+                    headerNote).trim())
+            } else decoded
         }.getOrNull()
     }
 
@@ -130,24 +142,19 @@ object ManualProfileDecoder {
     }
 
     private fun decodeVmess(raw: String): Decoded {
-        val encoded = raw.substringAfter("vmess://").substringBefore('#')
-        val bytes = Base64.decode(encoded, Base64.DEFAULT or Base64.URL_SAFE or Base64.NO_WRAP)
-        val obj = JSONObject(String(bytes, Charsets.UTF_8))
-        val values = linkedMapOf(
-            "name" to obj.optString("ps").ifBlank { ProfileParser.fragmentName(raw) },
-            "address" to obj.optString("add"), "port" to obj.optString("port"),
-            "uuid" to obj.optString("id"), "aid" to obj.optString("aid", "0"),
-            "cipher" to obj.optString("scy", "auto"), "version" to obj.optString("v", "2"),
-            "network" to obj.optString("net", "tcp"), "headerType" to obj.optString("type", "none"),
-            "path" to obj.optString("path"), "hostHeader" to obj.optString("host"),
-            "security" to if (obj.optString("tls") == "tls") "tls" else "none",
-            "sni" to obj.optString("sni"), "fp" to obj.optString("fp"), "alpn" to obj.optString("alpn")
-        )
-        val known = setOf("v", "ps", "add", "port", "id", "aid", "scy", "net", "type",
-            "host", "path", "tls", "sni", "fp", "alpn")
-        val preserved = obj.keys().asSequence().filter { it !in known }
-            .map { "json.$it" to PreservedFields.jsonRaw(obj.opt(it)) }.toList()
-        return finish(ManualProtocol.VMESS, values, preserved)
+        // Standard base64-JSON (any alphabet/padding) and URL-style links.
+        val vmess = VmessProfiles.decode(raw)
+            ?: return Decoded(ManualProtocol.VMESS, emptyMap(), true,
+                "This VMess link could not be decoded (damaged Base64 or JSON).")
+        val values = LinkedHashMap(vmess.values)
+        val note = when {
+            vmess.errors.isNotEmpty() -> vmess.errors.joinToString(" ")
+            vmess.form == "url" -> "URL-style VMess link; saving writes the standard VMess form."
+            else -> ""
+        }
+        val decoded = finish(ManualProtocol.VMESS, values, vmess.preserved)
+        return if (note.isBlank()) decoded
+        else decoded.copy(note = (decoded.note + " " + note).trim())
     }
 
     private fun decodeShadowsocks(raw: String): Decoded {
@@ -367,23 +374,46 @@ object ManualProfileDecoder {
             if (arr == null || arr.length() == 0) return fallback.joinToString("\n")
             return (0 until arr.length()).joinToString("\n") { arr.optString(it) }
         }
+        fun boolText(key: String, default: Boolean): String =
+            if (obj.has(key)) obj.optBoolean(key, default).toString() else default.toString()
         val values = linkedMapOf(
             "name" to cfg.name,
             "domain" to cfg.domain,
             "pubkey" to obj.optString("pubkey"),
             "token" to cfg.token,
             "resolvers" to strList("resolvers", cfg.resolvers),
-            "queryTypes" to strList("query_types", cfg.queryTypes).replace("\n", ","),
+            "queryTypes" to QueryTypes.serialize(
+                QueryTypes.parse(strList("query_types", cfg.queryTypes))),
             "mtu" to cfg.mtu.toString(),
+            "mtuMin" to obj.optInt("mtu_min", 70).toString(),
+            "mtuMax" to obj.optInt("mtu_max", 180).toString(),
+            "mtuMode" to obj.optString("mtu_mode", "auto").ifBlank { "auto" },
+            "parallel" to obj.optInt("parallel", 2).toString(),
+            "hedgeMs" to obj.optInt("hedge_ms", 350).toString(),
+            "fec" to obj.optInt("fec", 4).toString(),
+            "keepaliveMs" to obj.optLong("keepalive_ms", 15_000).toString(),
             "dnsTcp" to cfg.dnsTcp,
             "mode" to cfg.mode,
+            "resolverMode" to obj.optString("resolver_mode", "mixed").ifBlank { "mixed" },
+            "doh" to if (obj.has("doh")) strList("doh", emptyList())
+                else "https://cloudflare-dns.com/dns-query\nhttps://dns.google/dns-query",
+            "dot" to if (obj.has("dot")) strList("dot", emptyList())
+                else "dns.google:853\none.one.one.one:853",
+            "compression" to boolText("compression", true),
+            "caseRandomize" to boolText("case_randomize", false),
+            "discovery" to boolText("discovery", false),
+            "resumeGraceMs" to obj.optLong("resume_grace_ms", 20_000).toString(),
+            "queueKb" to obj.optInt("queue_kb", 512).toString(),
             "version" to cfg.version.toString(),
             "tag" to obj.optString("tag", "tirexnet"),
             "quota" to cfg.quota.toString(),
             "expiry" to cfg.expiry.toString()
         )
         val known = setOf("v", "tag", "name", "domain", "pubkey", "token", "resolvers",
-            "query_types", "mtu", "dns_tcp", "mode", "quota", "expiry")
+            "query_types", "mtu", "mtu_min", "mtu_max", "mtu_mode", "parallel",
+            "hedge_ms", "fec", "keepalive_ms", "dns_tcp", "transport", "mode",
+            "resolver_mode", "doh", "dot", "compression", "case_randomize",
+            "discovery", "resume_grace_ms", "queue_kb", "quota", "expiry")
         val preserved = obj.keys().asSequence().filter { it !in known }
             .map { "json.$it" to PreservedFields.jsonRaw(obj.opt(it)) }.toList()
         return finish(ManualProtocol.TIREXNET_DNS, values, preserved)
@@ -395,7 +425,23 @@ object ManualProfileDecoder {
         return obj.optString(key)
     }
 
+    /** whitedns.profile form: every nested field editable, unknown preserved. */
+    private fun decodeWhiteDns(raw: String, protocol: ManualProtocol): Decoded? {
+        val white = WhiteDnsProfiles.decode(raw) ?: return null
+        val values = LinkedHashMap(white.values)
+        values["__format"] = "whitedns"
+        values["__scheme"] = white.scheme
+        val decoded = finish(protocol, values, white.preserved)
+        val note = if (white.errors.isEmpty()) ""
+            else white.errors.joinToString(" ")
+        return if (note.isBlank()) decoded
+        else decoded.copy(note = (decoded.note + " " + note).trim())
+    }
+
     private fun decodeMasterDns(raw: String): Decoded {
+        if (WhiteDnsProfiles.isWhiteDnsProfile(raw)) {
+            decodeWhiteDns(raw, ManualProtocol.MASTERDNS)?.let { return it }
+        }
         val obj = decodeWrapper(raw, "masterdns://")
             ?: throw IllegalArgumentException("Invalid MasterDNS payload")
         val values = linkedMapOf(
@@ -463,6 +509,9 @@ object ManualProfileDecoder {
     }
 
     private fun decodeCottenDns(raw: String): Decoded {
+        if (WhiteDnsProfiles.isWhiteDnsProfile(raw)) {
+            decodeWhiteDns(raw, ManualProtocol.COTTENDNS)?.let { return it }
+        }
         val wrapper = decodeWrapper(raw, "cottendns://")
             ?: return Decoded(ManualProtocol.COTTENDNS, emptyMap(), true, "CottenDNS payload is invalid.")
         val config = wrapper.optString("client_config")
@@ -557,63 +606,35 @@ object ManualProfileDecoder {
     }
 
     private fun decodeSoarLink(raw: String): Decoded? {
+        // whitedns.profile form: all soarSettings keys are editable fields.
+        WhiteDnsProfiles.decode(raw)?.let { white ->
+            val values = LinkedHashMap(white.values)
+            values["__format"] = "whitedns"
+            values["__scheme"] = "soar"
+            val decoded = finish(ManualProtocol.SOAR_LINK, values, white.preserved)
+            val note = if (white.errors.isEmpty()) "" else white.errors.joinToString(" ")
+            return if (note.isBlank()) decoded
+            else decoded.copy(note = (decoded.note + " " + note).trim())
+        }
+        // Legacy URL form soar://domain?pk=...&resolvers=...#name
         val parsed = SoarProfile.parse(raw)
         if (parsed !is SoarProfile.Result.Ok) return null
         val p = parsed.data
-        val settings = p.settings
         val values = linkedMapOf(
             "name" to p.name,
+            "profileId" to "",
+            "engine" to "soar",
+            "schema" to "whitedns.profile",
+            "version" to "1",
             "domain" to p.domain,
             "publicKey" to p.publicKey,
             "resolvers" to p.resolvers.joinToString("\n"),
             "country" to p.country,
-            "dnsTransport" to settings["dnsTransport"].orEmpty().ifBlank { "udp" },
-            "resolverMode" to settings["resolverMode"].orEmpty().ifBlank { "roundrobin" },
-            "keepAlive" to settings["keepAlive"].orEmpty().ifBlank { "5000" },
-            "tcpListenPort" to settings["tcpListenPort"].orEmpty().ifBlank { "1080" },
-            "dnsPayloadSize" to settings["dnsPayloadSize"].orEmpty().ifBlank { "0" },
-            "soarDiscovery" to if (settings["soarDiscovery"] in setOf("1", "on", "true")) "on" else "off",
-            "soarTcpMode" to settings["soarTcpMode"].orEmpty().ifBlank { "auto" },
-            "soarDiscoveryList" to settings["soarDiscoveryList"].orEmpty().ifBlank { "soar" },
-            "soarDiscoveryCustom" to settings["soarDiscoveryCustom"].orEmpty()
+            "__format" to "whitedns",
+            "__scheme" to "soar"
         )
-        // Unknown keys at every level of the whitedns.profile document.
-        val preserved = ArrayList<Pair<String, String>>()
-        val knownSettings = setOf("dnsTransport", "resolverMode", "keepAlive", "tcpListenPort",
-            "dnsPayloadSize", "soarDiscovery", "soarTcpMode", "soarDiscoveryList",
-            "soarDiscoveryCustom", "country")
-        for ((k, v) in settings) {
-            if (k !in knownSettings) preserved.add("json.settings.$k" to PreservedFields.jsonRaw(v))
-        }
-        val body = raw.substringAfter("soar://").substringBefore('#').substringBefore('?')
-        val root = runCatching {
-            val t = body.replace('-', '+').replace('_', '/')
-            val padded = t + "=".repeat((4 - t.length % 4) % 4)
-            JSONObject(String(Base64.decode(padded, Base64.DEFAULT), Charsets.UTF_8))
-        }.getOrNull()
-        if (root != null) {
-            root.keys().asSequence().filter { it !in setOf("schema", "version", "profile") }
-                .forEach { preserved.add("json.root.$it" to PreservedFields.jsonRaw(root.opt(it))) }
-            val profile = root.optJSONObject("profile")
-            profile?.keys()?.asSequence()
-                ?.filter { it !in setOf("name", "server", "resolvers", "country", "soarSettings") }
-                ?.forEach { preserved.add("json.profile.$it" to PreservedFields.jsonRaw(profile.opt(it))) }
-            val server = profile?.optJSONObject("server")
-            server?.keys()?.asSequence()?.filter { it !in setOf("domain", "public_key") }
-                ?.forEach { preserved.add("json.server.$it" to PreservedFields.jsonRaw(server.opt(it))) }
-        } else {
-            // URL form: unknown query parameters are preserved as settings.
-            val query = raw.substringBefore('#').substringAfter('?', "")
-            for (pair in query.split('&')) {
-                if (!pair.contains('=')) continue
-                val key = percent(pair.substringBefore('=')).lowercase()
-                if (key !in setOf("pk", "resolvers", "country")) {
-                    preserved.add("json.settings.$key" to
-                        PreservedFields.jsonRaw(percent(pair.substringAfter('='))))
-                }
-            }
-        }
-        return finish(ManualProtocol.SOAR_LINK, values, preserved)
+        for ((k, v) in p.settings) values["soar.$k"] = v
+        return finish(ManualProtocol.SOAR_LINK, values, emptyList())
     }
 
     // ------------------------------------------------------------------ SlipNet
@@ -633,7 +654,11 @@ object ManualProfileDecoder {
             }.getOrNull()
             ?: return Decoded(ManualProtocol.SLIPNET_SS, emptyMap(), true,
                 "SlipNet payload is not valid Base64.")
-        val split = String(bytes, Charsets.UTF_8).split('|')
+        // No lock concept: owner lock / hidden resolver / sharing restriction
+        // segments are cleared on decode, every segment stays editable.
+        val unlocked = SlipNetSegments.unlock(
+            SlipNetSegments.split(String(bytes, Charsets.UTF_8)))
+        val split = unlocked.map { it.value }
         val version = split.firstOrNull()?.toIntOrNull()
         if (version == null || version < 1 || split.size < 11) {
             return Decoded(ManualProtocol.SLIPNET_SS, emptyMap(), true,

@@ -18,7 +18,16 @@ object CottenDnsEngine {
     fun start(context: Context, rawProfile: String): String? {
         val current = process
         if (current != null && current.isAlive) return null
-        val profile = EngineProfiles.decodeCottenDns(rawProfile) ?: return "CottenDNS profile is invalid. Check the domain, encryption key and DNS resolvers."
+        // whitedns.profile form converts to the flat native wrapper here;
+        // the stored profile stays the original link.
+        val nativeRaw = if (WhiteDnsProfiles.isWhiteDnsProfile(rawProfile)) {
+            val decoded = WhiteDnsProfiles.decode(rawProfile)
+                ?: return "CottenDNS profile is invalid. Check the domain, encryption key and DNS resolvers."
+            val error = StringBuilder()
+            WhiteDnsProfiles.toNativeRaw(decoded, error)
+                ?: return error.toString().ifBlank { "CottenDNS profile could not be converted for the bundled engine." }
+        } else rawProfile
+        val profile = EngineProfiles.decodeCottenDns(nativeRaw) ?: return "CottenDNS profile is invalid. Check the domain, encryption key and DNS resolvers."
         val profileSettings = ProfileSettingsStore(context).get(rawProfile)
         val customResolvers = (listOf(profileSettings.selectedResolver) + profileSettings.dnsResolvers)
             .map { it.trim() }.filter { it.isNotEmpty() && EngineProfiles.isResolverEndpoint(it) }.distinct()

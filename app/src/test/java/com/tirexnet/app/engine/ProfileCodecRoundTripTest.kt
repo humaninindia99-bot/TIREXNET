@@ -332,7 +332,7 @@ class ProfileCodecRoundTripTest {
         val decoded = roundTrip(tirexNetDns())
         assertEquals("t.hrm.qzz.io", decoded.values["domain"])
         editEach(tirexNetDns(), mapOf("name" to "TirexNet edited", "mtu" to "120",
-            "dnsTcp" to "only", "mode" to "global", "quota" to "0",
+            "dnsTcp" to "tcp", "mode" to "global", "quota" to "0",
             "queryTypes" to "TXT,AAAA", "resolvers" to "8.8.8.8\n1.1.1.1"))
         // share links are wrappers, never DNS configs
         assertNull(ManualProfileDecoder.decode("tirexnet://share/v1/abc"))
@@ -351,7 +351,7 @@ class ProfileCodecRoundTripTest {
         editEach(mhrv(), mapOf("frontDomain" to "mail.google.com", "maxIpsToScan" to "30"))
         editEach(dnsChanger(), mapOf("ipv4Primary" to "8.8.8.8"))
         editEach(sniSpoof(), mapOf("fakeSni" to "mail.google.com", "connectPort" to "8443"))
-        editEach(soarLink(), mapOf("country" to "RU", "keepAlive" to "6000"))
+        editEach(soarLink(), mapOf("country" to "RU", "soar.keepAlive" to "6000"))
     }
 
     @Test fun slipNetAllModesRoundTrip() {
@@ -389,6 +389,119 @@ class ProfileCodecRoundTripTest {
         val decoded = decode((out as ManualOutcome.Ok).raw)
         assertEquals("t.hrm.qzz.io", decoded.values["domain"])
         assertEquals("tirexnet", decoded.values["tag"])
+    }
+
+
+    // ------------------------------------------------ 2026-12-31 fix round
+
+    private fun whiteDns(scheme: String, engine: String): String {
+        val server = JSONObject().put("domain", "t.example.com")
+            .put("vendorServer", "keep-server")
+        if (scheme == "soar") {
+            server.put("public_key", wgKey)
+        } else {
+            server.put("encryption_key", "sample-key").put("encryption_method", 3)
+        }
+        val profile = JSONObject()
+            .put("id", "p1").put("name", "White $scheme").put("engine", engine)
+            .put("country", "IR")
+            .put("resolvers", JSONArray(listOf("1.1.1.1:53", "8.8.8.8:53")))
+            .put("vendorProfile", 7)
+            .put("server", server)
+            .put("soarSettings", JSONObject()
+                .put("transport", "udp").put("discovery", true)
+                .put("maxQName", 180).put("maxStreams", 32)
+                .put("futureKnob", 7))
+        val root = JSONObject().put("schema", "whitedns.profile").put("version", 1)
+            .put("vendorRoot", "keep-root").put("profile", profile)
+        return "$scheme://${b64Url(root)}"
+    }
+
+    @Test fun whiteDnsProfilesImportDecodeEditRoundTrip() {
+        for ((scheme, engine, configEngine) in listOf(
+            Triple("soar", "soar", ConfigEngine.SLIPNET),
+            Triple("cottendns", "cottendns", ConfigEngine.COTTENDNS),
+            Triple("masterdns", "masterdns", ConfigEngine.MASTERDNS)
+        )) {
+            val raw = whiteDns(scheme, engine)
+            assertEquals(scheme, configEngine, ConfigDetector.detect(raw))
+            assertEquals("White $scheme", ProfileParser.parse(raw).name)
+            val decoded = roundTrip(raw)
+            assertEquals("180", decoded.values["soar.maxQName"])
+            assertEquals("7", decoded.values["soar.futureKnob"])
+            editEach(raw, mapOf(
+                "name" to "White edited", "domain" to "other.example.com",
+                "country" to "RU", "soar.maxStreams" to "48"))
+            // Connect-path conversion for cotten/master produces flat native.
+            if (scheme != "soar") {
+                val white = WhiteDnsProfiles.decode(raw)!!
+                val native = WhiteDnsProfiles.toNativeRaw(white)
+                assertNotNull(native)
+                assertEquals(configEngine, ConfigDetector.detect(native!!))
+            }
+        }
+        // MasterDNS whitedns without resolvers still imports.
+        val noResolvers = whiteDns("masterdns", "masterdns")
+        assertEquals(ConfigEngine.MASTERDNS, ConfigDetector.detect(noResolvers))
+    }
+
+    @Test fun vmessUrlStyleAndTolerantBase64() {
+        val url = "vmess://$uuid@vm.example.com:8443?type=ws&security=tls" +
+            "&path=%2Fws&host=cdn.example.com&sni=s.example.com&vendor=1#My%20VM"
+        assertEquals(ConfigEngine.XRAY, ConfigDetector.detect(url))
+        assertEquals("My VM", ProfileParser.parse(url).name)
+        val decoded = decode(url)
+        assertEquals("vm.example.com", decoded.values["address"])
+        assertEquals("8443", decoded.values["port"])
+        val rebuilt = rebuild(decoded, mapOf("address" to "other.example.com"))
+        val again = decode(rebuilt)
+        assertEquals("other.example.com", again.values["address"])
+        assertEquals("My VM", again.values["name"])
+        assertTrue(PreservedFields.parse(again.values)
+            .any { it.first == "json.vendor" })
+    }
+
+    @Test fun slipNetEncLockedDecodesUnlockedAndEditable() {
+        val f = MutableList(92) { "" }
+        f[0] = "30"; f[1] = "soar"; f[2] = "Locked Slip"; f[3] = "t.example.com"
+        f[6] = "5000"; f[7] = "bbr"; f[8] = "1080"; f[9] = "127.0.0.1"
+        f[11] = wgKey; f[22] = "udp"; f[31] = "1"; f[32] = "hash"
+        f[36] = "1"; f[37] = "1.1.1.1:53:0"; f[60] = "roundrobin"
+        val plain = (f.joinToString("|") + "|").toByteArray(StandardCharsets.UTF_8)
+        val keyHex = "214F052025B2F949605A5429EC3D5FA80C2022C168AD946E68852D447214DBD3"
+        val key = ByteArray(32) { keyHex.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
+        val nonce = ByteArray(12) { 3 }
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,
+            javax.crypto.spec.SecretKeySpec(key, "AES"),
+            javax.crypto.spec.GCMParameterSpec(128, nonce))
+        val packed = byteArrayOf(1) + nonce + cipher.doFinal(plain)
+        val raw = "slipnet-enc://" + Base64.encodeToString(packed, Base64.NO_WRAP)
+        val decoded = decode(raw)
+        assertEquals("Locked Slip", decoded.values["name"])
+        // Hidden resolver became visible; no lock fields preserved.
+        assertTrue(decoded.values["resolvers"].orEmpty().contains("1.1.1.1"))
+        assertTrue(PreservedFields.parse(decoded.values)
+            .none { it.first in setOf("slip.31", "slip.32", "slip.36", "slip.37") })
+        val rebuilt = rebuild(decoded, mapOf("name" to "Unlocked Slip"))
+        assertTrue(rebuilt.startsWith("slipnet://"))
+        assertEquals("Unlocked Slip", decode(rebuilt).values["name"])
+    }
+
+    @Test fun tirexNetDnsQueryTypeSubsetAndV3Fields() {
+        val decoded = decode(tirexNetDns())
+        val rebuilt = rebuild(decoded, mapOf(
+            "queryTypes" to "NULL,SVCB,A", "dnsTcp" to "dot",
+            "parallel" to "6", "compression" to "false"))
+        val cfg = tirexnet.dns.TirexNetDnsEngine.parseUri(rebuilt)
+        assertEquals(listOf("NULL", "SVCB", "A"), cfg.queryTypes)
+        assertEquals("dot", cfg.dnsTcp)
+        assertEquals(6, cfg.parallel)
+        assertEquals(false, cfg.compression)
+        // Legacy transport spelling normalizes, defaults stay compatible.
+        val legacy = rebuild(decoded, mapOf("dnsTcp" to "only"))
+        assertEquals("tcp", tirexnet.dns.TirexNetDnsEngine.parseUri(legacy).dnsTcp)
+        assertTrue(tirexnet.dns.TirexNetDnsEngine.selfTest())
     }
 
     @Test fun qrImageDecode() {

@@ -60,14 +60,27 @@ object SoarProfile {
         val root = runCatching { JSONObject(json) }.getOrNull() ?: return Result.Invalid("The Soar profile data is damaged.")
         val schema = root.optString("schema")
         if (schema.isNotEmpty() && !schema.contains("profile", true)) return Result.Invalid("Unsupported Soar profile schema.")
-        val version = root.optInt("version", 1)
-        if (version != 1) return Result.Invalid("Unsupported Soar profile version $version.")
+        // Version is preserved by the decoder; newer versions still import.
         val p = root.optJSONObject("profile") ?: return Result.Invalid("The Soar profile has no \"profile\" section.")
         val server = p.optJSONObject("server") ?: return Result.Invalid("The Soar profile has no server section.")
         val domain = server.optString("domain").trim()
         val key = server.optString("public_key").trim()
         val resolvers = buildList {
-            p.optJSONArray("resolvers")?.let { a -> for (i in 0 until a.length()) a.optString(i).trim().takeIf { it.isNotEmpty() }?.let(::add) }
+            p.optJSONArray("resolvers")?.let { a ->
+                for (i in 0 until a.length()) {
+                    val item = a.opt(i)
+                    val text = when (item) {
+                        is org.json.JSONObject -> {
+                            val host = item.optString("host").ifBlank { item.optString("ip") }
+                                .ifBlank { item.optString("address") }.ifBlank { item.optString("server") }
+                            val port = item.optString("port")
+                            if (host.isBlank()) "" else if (port.isBlank()) host else "$host:$port"
+                        }
+                        else -> item?.toString().orEmpty()
+                    }.trim()
+                    text.takeIf { it.isNotEmpty() }?.let(::add)
+                }
+            }
         }
         val settings = LinkedHashMap<String, String>()
         p.optJSONObject("soarSettings")?.let { s -> s.keys().forEach { k -> settings[k] = s.opt(k).toString() } }
@@ -91,8 +104,11 @@ object SoarProfile {
         if (domain.isEmpty()) return Result.Invalid("The Soar profile has no server domain.")
         if (!hostRegex.matches(domain)) return Result.Invalid("The Soar server domain is not valid.")
         if (key.isEmpty()) return Result.Invalid("The Soar profile has no public key.")
-        if (!keyRegex.matches(key)) return Result.Invalid("The Soar public key is not a valid 32-byte base64 key.")
-        if (resolvers.isEmpty()) return Result.Invalid("The Soar profile has no DNS resolver.")
+        if (!keyRegex.matches(key) && TolerantBase64.decode(key)?.size != 32)
+            return Result.Invalid("The Soar public key is not a valid 32-byte base64 key.")
+        val discovery = settings["discovery"].orEmpty().lowercase()
+        if (resolvers.isEmpty() && discovery !in setOf("true", "on", "1", "auto"))
+            return Result.Invalid("The Soar profile has no DNS resolver and discovery is off.")
         resolvers.firstOrNull { !validResolver(it) }?.let { return Result.Invalid("Invalid Soar resolver: $it") }
         if (country.isNotEmpty() && !Regex("^[A-Za-z]{2}$").matches(country)) return Result.Invalid("The Soar country code is not valid.")
         return Result.Ok(Data(name.ifBlank { domain }, domain, key, resolvers, country.uppercase(), settings))

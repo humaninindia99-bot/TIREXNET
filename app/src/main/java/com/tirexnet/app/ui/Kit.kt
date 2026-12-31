@@ -691,7 +691,24 @@ object Kit {
             root.removeAllViews()
             inputs.clear()
             shown.clear()
-            val specs = ManualProfile.fields(protocol).filter { it.showWhen?.invoke(values) != false }
+            val baseSpecs = ManualProfile.fields(protocol).filter { it.showWhen?.invoke(values) != false }
+            // Every decoded nested field stays editable: values without a
+            // static spec (e.g. soar.<setting>, future vendor keys) get a
+            // dynamic field instead of being hidden or dropped.
+            val knownKeys = baseSpecs.map { it.key }.toSet()
+            val dynamic = values.keys
+                .filter { it !in knownKeys && !it.startsWith("__") }
+                .sorted()
+                .map { key ->
+                    FieldSpec(
+                        key = key,
+                        label = key,
+                        kind = if (Regex("(?i)key|secret|token|password|passphrase")
+                                .containsMatchIn(key)) FieldKind.SECRET else FieldKind.TEXT,
+                        section = "Decoded fields"
+                    )
+                }
+            val specs = baseSpecs + dynamic
             if (fillDefaults) specs.forEach { s -> if (values[s.key].isNullOrBlank() && s.default.isNotBlank()) values[s.key] = s.default }
             shown.addAll(specs)
 
@@ -821,6 +838,30 @@ object Kit {
             if (f.required) label.addView(ctx.tv(" *", 12f, Palette.amber, 2))
             parent.addView(label, lp(ctx, MATCH, WRAP, 12))
 
+            if (f.kind == FieldKind.MULTI_CHOICE) {
+                // Query-type toggle chips: each type on/off independently,
+                // rotation order = selection order, last one stays on.
+                val chips = QueryTypeChips(
+                    ctx,
+                    com.tirexnet.app.engine.QueryTypes.parse(values[f.key].orEmpty()),
+                    onChange = { selected ->
+                        values[f.key] =
+                            com.tirexnet.app.engine.QueryTypes.serialize(selected)
+                    },
+                    onRejectedLast = {
+                        Toast.makeText(ctx,
+                            "At least one query type must stay on.",
+                            Toast.LENGTH_SHORT).show()
+                    }
+                )
+                if (values[f.key].isNullOrBlank()) {
+                    values[f.key] = com.tirexnet.app.engine.QueryTypes
+                        .serialize(chips.value())
+                }
+                parent.addView(chips, lp(ctx, MATCH, WRAP, 6))
+                return
+            }
+
             if (f.kind == FieldKind.CHOICE) {
                 val options = f.choices.toMutableList()
                 val current = values[f.key].orEmpty()
@@ -866,7 +907,34 @@ object Kit {
                 })
             }
             inputs[f.key] = et
-            parent.addView(et, lp(ctx, MATCH, ctx.dpi(if (multi) 116 else 50), 6))
+            if (f.kind == FieldKind.SECRET) {
+                // Masked by default, eye toggle to reveal (decoder renders).
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                }
+                row.addView(et, LinearLayout.LayoutParams(0, ctx.dpi(50), 1f))
+                var shown = false
+                val eye = ctx.tv("Show", 12f, Palette.cyan, 1).apply {
+                    gravity = Gravity.CENTER
+                    minWidth = ctx.dpi(56)
+                    minHeight = ctx.dpi(50)
+                    isClickable = true
+                    contentDescription = "Show or hide ${f.label}"
+                    setOnClickListener {
+                        shown = !shown
+                        et.inputType = InputType.TYPE_CLASS_TEXT or
+                            if (shown) InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                            else InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        text = if (shown) "Hide" else "Show"
+                        et.setSelection(et.text?.length ?: 0)
+                    }
+                }
+                row.addView(eye)
+                parent.addView(row, lp(ctx, MATCH, WRAP, 6))
+            } else {
+                parent.addView(et, lp(ctx, MATCH, ctx.dpi(if (multi) 116 else 50), 6))
+            }
         }
 
         companion object {
