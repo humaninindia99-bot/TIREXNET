@@ -398,23 +398,16 @@ public class EngineTests
     public async Task Connect_WithMissingRuntime_FailsCleanlyWithoutTouchingTheSystem()
     {
         // The test host has no engines folder, so every runtime is "missing".
-        // Disable the engine auto-download so the test stays offline/deterministic.
-        var previousNoDownload = Environment.GetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD");
+        // Disable the engine auto-download fallback: this test asserts the clean failure.
         Environment.SetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD", "1");
-        try
-        {
-            using var manager = new ConnectionManager();
-            var profile = Assert.Single(ProfileParser.ParseText(Link("dnstt")).Profiles);
-            await manager.ConnectAsync(profile, new AppSettings());
-            Assert.Equal(ConnectionState.Error, manager.State);
-            Assert.Contains("runtime is missing", manager.Message);
-            await manager.DisconnectAsync();
-            Assert.Equal(ConnectionState.Disconnected, manager.State);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD", previousNoDownload);
-        }
+        using var manager = new ConnectionManager();
+        var profile = Assert.Single(ProfileParser.ParseText(Link("dnstt")).Profiles);
+        await manager.ConnectAsync(profile, new AppSettings());
+        Assert.Equal(ConnectionState.Error, manager.State);
+        Assert.Contains("runtime is missing", manager.Message);
+        await manager.DisconnectAsync();
+        Assert.Equal(ConnectionState.Disconnected, manager.State);
+        Environment.SetEnvironmentVariable("TIREXNET_NO_ENGINE_DOWNLOAD", null);
     }
 
     [Fact]
