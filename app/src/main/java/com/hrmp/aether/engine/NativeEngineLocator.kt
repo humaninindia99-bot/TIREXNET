@@ -57,11 +57,22 @@ object NativeEngineLocator {
                         val outDir = File(context.filesDir, "native-engines/$abi")
                             .apply { if (!exists()) mkdirs() }
                         val out = File(outDir, libName)
-                        if (!out.isFile || out.length() != entry.size) {
+                        if (!out.isFile || out.length() == 0L ||
+                            (entry.size > 0 && out.length() != entry.size)
+                        ) {
+                            // Atomic extract: a half-written engine from a
+                            // killed process must never look "present".
+                            val tmp = File(outDir, "$libName.tmp")
                             zip.getInputStream(entry).use { input ->
-                                out.outputStream().use { input.copyTo(it) }
+                                tmp.outputStream().use { input.copyTo(it) }
+                            }
+                            if (tmp.length() == 0L) {
+                                tmp.delete()
+                            } else if (!tmp.renameTo(out)) {
+                                tmp.copyTo(out, overwrite = true); tmp.delete()
                             }
                         }
+                        if (!out.isFile || out.length() == 0L) continue
                         out.setExecutable(true, false)
                         out.setReadable(true, false)
                         return@use Located(out, viaLinker = true)
