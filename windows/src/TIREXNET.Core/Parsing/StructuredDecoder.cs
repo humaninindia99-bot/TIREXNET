@@ -708,13 +708,19 @@ public static partial class StructuredDecoder
     private static DecodedProfile DecodeShare(string raw)
     {
         var payload = TirexShare.Decode(raw); // ShareException carries the readable reason
+        // A protected share must not be opened in the decoder: that would
+        // show/edit the very config the sender locked. Import it instead;
+        // it then connects normally but stays hidden. (Creating a protected
+        // link is still possible: decode a normal link, set Protected=true.)
+        if (payload.Protected)
+            throw new ArgumentException("This is a protected share: the sender locked it, so its configuration cannot be viewed or edited. Import the link to use it.");
         var fields = new List<FieldSpec>
         {
             new() { Key = "name", Label = "Profile name", Required = true },
             new() { Key = "engine", Label = "Engine (Android ConfigEngine)" },
             new() { Key = "innerRaw", Label = "Inner configuration", Kind = FieldKind.Multiline, Required = true,
                 Hint = "The wrapped config itself; decode it separately to edit its fields" },
-            new() { Key = "protected", Label = "Protected flag in link (ignored — no lock in this app)", Kind = FieldKind.Choice,
+            new() { Key = "protected", Label = "Protected share — recipient cannot view or edit the config", Kind = FieldKind.Choice,
                 Choices = new[] { "false", "true" }, Default = "false" },
             new() { Key = "origin", Label = "Origin", Advanced = true },
             new() { Key = "country", Label = "Country code", Advanced = true },

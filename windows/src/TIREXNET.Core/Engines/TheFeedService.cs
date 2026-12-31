@@ -109,9 +109,13 @@ public sealed class TheFeedService
     /// <summary>
     /// Imports a thefeed:// config into the running client (create or update by
     /// server domain, resolvers merged into its bank) and makes it active.
-    /// This is the same /api/profiles contract the client's own import UI uses.
+    /// Every config field is preserved (see <see cref="TheFeedSync.BuildProfilePayload"/>)
+    /// and skipCheck is false, so the client really probes its resolvers
+    /// against this config's encrypted metadata. Returns the first probe
+    /// reading; call <see cref="ProbeAsync"/> to wait for the real outcome —
+    /// a saved config alone is never reported as connected.
     /// </summary>
-    public async Task SyncConfigAsync(string theFeedUri, CancellationToken ct = default)
+    public async Task<TheFeedProbe> SyncConfigAsync(string theFeedUri, CancellationToken ct = default)
     {
         if (!TheFeedProfile.TryDecode(theFeedUri, out var cfg, out var err) || cfg == null)
             throw new EngineException(err);
@@ -119,51 +123,81 @@ public sealed class TheFeedService
         await EnsureRunningAsync(ct).ConfigureAwait(false);
         using var http = Client(TimeSpan.FromSeconds(30));
 
-        var existingId = await FindProfileIdAsync(http, cfg.Domain, ct).ConfigureAwait(false);
-        var profile = new JsonObject
-        {
-            ["id"] = existingId ?? "",
-            ["nickname"] = cfg.Name.Length > 0 ? cfg.Name : cfg.Domain,
-            ["config"] = new JsonObject
-            {
-                ["domain"] = cfg.Domain,
-                ["key"] = cfg.Key,
-                ["serverKey"] = cfg.ServerKey,
-                ["extraDomains"] = new JsonArray(cfg.ExtraDomains.Select(d => (JsonNode)JsonValue.Create(d)!).ToArray()),
-                ["resolvers"] = new JsonArray(cfg.Resolvers.Select(r => (JsonNode)JsonValue.Create(r)!).ToArray()),
-                ["queryMode"] = "single",
-                ["rateLimit"] = 6,
-            },
-        };
-        var action = existingId == null ? "create" : "update";
+        var existing = TheFeedSync.FindProfile(
+            await GetTextAsync(http, "api/profiles", ct).ConfigureAwait(false), cfg.Domain);
         await PostJsonAsync(http, "api/profiles",
-            new JsonObject { ["action"] = action, ["profile"] = profile, ["skipCheck"] = true }, ct).ConfigureAwait(false);
+            TheFeedSync.BuildProfilePayload(cfg, existing), ct).ConfigureAwait(false);
 
-        var id = existingId ?? await FindProfileIdAsync(http, cfg.Domain, ct).ConfigureAwait(false);
-        if (id != null)
-            await PostJsonAsync(http, "api/profiles/switch",
-                new JsonObject { ["id"] = id, ["skipCheck"] = true }, ct).ConfigureAwait(false);
-        Log.Info($"Telegram (TheFeed) config for {cfg.Domain} imported and activated.");
+        var id = existing?["id"]?.GetValue<string>()
+                 ?? TheFeedSync.FindProfile(
+                     await GetTextAsync(http, "api/profiles", ct).ConfigureAwait(false), cfg.Domain)
+                     ?["id"]?.GetValue<string>();
+        if (id == null)
+            throw new EngineException($"TheFeed client did not store the config for {cfg.Domain}.");
+        await PostJsonAsync(http, "api/profiles/switch",
+            TheFeedSync.BuildSwitchPayload(id), ct).ConfigureAwait(false);
+        Log.Info($"Telegram (TheFeed) config for {cfg.Domain} imported and activated; probing resolvers…");
+        return await GetProbeAsync(cfg.Domain, ct).ConfigureAwait(false);
     }
 
-    private static async Task<string?> FindProfileIdAsync(HttpClient http, string domain, CancellationToken ct)
+    /// <summary>One honest status reading from the running client.</summary>
+    public async Task<TheFeedProbe> GetProbeAsync(string expectedDomain = "", CancellationToken ct = default)
     {
-        using var resp = await http.GetAsync("api/profiles", ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode) return null;
-        var text = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!IsRunning)
+            return new TheFeedProbe(TheFeedProbeState.NotConfigured, "", 0, 0, 0, null, null);
+        using var http = Client(TimeSpan.FromSeconds(10));
+        var status = await GetTextAsync(http, "api/status", ct).ConfigureAwait(false);
+        var active = await GetTextAsync(http, "api/resolvers/active", ct).ConfigureAwait(false);
+        return TheFeedSync.ParseProbe(status, active, expectedDomain);
+    }
+
+    /// <summary>
+    /// Waits (bounded) for the resolver probe to produce a real answer:
+    /// a resolver that returned decryptable metadata, or loaded channels.
+    /// Reports every reading through <paramref name="onUpdate"/> so the UI
+    /// shows checking → connected with resolver count and latency, and
+    /// returns the last reading when the wait expires — still Checking /
+    /// NoResolvers, never a false Connected.
+    /// </summary>
+    public async Task<TheFeedProbe> ProbeAsync(
+        string expectedDomain, TimeSpan timeout, Action<TheFeedProbe>? onUpdate = null,
+        CancellationToken ct = default)
+    {
+        var deadline = DateTime.UtcNow + timeout;
+        var probe = await GetProbeAsync(expectedDomain, ct).ConfigureAwait(false);
+        onUpdate?.Invoke(probe);
+        while (probe.State != TheFeedProbeState.Connected && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(TimeSpan.FromSeconds(3), ct).ConfigureAwait(false);
+            probe = await GetProbeAsync(expectedDomain, ct).ConfigureAwait(false);
+            onUpdate?.Invoke(probe);
+        }
+        Log.Info("Telegram (TheFeed) probe: " + probe.Summary);
+        return probe;
+    }
+
+    /// <summary>Asks the client to re-fetch feed metadata/messages now
+    /// (its cache keeps serving meanwhile; upstream /api/refresh).</summary>
+    public async Task RefreshAsync(CancellationToken ct = default)
+    {
+        await EnsureRunningAsync(ct).ConfigureAwait(false);
+        using var http = Client(TimeSpan.FromSeconds(30));
+        await PostJsonAsync(http, "api/refresh", new JsonObject(), ct).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> GetTextAsync(HttpClient http, string path, CancellationToken ct)
+    {
         try
         {
-            if (JsonNode.Parse(text) is not JsonObject root) return null;
-            if (root["profiles"] is not JsonArray profiles) return null;
-            foreach (var node in profiles)
-            {
-                if (node is JsonObject p &&
-                    string.Equals(p["config"]?["domain"]?.GetValue<string>(), domain, StringComparison.OrdinalIgnoreCase))
-                    return p["id"]?.GetValue<string>();
-            }
+            using var resp = await http.GetAsync(path, ct).ConfigureAwait(false);
+            return resp.IsSuccessStatusCode
+                ? await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false)
+                : null;
         }
-        catch (JsonException) { /* a fresh client answers an empty list */ }
-        return null;
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return null;
+        }
     }
 
     private static async Task PostJsonAsync(HttpClient http, string path, JsonObject body, CancellationToken ct)
@@ -217,7 +251,15 @@ public sealed class TheFeedEngine : IEngine
 
     public async Task StartAsync(Profile profile, AppSettings settings, CancellationToken ct)
     {
-        await TheFeedService.Shared.SyncConfigAsync(profile.Raw, ct).ConfigureAwait(false);
+        var probe = await TheFeedService.Shared.SyncConfigAsync(profile.Raw, ct).ConfigureAwait(false);
+        if (probe.State != TheFeedProbeState.Connected)
+            probe = await TheFeedService.Shared.ProbeAsync(
+                probe.Domain, TimeSpan.FromSeconds(75), ct: ct).ConfigureAwait(false);
+        if (probe.State != TheFeedProbeState.Connected)
+            throw new EngineException(
+                "Telegram (TheFeed) config is active but no resolver answered its metadata probe yet. " +
+                probe.Summary +
+                " The client keeps running in the Telegram page — check Resolvers there, then connect again.");
     }
 
     public Task StopAsync() => Task.CompletedTask;

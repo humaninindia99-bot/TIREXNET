@@ -21,12 +21,24 @@ namespace TIREXNET.UI
     {
         private bool _telegramBusy;
         private bool _telegramWebViewReady;
+        private System.Threading.CancellationTokenSource? _telegramProbeCts;
 
         private async void OnTelegramPageOpened()
         {
             _ = CheckTirexNetServerAsync();
             if (AppServices.Settings.Current.TheFeedAutoStart)
                 await StartTelegramAsync(syncDefaultConfig: true);
+        }
+
+        /// <summary>The config this page activates: the selected TheFeed
+        /// profile first, then the Settings default, then the built-in one.</summary>
+        private string ChosenTheFeedConfig()
+        {
+            var selected = AppServices.Profiles.Selected;
+            return TheFeedSync.ChooseConfigUri(
+                selected is { Engine: EngineKind.TheFeed } ? selected.Raw : null,
+                AppServices.Settings.Current.TheFeedServerConfig,
+                TheFeedProfile.DefaultServerConfig);
         }
 
         private async void OnTelegramCheckServer(object sender, RoutedEventArgs e) =>
@@ -65,21 +77,26 @@ namespace TIREXNET.UI
             {
                 TelegramStatus.Text = "Starting the local TheFeed client…";
                 var uri = await TheFeedService.Shared.EnsureRunningAsync();
-                var config = configUri
-                    ?? (AppServices.Settings.Current.TheFeedServerConfig ?? "").Trim();
-                if (config.Length == 0) config = TheFeedProfile.DefaultServerConfig;
-                if (syncDefaultConfig && config.Length > 0)
+                // Page open / Start / Connect all activate the chosen config:
+                // an explicit one (Connect, import, use-selected), else the
+                // selected profile, else the Settings/built-in default.
+                var config = (configUri ?? "").Trim();
+                if (config.Length == 0 && syncDefaultConfig) config = ChosenTheFeedConfig();
+                string? probeDomain = null;
+                if (config.Length > 0)
                 {
-                    TelegramStatus.Text = "Importing the server config…";
-                    await TheFeedService.Shared.SyncConfigAsync(config);
+                    TelegramStatus.Text = "Importing the server config and probing its resolvers…";
+                    var probe = await TheFeedService.Shared.SyncConfigAsync(config);
+                    probeDomain = probe.Domain;
+                    TelegramStatus.Text = probe.Summary;
                 }
                 await EnsureTelegramWebViewAsync();
                 TelegramWebView.Source = uri;
                 TelegramWebView.Visibility = Visibility.Visible;
                 TelegramPlaceholder.Visibility = Visibility.Collapsed;
-                TelegramStatus.Text = "Telegram is running inside TIREXNET (TheFeed over DNS). " +
-                    "Feed · Mirror · Chat · Telegram · Resolvers · Settings are in the bar below.";
                 Log.Info("Telegram page ready.");
+                if (probeDomain != null) _ = WatchTheFeedProbeAsync(probeDomain);
+                else _ = WatchTheFeedProbeAsync("");
             }
             catch (Exception ex)
             {
@@ -99,6 +116,44 @@ namespace TIREXNET.UI
             }
         }
 
+        /// <summary>Shows the real probe outcome (checking → connected with
+        /// resolver count/latency and channel count) in the status line.
+        /// Bounded: after the wait the last honest reading stays shown.</summary>
+        private async Task WatchTheFeedProbeAsync(string domain)
+        {
+            _telegramProbeCts?.Cancel();
+            var cts = new System.Threading.CancellationTokenSource();
+            _telegramProbeCts = cts;
+            try
+            {
+                var probe = await TheFeedService.Shared.ProbeAsync(
+                    domain, TimeSpan.FromMinutes(3),
+                    p => Dispatcher.Invoke(() => TelegramStatus.Text =
+                        p.Summary + " Feed · Mirror · Chat · Telegram · Resolvers · Settings are in the bar below."),
+                    cts.Token);
+                if (probe.State != TheFeedProbeState.Connected)
+                    TelegramStatus.Text = probe.Summary +
+                        " Feed channels load from cache meanwhile; check Resolvers inside Telegram.";
+            }
+            catch (OperationCanceledException) { /* superseded or stopped */ }
+            catch (Exception ex) { Log.Warn("Telegram probe watch: " + ex.Message); }
+        }
+
+        private async void OnTelegramRefresh(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                TelegramStatus.Text = "Refreshing feed channels and messages…";
+                await TheFeedService.Shared.RefreshAsync();
+                _ = WatchTheFeedProbeAsync("");
+            }
+            catch (Exception ex)
+            {
+                TelegramStatus.Text = "Refresh failed: " + ex.Message;
+                Log.Warn("Telegram refresh failed: " + ex.Message);
+            }
+        }
+
         private async Task EnsureTelegramWebViewAsync()
         {
             if (_telegramWebViewReady) return;
@@ -106,6 +161,9 @@ namespace TIREXNET.UI
             var env = await CoreWebView2Environment.CreateAsync(null, AppPaths.TheFeedWebViewDir);
             await TelegramWebView.EnsureCoreWebView2Async(env);
             var core = TelegramWebView.CoreWebView2;
+            // TirexNet compact-messages layer (pagination, search, collapse)
+            // over the unmodified upstream UI; idempotent in-page.
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(TheFeedCompactUi.Script);
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.AreDefaultContextMenusEnabled = true;
             // The local client is password-gated; only this WebView knows it.
@@ -169,14 +227,15 @@ namespace TIREXNET.UI
 
         private async void OnTelegramReload(object sender, RoutedEventArgs e)
         {
-            if (TheFeedService.Shared.IsRunning && _telegramWebViewReady)
-                TelegramWebView.Reload();
-            else
-                await StartTelegramAsync(syncDefaultConfig: false);
+            // Reload re-syncs the chosen config (selected profile first),
+            // then reloads the page so channels/messages come from it.
+            await StartTelegramAsync(syncDefaultConfig: true);
+            if (_telegramWebViewReady) TelegramWebView.Reload();
         }
 
         private void OnTelegramStop(object sender, RoutedEventArgs e)
         {
+            _telegramProbeCts?.Cancel();
             TheFeedService.Shared.Stop();
             TelegramWebView.Visibility = Visibility.Collapsed;
             TelegramPlaceholder.Visibility = Visibility.Visible;

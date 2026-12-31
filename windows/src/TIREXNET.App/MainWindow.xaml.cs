@@ -602,6 +602,7 @@ namespace TIREXNET.UI
         {
             var sb = new System.Text.StringBuilder();
             sb.Append($"{p.Name} — {p.Badge}, {p.Protocol.ToUpperInvariant()} · Source: {p.SourceLabel}");
+            if (p.Protected) return sb.Append(" · Protected profile: server details are hidden").ToString();
             if (p.Engine == EngineKind.Xray && ProfileParser.TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
             {
                 sb.Append($" · Address: {ep.Host} · Port: {ep.Port}");
@@ -650,7 +651,7 @@ namespace TIREXNET.UI
 
         private void OnImportUri(object sender, RoutedEventArgs e)
         {
-            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, thefeed:// (Telegram / TheFeed), tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Every profile stays fully editable.", "", true);
+            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, thefeed:// (Telegram / TheFeed), tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Configs you import yourself stay fully editable; a protected share stays locked.", "", true);
             if (text != null) ImportText(text, null);
         }
 
@@ -711,6 +712,7 @@ namespace TIREXNET.UI
             var p = PickedProfile();
             if (p == null) return;
             if (p.ReadOnly) { Dialogs.Info(this, "Profiles synced from your account are read-only."); return; }
+            if (p.Protected) { Dialogs.Info(this, "This profile was shared as protected: it can be connected, disconnected and deleted, but not renamed."); return; }
             var name = Dialogs.Prompt(this, "Rename profile", "Profile name:", p.Name);
             if (!string.IsNullOrWhiteSpace(name)) AppServices.Profiles.Rename(p.Id, name!);
         }
@@ -776,6 +778,7 @@ namespace TIREXNET.UI
         {
             var p = PickedProfile();
             if (p == null) return;
+            if (p.Protected) { ShowProtectedInfo(p); return; }
             // Every format opens in the structured decoder: each part is its own field and
             // unknown parts are preserved under "Advanced / Preserved fields".
             if (!StructuredDecoder.TryDecode(p.Raw, null, out var decoded, out var decodeError) || decoded == null)
@@ -832,6 +835,15 @@ namespace TIREXNET.UI
         /// </summary>
         private void PreviewAndImport(string text)
         {
+            // A protected share is never previewed/decoded: import it as-is.
+            if (TirexShare.IsShare(text))
+            {
+                try
+                {
+                    if (TirexShare.Decode(text).Protected) { ImportText(text, null); return; }
+                }
+                catch (ShareException) { /* fall through to the normal error path */ }
+            }
             if (StructuredDecoder.TryDecode(text, null, out var decoded, out var decodeError) && decoded != null)
             {
                 var result = Dialogs.EditStructured(this, decoded, readOnly: false,
@@ -903,11 +915,11 @@ namespace TIREXNET.UI
 
         private void ShowProtectedInfo(Profile p)
         {
-            // No lock concept: this only shows details; edit/copy/share stay available.
             Dialogs.Info(this,
-                $"{p.Name}\n\nProtocol: {p.Badge} · {p.Protocol.ToUpperInvariant()}\nSource: {p.SourceLabel}\n\n" +
-                "This profile is fully editable, copyable and shareable.",
-                "Profile details");
+                $"{p.Name}\n\nProtocol: {p.Badge} · {p.Protocol.ToUpperInvariant()}\nSource: Imported · Protected share\n\n" +
+                "The sender shared this profile as protected: you can connect, disconnect and delete it, " +
+                "but its configuration cannot be viewed, edited, copied or re-shared.",
+                "Protected profile");
         }
 
         private void OnPrivacy(object sender, RoutedEventArgs e)

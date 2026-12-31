@@ -116,6 +116,7 @@ public sealed class Profile
         {
             var proto = string.IsNullOrEmpty(Protocol) ? "" : Protocol.ToUpperInvariant();
             var text = string.IsNullOrEmpty(proto) ? $"{Badge} · {SourceLabel}" : $"{Badge} · {proto} · {SourceLabel}";
+            if (Protected) text += " · Protected";
             return PingMs switch
             {
                 > 0 => $"{text} · {PingMs} ms",
@@ -126,9 +127,9 @@ public sealed class Profile
         }
     }
 
-    /// <summary>What lists show. There is no lock concept: every profile shows its server.</summary>
+    /// <summary>What lists show. A protected-share copy hides its server; own imports show it.</summary>
     [JsonIgnore]
-    public string DisplayEndpoint => Endpoint;
+    public string DisplayEndpoint => Protected ? "Protected — details hidden" : Endpoint;
 
     [JsonIgnore]
     public string Endpoint => string.IsNullOrEmpty(Server) ? "—" : (Port > 0 ? $"{Server}:{Port}" : Server);

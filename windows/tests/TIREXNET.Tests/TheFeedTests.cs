@@ -131,6 +131,151 @@ public class TheFeedTests
         Assert.Contains(EngineCatalog.All, e => e.Kind == EngineKind.TheFeed && e.Name == "Telegram");
     }
 
+    private const string FullUri =
+        "thefeed://f.example.com/pass?n=Feed&sk=" + ServerKey +
+        "&d=d1.example.com&c=c1.example.com%2Cc2.example.com&m=m1.example.com" +
+        "&api=http%3A%2F%2F116.203.60.242%3A2088&future=keepme&x=1&r=1.1.1.1%2C8.8.8.8%3A5353";
+
+    [Fact]
+    public void SyncPayload_PreservesEveryField_AndReallyProbes()
+    {
+        Assert.True(TheFeedProfile.TryDecode(FullUri, out var cfg, out var error), error);
+        var payload = TheFeedSync.BuildProfilePayload(cfg!, existingProfile: null);
+        Assert.Equal("create", payload["action"]!.GetValue<string>());
+        Assert.False(payload["skipCheck"]!.GetValue<bool>()); // real probe, no false success
+        var config = payload["profile"]!["config"]!.AsObject();
+        Assert.Equal("f.example.com", config["domain"]!.GetValue<string>());
+        Assert.Equal("pass", config["key"]!.GetValue<string>());
+        Assert.Equal(ServerKey, config["serverKey"]!.GetValue<string>());
+        Assert.Equal(new[] { "d1.example.com" },
+            config["extraDomains"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(new[] { "c1.example.com", "c2.example.com" },
+            config["chatDomains"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(new[] { "m1.example.com" },
+            config["mtprotoDomains"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal("http://116.203.60.242:2088", config["apiBase"]!.GetValue<string>());
+        Assert.Equal(new[] { "1.1.1.1", "8.8.8.8:5353" },
+            config["resolvers"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal("keepme", config["extraParams"]!["future"]!.GetValue<string>());
+        Assert.Equal("1", config["extraParams"]!["x"]!.GetValue<string>());
+        // The full rebuilt URI round-trips every field.
+        Assert.True(TheFeedProfile.TryDecode(config["tirexnetUri"]!.GetValue<string>(), out var back, out error), error);
+        Assert.Equal(cfg!.ChatDomains, back!.ChatDomains);
+        Assert.Equal(cfg.MtprotoDomains, back.MtprotoDomains);
+        Assert.Equal(cfg.ApiBase, back.ApiBase);
+        Assert.Contains(back.ExtraParams, kv => kv.Key == "future" && kv.Value == "keepme");
+
+        var switchPayload = TheFeedSync.BuildSwitchPayload("abc");
+        Assert.False(switchPayload["skipCheck"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void SyncPayload_UpdateKeepsClientStoredFields()
+    {
+        var existing = System.Text.Json.Nodes.JsonNode.Parse(@"
+            {""id"":""p1"",""nickname"":""Mine"",""autoUpdate"":[""chan""],""pinnedChannels"":[""pin""],
+             ""config"":{""domain"":""f.example.com"",""key"":""old"",""queryMode"":""scatter"",""rateLimit"":3,
+                       ""timeout"":9,""scatter"":4,""autoScan"":false}}
+            ")!.AsObject();
+        Assert.True(TheFeedProfile.TryDecode(FullUri, out var cfg, out var error), error);
+        var payload = TheFeedSync.BuildProfilePayload(cfg!, existing);
+        Assert.Equal("update", payload["action"]!.GetValue<string>());
+        var profile = payload["profile"]!.AsObject();
+        Assert.Equal("p1", profile["id"]!.GetValue<string>());
+        Assert.Equal(new[] { "chan" }, profile["autoUpdate"]!.AsArray().Select(n => n!.GetValue<string>()));
+        Assert.Equal(new[] { "pin" }, profile["pinnedChannels"]!.AsArray().Select(n => n!.GetValue<string>()));
+        var config = profile["config"]!.AsObject();
+        Assert.Equal("scatter", config["queryMode"]!.GetValue<string>());
+        Assert.Equal(3, config["rateLimit"]!.GetValue<int>());
+        Assert.Equal(9, config["timeout"]!.GetValue<int>());
+        Assert.Equal(4, config["scatter"]!.GetValue<int>());
+        Assert.False(config["autoScan"]!.GetValue<bool>());
+        Assert.Equal("pass", config["key"]!.GetValue<string>()); // config fields win
+    }
+
+    [Fact]
+    public void ChooseConfig_SelectedProfileWins_ThenSettings_ThenDefault()
+    {
+        Assert.Equal(FullUri, TheFeedSync.ChooseConfigUri(FullUri, Uri, ""));
+        Assert.Equal(Uri, TheFeedSync.ChooseConfigUri("", Uri, FullUri));
+        Assert.Equal(Uri, TheFeedSync.ChooseConfigUri("not a config", "thefeed://bad/", Uri));
+        Assert.Equal("", TheFeedSync.ChooseConfigUri(null, "", ""));
+    }
+
+    [Fact]
+    public void Probe_ConnectedOnlyOnRealAnswer()
+    {
+        var connected = TheFeedSync.ParseProbe(
+            @"{""configured"":true,""domain"":""f.example.com"",""channels"":[{""Name"":""a""},{""Name"":""b""}]}",
+            @"{""resolvers"":[""1.1.1.1:53"",""8.8.8.8:53""],""scoreboard"":[
+                {""addr"":""1.1.1.1:53"",""success"":3,""failure"":0,""avgMs"":120.5},
+                {""addr"":""8.8.8.8:53"",""success"":1,""failure"":2,""avgMs"":80}]}",
+            "f.example.com");
+        Assert.Equal(TheFeedProbeState.Connected, connected.State);
+        Assert.Equal(2, connected.ChannelCount);
+        Assert.Equal(2, connected.HealthyResolvers);
+        Assert.Equal(80, connected.BestLatencyMs);
+        Assert.Equal("8.8.8.8:53", connected.BestResolver);
+
+        // Saved/active config, resolvers present, but nothing answered yet.
+        var checking = TheFeedSync.ParseProbe(
+            @"{""configured"":true,""domain"":""f.example.com"",""channels"":[]}",
+            @"{""resolvers"":[""1.1.1.1:53""],""scoreboard"":[{""addr"":""1.1.1.1:53"",""success"":0,""failure"":4,""avgMs"":0}]}",
+            "f.example.com");
+        Assert.Equal(TheFeedProbeState.Checking, checking.State);
+
+        var none = TheFeedSync.ParseProbe(
+            @"{""configured"":true,""domain"":""f.example.com"",""channels"":[]}",
+            @"{""resolvers"":[],""scoreboard"":[]}", "f.example.com");
+        Assert.Equal(TheFeedProbeState.NoResolvers, none.State);
+
+        // A different active domain is not this config connected.
+        var other = TheFeedSync.ParseProbe(
+            @"{""configured"":true,""domain"":""other.example.com"",""channels"":[{""Name"":""a""}]}",
+            @"{""resolvers"":[""1.1.1.1:53""],""scoreboard"":[]}", "f.example.com");
+        Assert.Equal(TheFeedProbeState.NotConfigured, other.State);
+        Assert.Equal(TheFeedProbeState.NotConfigured,
+            TheFeedSync.ParseProbe(null, null, "f.example.com").State);
+    }
+
+    [Fact]
+    public void ManualEntry_ChatAndTelegramDomainsAndExtraParams()
+    {
+        var fields = ManualProfile.Fields("thefeed");
+        Assert.Contains(fields, f => f.Key == "chatDomains");
+        Assert.Contains(fields, f => f.Key == "mtprotoDomains");
+        var result = ManualProfile.Build("thefeed", new Dictionary<string, string>
+        {
+            ["name"] = "Home",
+            ["domain"] = "f.example.com",
+            ["key"] = "secret-pass",
+            ["chatDomains"] = "c1.example.com\nc2.example.com",
+            ["mtprotoDomains"] = "m1.example.com",
+            ["resolvers"] = "1.1.1.1",
+            ["extraParams"] = "future=keepme",
+        });
+        Assert.True(result.Ok, result.Error);
+        Assert.True(TheFeedProfile.TryDecode(result.Raw, out var cfg, out var error), error);
+        Assert.Equal(new[] { "c1.example.com", "c2.example.com" }, cfg!.ChatDomains);
+        Assert.Equal(new[] { "m1.example.com" }, cfg.MtprotoDomains);
+        Assert.Contains(cfg.ExtraParams, kv => kv.Key == "future" && kv.Value == "keepme");
+    }
+
+    [Fact]
+    public void CompactUi_PaginationSearchCollapseMarkers()
+    {
+        var script = TheFeedCompactUi.Script;
+        Assert.Contains("پیام‌های قدیمی‌تر", script);   // load older
+        Assert.Contains("جستجو در پیام‌ها", script);     // search/filter
+        Assert.Contains("'ادامه'", script);              // collapse toggle
+        Assert.Contains("'بستن'", script);
+        Assert.Contains("pageWindow", script);
+        Assert.Contains("needsCollapse", script);
+        Assert.Contains("MutationObserver", script);
+        Assert.Contains("#messages", script.Replace("getElementById('messages')", "#messages"));
+        Assert.Contains(".msg", script);
+    }
+
     [Fact]
     public void ShareExport_KeepsTheFeedConfig()
     {

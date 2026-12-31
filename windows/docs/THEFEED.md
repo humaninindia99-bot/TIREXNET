@@ -28,19 +28,47 @@ sessions, caches) lives under `%APPDATA%\TIREXNET\thefeed`.
 
 ## Configs
 
-`thefeed://domain/passphrase?n=name&sk=serverkey&d=extra,domains&r=resolvers`
+`thefeed://domain/passphrase?n=name&sk=serverkey&d=extra,domains&c=chat&m=telegram&api=…&r=resolvers`
 configs are first-class TIREXNET profiles:
 
 - import from clipboard / link / file / QR like every other format
 - structured decoder: name, domain, passphrase, pinned server key (`sk=`),
-  extra domains (`d=`), resolvers (`r=`) as separate editable fields;
-  unknown parameters are preserved
-- manual entry ("Telegram · TheFeed") and share/export
-- **Connect** on a TheFeed profile (or "Use selected profile" on the
-  Telegram page) imports it into the client and activates it
+  extra domains (`d=`), chat domains (`c=`), Telegram domains (`m=`),
+  TirexNet API base (`api=`), resolvers (`r=`) as separate editable fields;
+  unknown parameters are preserved verbatim
+- manual entry ("Telegram · TheFeed", including `c=`/`m=` and extra
+  parameters) and share/export
+- opening the Telegram page, **Start Telegram**, **Reload** and **Connect**
+  all sync the chosen config into the client and activate it — the selected
+  TheFeed profile first, then the Settings default, then the built-in
+  default. The sync payload carries every field (`n/sk/d/c/m/api/r` plus
+  unknown parameters) and keeps client-stored fields (auto-update list,
+  pinned channels, query mode, rate limit, timeout, scatter, auto-scan)
+- sync runs the client's real resolver check (`skipCheck=false`): the
+  status line shows checking → connected only when a resolver actually
+  answered the config's encrypted metadata probe or channels loaded, with
+  healthy/total resolvers, best resolver latency and channel count. A
+  saved-but-unanswered config is never shown as connected; Connect waits
+  (bounded) for that answer and fails honestly if none comes
+- **Refresh feed** re-fetches channel metadata/messages; the client's
+  on-disk cache keeps serving channels, messages and media meanwhile
 - Settings → Telegram · TheFeed sets the default server config and
   auto-start. Empty default = the built-in public TheFeed configs offered
   inside the Telegram page, until the TIREXNET server config is set there.
+
+## Compact messages
+
+The upstream feed renders every cached message of a channel at once.
+TIREXNET injects a small layer over that unmodified UI (feed messages
+only; Mirror, chat, Telegram, resolvers and settings are untouched):
+
+- newest 30 messages first, «پیام‌های قدیمی‌تر» reveals older ones
+  30 at a time without losing scroll position
+- search/filter inside the open channel (Persian/Arabic letter and ZWNJ
+  tolerant), with a result count
+- long posts collapsed behind «ادامه» / «بستن»
+- compact bubbles and capped media previews; media download cards keep
+  working exactly as upstream
 
 Chat and Telegram-over-DNS need their own sub-domains enabled on the server
 (`--chat-domains`, `--mtproto-domains` upstream) and a pinned `sk=` for the

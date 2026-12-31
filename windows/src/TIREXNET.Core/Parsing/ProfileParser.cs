@@ -138,9 +138,10 @@ public static class ProfileParser
                 p.Country = payload.Country;
                 p.Origin = payload.Origin;
                 p.CustomSettings = new Dictionary<string, string>(payload.CustomSettings);
-                // No lock concept: a "protected" share imports as a normal,
-                // fully editable/copyable/shareable profile.
-                p.Protected = false;
+                // Only a share whose sender enabled Protected share locks
+                // the recipient's copy (no view/edit/copy/re-share). Every
+                // config the user imports themselves stays fully editable.
+                p.Protected = payload.Protected;
                 result.Profiles.Add(p);
             }
             foreach (var e in inner.Errors) result.Errors.Add(e);

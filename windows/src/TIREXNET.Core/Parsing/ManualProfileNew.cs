@@ -423,10 +423,14 @@ public static partial class ManualProfile
         new FieldSpec { Key = "key", Label = "Passphrase", Required = true, Kind = FieldKind.Secret, Hint = "Encryption passphrase shared with the server" },
         new FieldSpec { Key = "serverKey", Label = "Pinned server key (sk=)", Hint = "Base64url ed25519 public key from the server config; empty = unverified" },
         new FieldSpec { Key = "extraDomains", Label = "Extra domains (d=)", Kind = FieldKind.Multiline, Advanced = true, Hint = "One extra feed sub-domain per line" },
+        new FieldSpec { Key = "chatDomains", Label = "Chat domains (c=)", Kind = FieldKind.Multiline, Advanced = true, Hint = "One chat sub-domain per line, when the server enables the messenger" },
+        new FieldSpec { Key = "mtprotoDomains", Label = "Telegram domains (m=)", Kind = FieldKind.Multiline, Advanced = true, Hint = "One MTProto-over-DNS sub-domain per line, when the server enables Telegram" },
         new FieldSpec { Key = "resolvers", Label = "DNS resolvers (r=)", Kind = FieldKind.Multiline, Advanced = true,
             Hint = "One resolver IP or IP:port per line; merged into the resolver bank", Default = "1.1.1.1\n8.8.8.8" },
         new FieldSpec { Key = "apiBase", Label = "TirexNet Feed API base (api=)", Advanced = true,
             Hint = "Server HTTP API, when it has one", Default = TheFeedProfile.DefaultApiBase },
+        new FieldSpec { Key = "extraParams", Label = "Extra parameters", Kind = FieldKind.Multiline, Advanced = true,
+            Hint = "Unknown config parameters, one key=value per line; preserved verbatim" },
     };
 
     private static ManualResult BuildTheFeed(IReadOnlyDictionary<string, string> v)
@@ -438,9 +442,17 @@ public static partial class ManualProfile
             Key = v.TryGetValue("key", out var k) ? k ?? "" : "",
             ServerKey = Get(v, "serverKey"),
             ExtraDomains = Lines(Get(v, "extraDomains")),
+            ChatDomains = Lines(Get(v, "chatDomains")),
+            MtprotoDomains = Lines(Get(v, "mtprotoDomains")),
             Resolvers = Lines(Get(v, "resolvers")),
             ApiBase = Get(v, "apiBase"),
         };
+        foreach (var line in Get(v, "extraParams").Split(new[] { '\r', '\n' },
+                     StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var eq = line.IndexOf('=');
+            if (eq > 0) cfg.ExtraParams.Add(new(line[..eq].Trim(), line[(eq + 1)..]));
+        }
         var uri = cfg.BuildUri();
         if (!TheFeedProfile.TryDecode(uri, out _, out var err)) return Fail(err);
         return new ManualResult { Raw = uri };

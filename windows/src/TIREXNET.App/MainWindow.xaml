@@ -294,6 +294,7 @@
               <Button Content="Import TheFeed config…" Style="{StaticResource GhostButton}" Click="OnTelegramImport" />
               <Button Content="Use selected profile" Style="{StaticResource GhostButton}" Click="OnTelegramUseSelected" />
               <Button Content="Reload" Style="{StaticResource GhostButton}" Click="OnTelegramReload" />
+              <Button Content="Refresh feed" Style="{StaticResource GhostButton}" Click="OnTelegramRefresh" />
               <Button Content="Check TirexNet server" Style="{StaticResource GhostButton}" Click="OnTelegramCheckServer" />
               <Button Content="Stop" Style="{StaticResource GhostButton}" Click="OnTelegramStop" />
             </WrapPanel>

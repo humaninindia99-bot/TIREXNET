@@ -61,12 +61,12 @@ public class TirexShareTests
     }
 
     [Fact]
-    public void ParseText_SlipNet_BecomesASlipNetProfile_ProtectionFlagIgnoredNoLock()
+    public void ParseText_ProtectedSlipNetShare_ImportsLocked()
     {
         var r = ProfileParser.ParseText(SlipLink);
         var prof = Assert.Single(r.Profiles);
         Assert.Equal(EngineKind.SlipNet, prof.Engine);
-        Assert.False(prof.Protected); // no lock concept on import
+        Assert.True(prof.Protected); // sender enabled Protected share
         Assert.Equal("1.1.1.1", prof.SelectedResolver);
         Assert.Equal(new[] { "1.1.1.1", "9.9.9.9" }, prof.DnsResolvers);
         Assert.Equal("v", prof.CustomSettings["k"]);
@@ -181,7 +181,7 @@ public class TirexShareTests
     }
 
     [Fact]
-    public void ProtectedShare_ImportsUnlocked_AndStaysUnlockedAfterStorageRoundTrip()
+    public void ProtectedShare_StaysLockedAfterStorageRoundTrip()
     {
         var dir = Path.Combine(Path.GetTempPath(), "tirex-share-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -190,9 +190,8 @@ public class TirexShareTests
             new ProfileStore(dir).Import(ProfileParser.ParseText(SlipLink).Profiles);
             var again = new ProfileStore(dir).All();
             var p = Assert.Single(again);
-            // No lock concept: a "protected" share imports unlocked and
-            // storage must not resurrect the lock; its data survives intact.
-            Assert.False(p.Protected);
+            // The sender's protection survives storage; data stays intact.
+            Assert.True(p.Protected);
             Assert.Equal("1.1.1.1", p.SelectedResolver);
             Assert.Equal(new[] { "1.1.1.1", "9.9.9.9" }, p.DnsResolvers);
         }

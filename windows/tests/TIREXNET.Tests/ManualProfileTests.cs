@@ -195,16 +195,29 @@ public class ShareExportTests
     }
 
     [Fact]
-    public void ProtectedShare_ImportsUnlocked_NoLockConcept()
+    public void ProtectedShare_On_RecipientCopyIsLocked()
     {
-        // 2026-12-31: no lock concept — a protected-flag share imports as a
-        // normal editable/copyable/shareable profile.
+        // Sender enabled Protected share: recipient cannot view/edit/copy/re-share.
         var link = ShareExport.CreateLink(Local(), protectedShare: true);
+        Assert.True(TirexShare.Decode(link).Protected);
         var imported = Assert.Single(ProfileParser.ParseText(link).Profiles);
-        Assert.False(imported.Protected);
-        Assert.Equal(imported.Endpoint, imported.DisplayEndpoint);
-        Assert.Null(ShareExport.WhyNotShareable(imported));
-        Assert.StartsWith(TirexShare.Scheme, ShareExport.CreateLink(imported, false));
+        Assert.True(imported.Protected);
+        Assert.NotEqual(imported.Endpoint, imported.DisplayEndpoint);
+        Assert.NotNull(ShareExport.WhyNotShareable(imported));
+        Assert.Throws<InvalidOperationException>(() => ShareExport.CreateLink(imported, false));
+        // The decoder must not open a protected share either.
+        Assert.False(StructuredDecoder.TryDecode(link, null, out _, out var err));
+        Assert.Contains("protected", err, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void OwnImport_StaysFullyEditable_EvenAfterProtectedShareExists()
+    {
+        // No-lock rule for own imports: pasting the config yourself is editable.
+        var own = Assert.Single(ProfileParser.ParseText(Local().Raw).Profiles);
+        Assert.False(own.Protected);
+        Assert.Null(ShareExport.WhyNotShareable(own));
+        Assert.True(StructuredDecoder.TryDecode(own.Raw, null, out _, out var err), err);
     }
 
     [Fact]

@@ -129,7 +129,7 @@ public class WindowsFix20261231Tests
     }
 
     [Fact]
-    public void ProtectedShare_ImportsUnlocked_EditableCopyableShareable()
+    public void ProtectedShare_On_ImportsLocked_NotEditableCopyableShareable()
     {
         var local = new Profile
         {
@@ -139,11 +139,15 @@ public class WindowsFix20261231Tests
         };
         var link = ShareExport.CreateLink(local, protectedShare: true);
         var imported = Assert.Single(ProfileParser.ParseText(link).Profiles);
-        Assert.False(imported.Protected);
-        Assert.Equal(imported.Endpoint, imported.DisplayEndpoint);
-        Assert.Null(ShareExport.WhyNotShareable(imported));
-        Assert.StartsWith(TirexShare.Scheme, ShareExport.CreateLink(imported, false));
-        Assert.True(StructuredDecoder.TryDecode(imported.Raw, null, out _, out var err), err);
+        Assert.True(imported.Protected);
+        Assert.NotEqual(imported.Endpoint, imported.DisplayEndpoint);
+        Assert.NotNull(ShareExport.WhyNotShareable(imported));
+        Assert.False(StructuredDecoder.TryDecode(link, null, out _, out var err));
+        Assert.Contains("protected", err, StringComparison.OrdinalIgnoreCase);
+        // Same config imported by the user themselves: fully editable.
+        var own = Assert.Single(ProfileParser.ParseText(local.Raw).Profiles);
+        Assert.False(own.Protected);
+        Assert.True(StructuredDecoder.TryDecode(own.Raw, null, out _, out var err2), err2);
     }
 
     [Fact]

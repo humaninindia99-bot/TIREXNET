@@ -513,10 +513,11 @@ namespace TIREXNET.UI
 
         // ------------------------------------------------------------------ share / export
 
-        /// <summary>Share a profile: Normal share (no lock — recipient can edit/copy/re-share) or the plain config; copy, save or show a QR code.</summary>
+        /// <summary>Share a profile: Normal share, Protected share (recipient cannot view/edit the config), or the plain config; copy, save or show a QR code. The chosen mode applies to the link, the saved file and the QR code alike.</summary>
         public static void Share(Window? owner, Profile p)
         {
             var rbNormal = new RadioButton { Content = "Normal share — the recipient can edit, duplicate and re-share", IsChecked = true, GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 6) };
+            var rbProtected = new RadioButton { Content = "Protected share — recipient cannot view or edit the config (only connect / disconnect / delete)", GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 6) };
             var rbPlain = new RadioButton { Content = "Plain configuration — NOT encrypted, works in other clients", GroupName = "sharemode", Foreground = B("TextBrush"), Margin = new Thickness(0, 0, 0, 10) };
             var box = new TextBox
             {
@@ -546,8 +547,11 @@ namespace TIREXNET.UI
                     }
                     else
                     {
-                        box.Text = ShareExport.CreateLink(p, protectedShare: false);
-                        note.Text = "Sensitive fields are encrypted: casual readers cannot see the host or credentials. Open it in TIREXNET on Android or Windows. There is no lock: the recipient can edit, copy and re-share.";
+                        var prot = rbProtected.IsChecked == true;
+                        box.Text = ShareExport.CreateLink(p, protectedShare: prot);
+                        note.Text = prot
+                            ? "PROTECTED share is ON: the recipient can only connect, disconnect and delete. Edit / view config, copy and re-share stay locked for them (app-level lock). The same protection applies to the QR code and the saved file."
+                            : "Normal share (protection OFF): sensitive fields are encrypted, but the recipient can edit, copy and re-share this profile.";
                     }
                 }
                 catch (Exception ex) when (ex is ShareException or InvalidOperationException or ArgumentException)
@@ -557,6 +561,7 @@ namespace TIREXNET.UI
                 }
             }
             rbNormal.Checked += (_, _) => Refresh();
+            rbProtected.Checked += (_, _) => Refresh();
             rbPlain.Checked += (_, _) => Refresh();
 
             var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 2) };
@@ -623,6 +628,7 @@ namespace TIREXNET.UI
             stack.Children.Add(Caption("How do you want to share \"" + p.Name + "\"?"));
             stack.Children.Add(new Border { Height = 8 });
             stack.Children.Add(rbNormal);
+            stack.Children.Add(rbProtected);
             stack.Children.Add(rbPlain);
             stack.Children.Add(box);
             stack.Children.Add(note);
