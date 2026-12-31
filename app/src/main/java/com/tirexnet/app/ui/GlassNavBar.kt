@@ -12,7 +12,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Bottom navigation — Home, Servers, Stats, Profile.
+ * Bottom navigation — Home, Servers, Stats, Telegram, Profile.
  * Flat bar on the surface colour with a hairline on top. The active destination gets a soft accent
  * pill behind its icon and an accent label; inactive ones are muted. Every cell is at least 48dp tall.
  * (Class name kept for compatibility; it is no longer glass.)
@@ -25,6 +25,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
         Tab(Icon.HOME, "Home"),
         Tab(Icon.SERVERS, "Servers"),
         Tab(Icon.STATS, "Stats"),
+        Tab(Icon.TELEGRAM, "Telegram"),
         Tab(Icon.PROFILE, "Profile")
     )
 
@@ -40,7 +41,7 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER
-        setPadding(ctx.dpi(8), ctx.dpi(2), ctx.dpi(8), 0)
+        setPadding(ctx.dpi(4), ctx.dpi(2), ctx.dpi(4), 0)
         background = LayerDrawable(arrayOf(ColorDrawable(Palette.stroke), ColorDrawable(Palette.bg1))).apply {
             setLayerInset(1, 0, ctx.dpi(2), 0, 0)
         }
@@ -64,12 +65,15 @@ class GlassNavBar(ctx: Context) : LinearLayout(ctx) {
             val pill = FrameLayout(ctx)
             val icon = IconView(ctx, tab.icon, Palette.muted)
             pill.addView(icon, FrameLayout.LayoutParams(ctx.dpi(22), ctx.dpi(22), Gravity.CENTER))
-            cell.addView(pill, LinearLayout.LayoutParams(ctx.dpi(60), ctx.dpi(32)))
+            cell.addView(pill, LinearLayout.LayoutParams(ctx.dpi(52), ctx.dpi(32)))
 
-            val label = ctx.tv(tab.title, 11f, Palette.muted, 1).apply {
+            val label = ctx.tv(tab.title, 10.5f, Palette.muted, 1).apply {
                 gravity = Gravity.CENTER
                 maxLines = 1
                 setSingleLine(true)
+                // Five destinations: the label must never clip ("Telegram" included).
+                setPadding(ctx.dpi(1), 0, ctx.dpi(1), 0)
+                includeFontPadding = false
             }
             cell.addView(label, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = ctx.dpi(2)

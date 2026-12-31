@@ -103,6 +103,8 @@ import com.tirexnet.app.ui.FlagBadge
 import com.tirexnet.app.ui.GlassCard
 import com.tirexnet.app.ui.Kit
 import com.tirexnet.app.ui.GlassNavBar
+import com.tirexnet.app.thefeed.TheFeedScreen
+import com.tirexnet.app.thefeed.TheFeedStore
 import com.tirexnet.app.ui.Icon
 import com.tirexnet.app.ui.IconView
 import com.tirexnet.app.ui.LinearMeter
@@ -482,13 +484,21 @@ private fun savePanelSession(
     private fun handleIncomingIntent(i: Intent?) {
         if (i == null || crashScreenShown) return
         val data = i.data ?: return
-        if (i.action != Intent.ACTION_VIEW || !"tirexnet".equals(data.scheme, ignoreCase = true)) return
+        val scheme = data.scheme.orEmpty()
+        if (i.action != Intent.ACTION_VIEW ||
+            (!"tirexnet".equals(scheme, ignoreCase = true) && !"thefeed".equals(scheme, ignoreCase = true))) return
         val text = i.dataString.orEmpty().trim()
         i.data = null // consume it: re-creation or a later onNewIntent must not import twice
+        val detected = ConfigDetector.detect(text)
         if (!TirexNetShare.isTirexNetShare(text) &&
-            ConfigDetector.detect(text) != ConfigEngine.TIREXNET_DNS) {
-            toast("لینک tirexnet:// نامعتبر است.")
+            detected != ConfigEngine.TIREXNET_DNS && detected != ConfigEngine.THEFEED) {
+            toast("لینک نامعتبر است.")
             return
+        }
+        if (detected == ConfigEngine.THEFEED) {
+            TheFeedStore.setActiveConfig(this, text)
+            currentTab = 3 // Telegram section
+            render()
         }
         toast("Importing…")
         importText(text)
@@ -714,13 +724,13 @@ private fun savePanelSession(
             tabViews = emptyList()
             content.addView(buildLogin(), FrameLayout.LayoutParams(MATCH, MATCH))
         } else {
-            tabViews = listOf(buildHomeTab(), buildServersTab(), buildStatsTab(), buildProfileTab())
+            tabViews = listOf(buildHomeTab(), buildServersTab(), buildStatsTab(), buildTelegramTab(), buildProfileTab())
             for (v in tabViews) content.addView(v, FrameLayout.LayoutParams(MATCH, MATCH))
             val bar = GlassNavBar(this)
             bar.onSelect = { showTab(it) }
             nav = bar
             column.addView(bar, lp(MATCH, dpi(68)))
-            showTab(currentTab.coerceIn(0, 3), false)
+            showTab(currentTab.coerceIn(0, 4), false)
         }
 
         setContentView(rootFrame)
@@ -1005,7 +1015,7 @@ private fun savePanelSession(
         val slider = SlideConnectControl(this).apply {
             state = this@MainActivity.state
             onToggle = { connectFromSlider() }
-            onSettings = { showTab(3); scrollToSettings() }
+            onSettings = { showTab(4); scrollToSettings() }
             contentDescription = "Slide to connect or disconnect"
         }
         connectSlider = slider
@@ -1620,6 +1630,19 @@ private fun savePanelSession(
     }
 
     // ------------------------------------------------------------- Profile
+    // ---------------------------------------------------------------- Telegram (TheFeed)
+    private fun buildTelegramTab(): View {
+        return TheFeedScreen(
+            this,
+            onImportConfig = { raw ->
+                // Same import pipeline as Paste/File: the config lands in the
+                // profile list, fully decodable/editable like every other format.
+                importText(raw)
+            },
+            onToast = { message -> toast(message) }
+        )
+    }
+
     private fun buildProfileTab(): View {
         val (sv, col) = tabScroll()
         profileScroll = sv
@@ -3495,6 +3518,15 @@ private fun buildLogin(): View {
             showTab(1)
             return
         }
+        if (engine == ConfigEngine.THEFEED) {
+            // A TheFeed config is a feed profile, not a tunnel: activate it and
+            // open the Telegram section where Feed/Mirror/Chat live.
+            TheFeedStore.setActiveConfig(this, raw)
+            toast("کانفیگ TheFeed فعال شد.")
+            render()
+            showTab(3)
+            return
+        }
         val proxyMode = prefs.getString("connection_mode", "vpn") == "proxy"
         if (
             proxyMode &&
@@ -4081,7 +4113,7 @@ private fun buildLogin(): View {
             ConfigDetector.detect(t) == ConfigEngine.OPENVPN) return listOf(t)
 
         val lines = t.lineSequence().map { it.trim() }.filter { it.isNotEmpty() && !it.startsWith("#") }.toList()
-        val slipSchemes = listOf("slipnet://", "slipnet-enc://", "slipnet-bundle-enc://", "tirexnet://", "soar://", "cottendns://", "masterdns://")
+        val slipSchemes = listOf("slipnet://", "slipnet-enc://", "slipnet-bundle-enc://", "tirexnet://", "soar://", "cottendns://", "masterdns://", "thefeed://")
         fun isSlipStart(line: String) = slipSchemes.any { line.startsWith(it, true) }
         if (lines.firstOrNull()?.let(::isSlipStart) == true) {
             // A share URI may be wrapped over several lines by chat apps.
@@ -4673,7 +4705,7 @@ private fun buildLogin(): View {
 
             runOnUiThread {
     addingPanelLogin = false
-    currentTab = 3
+    currentTab = 4
     serversState = ServersState.IDLE
     servers = emptyList()
 

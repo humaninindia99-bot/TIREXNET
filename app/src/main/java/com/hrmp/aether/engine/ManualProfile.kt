@@ -26,7 +26,8 @@ enum class ManualProtocol(val label: String, val group: String) {
     MASTERDNS("MasterDNS", "DNS Tunnel"), STORMDNS("StormDNS", "DNS Tunnel"),
     COTTENDNS("CottenDNS", "DNS Tunnel"),
     MHRV("MHRV", "Other"), DNS_CHANGER("DNS Changer", "Other"),
-    SNI_SPOOF("Patterniha SNI", "Other");
+    SNI_SPOOF("Patterniha SNI", "Other"),
+    THEFEED("TheFeed", "Feed");
 
     val isSlipNet: Boolean get() = group == "SlipNet"
 
@@ -266,6 +267,29 @@ object ManualProfile {
             ManualProtocol.SLIPNET_VLESS ->
                 SlipNetManualProfile.fields(p, name).map { it.copy(section = slipNetSection(it.key)) }
                     .sortedBy { SLIPNET_SECTION_ORDER.indexOf(it.section).let { i -> if (i < 0) 99 else i } }
+            ManualProtocol.THEFEED -> listOf(
+                name,
+                FieldSpec("scheme", "Config scheme", FieldKind.CHOICE, section = "Server",
+                    choices = listOf("thefeed", "tirexnet-feed"), default = "thefeed",
+                    hint = "thefeed:// (TheFeed) or tirexnet://feed/ (TirexNet)"),
+                FieldSpec("domain", "Feed domain", required = true, section = "Server",
+                    hint = "NS-delegated feed subdomain, e.g. f.example.com"),
+                FieldSpec("key", "Feed key / passphrase", FieldKind.SECRET, required = true,
+                    section = "Credentials"),
+                FieldSpec("serverKey", "Server key (sk=)", FieldKind.SECRET, section = "Credentials",
+                    hint = "Pinned ed25519 public key, base64url (optional but recommended)"),
+                FieldSpec("extraDomains", "Extra feed domains (d=)", FieldKind.MULTILINE,
+                    section = "Domains", hint = "One per line (optional)"),
+                FieldSpec("chatDomains", "Chat domains (c=)", FieldKind.MULTILINE,
+                    hint = "One per line (optional)"),
+                FieldSpec("mtprotoDomains", "Telegram MTProto domains (m=)", FieldKind.MULTILINE,
+                    hint = "One per line (optional)"),
+                FieldSpec("apiBase", "API base (api=)", section = "Server",
+                    hint = "http://host:2088 (optional; default is the TirexNet Feed server)"),
+                FieldSpec("resolvers", "Bootstrap resolvers (r=)", FieldKind.MULTILINE,
+                    section = "DNS", hint = "One IP or IP:port per line",
+                    default = "1.1.1.1\n8.8.8.8")
+            )
             ManualProtocol.SOAR_LINK -> whiteDnsFields("soar")
             ManualProtocol.TIREXNET_DNS -> tirexNetDnsFields()
             ManualProtocol.MASTERDNS -> listOf(
@@ -476,6 +500,7 @@ object ManualProfile {
             ManualProtocol.STORMDNS -> return buildStormDns(v, name)
             ManualProtocol.COTTENDNS -> return buildCottenDns(v, name)
             ManualProtocol.TIREXNET_DNS -> return buildTirexNetDns(v, name)
+            ManualProtocol.THEFEED -> return buildTheFeed(v, name)
             ManualProtocol.SOAR_LINK -> return buildSoarLink(v, name)
             ManualProtocol.XRAY_JSON -> return buildXrayJson(v, name)
             ManualProtocol.OPENVPN -> return buildOpenVpn(v, name)
@@ -779,6 +804,38 @@ TUNNEL_MODE = "$mode"
             return ManualOutcome.Invalid("domain", "The TirexNet DNS engine rejected this profile. Check domain, pubkey and token.")
         }
         return ManualOutcome.Ok(raw, profileName)
+    }
+
+    private fun buildTheFeed(v: Map<String, String>, name: String): ManualOutcome {
+        val domain = v["domain"].orEmpty().trim().lowercase().trimEnd('.')
+        if (!isValidHost(domain) || !domain.contains('.')) {
+            return ManualOutcome.Invalid("domain", "Feed domain must be a valid domain name.")
+        }
+        val key = v["key"].orEmpty()
+        if (key.isBlank()) return ManualOutcome.Invalid("key", "Feed key is required.")
+        fun lines(field: String): List<String> =
+            v[field].orEmpty().split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }
+        val extra = PreservedFields.parse(v)
+            .filter { it.first.startsWith("query.") }
+            .associate { it.first.removePrefix("query.") to it.second }
+        val cfg = com.tirexnet.app.thefeed.TheFeedConfig(
+            scheme = v["scheme"].orEmpty().ifBlank { "thefeed" },
+            domain = domain,
+            key = key,
+            nickname = name.ifBlank { domain },
+            serverKey = v["serverKey"].orEmpty().trim(),
+            extraDomains = lines("extraDomains").map { it.lowercase() },
+            chatDomains = lines("chatDomains").map { it.lowercase() },
+            mtprotoDomains = lines("mtprotoDomains").map { it.lowercase() },
+            apiBase = v["apiBase"].orEmpty().trim().trimEnd('/'),
+            resolvers = lines("resolvers"),
+            extraParams = extra
+        )
+        val raw = cfg.build()
+        if (com.tirexnet.app.thefeed.TheFeedConfig.parse(raw) == null) {
+            return ManualOutcome.Invalid("domain", "The generated TheFeed config was rejected by the importer.")
+        }
+        return ManualOutcome.Ok(raw, cfg.displayName)
     }
 
     private fun buildSoarLink(v: Map<String, String>, name: String): ManualOutcome =

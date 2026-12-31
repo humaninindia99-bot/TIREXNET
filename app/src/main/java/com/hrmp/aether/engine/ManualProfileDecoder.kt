@@ -48,6 +48,7 @@ object ManualProfileDecoder {
                 normalized.startsWith("trojan://", true) -> decodeUri(normalized, ManualProtocol.TROJAN)
                 normalized.startsWith("vmess://", true) -> decodeVmess(normalized)
                 normalized.startsWith("ss://", true) -> decodeShadowsocks(normalized)
+                com.tirexnet.app.thefeed.TheFeedConfig.isTheFeed(normalized) -> decodeTheFeed(normalized)
                 normalized.startsWith("tirexnet://", true) -> decodeTirexNetDns(normalized)
                 normalized.startsWith("masterdns://", true) -> decodeMasterDns(normalized)
                 normalized.startsWith("stormdns://", true) -> decodeStormDns(normalized)
@@ -82,6 +83,24 @@ object ManualProfileDecoder {
         Regex("(?im)^\\s*remote\\s+\\S+").containsMatchIn(raw) &&
             (Regex("(?im)^\\s*(client|dev\\s+tun\\d*|proto\\s+(udp|tcp))\\b").containsMatchIn(raw) ||
                 raw.contains("<ca>", true))
+
+    /** thefeed://<domain>/<key>?n=&sk=&d=&c=&m=&api=&r= — every section editable. */
+    private fun decodeTheFeed(raw: String): Decoded? {
+        val cfg = com.tirexnet.app.thefeed.TheFeedConfig.parse(raw) ?: return null
+        val values = linkedMapOf<String, String>()
+        values["name"] = cfg.nickname
+        values["scheme"] = cfg.scheme
+        values["domain"] = cfg.domain
+        values["key"] = cfg.key
+        values["serverKey"] = cfg.serverKey
+        values["extraDomains"] = cfg.extraDomains.joinToString("\n")
+        values["chatDomains"] = cfg.chatDomains.joinToString("\n")
+        values["mtprotoDomains"] = cfg.mtprotoDomains.joinToString("\n")
+        values["apiBase"] = cfg.apiBase
+        values["resolvers"] = cfg.resolvers.joinToString("\n")
+        val preserved = cfg.extraParams.map { "query." + it.key to it.value }
+        return finish(ManualProtocol.THEFEED, values, preserved)
+    }
 
     private fun finish(
         protocol: ManualProtocol,

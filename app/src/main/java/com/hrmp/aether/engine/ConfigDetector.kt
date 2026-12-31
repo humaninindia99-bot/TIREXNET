@@ -1,6 +1,6 @@
 package com.tirexnet.app.engine
 
-enum class ConfigEngine { XRAY, WIREGUARD, AMNEZIAWG, OPENVPN, MHRV, DNS_TUNNEL, COTTENDNS, MASTERDNS, TIREXNET_DNS, DNS_CHANGER, SNI_SPOOF, SLIPNET, UNKNOWN }
+enum class ConfigEngine { XRAY, WIREGUARD, AMNEZIAWG, OPENVPN, MHRV, DNS_TUNNEL, COTTENDNS, MASTERDNS, TIREXNET_DNS, DNS_CHANGER, SNI_SPOOF, SLIPNET, THEFEED, UNKNOWN }
 
 object ConfigDetector {
     fun detect(raw: String): ConfigEngine {
@@ -26,6 +26,11 @@ object ConfigDetector {
                 return if (WhiteDnsProfiles.decode(s)?.isValid == true) ConfigEngine.COTTENDNS else ConfigEngine.UNKNOWN
             }
             return if (EngineProfiles.decodeCottenDns(s) != null) ConfigEngine.COTTENDNS else ConfigEngine.UNKNOWN
+        }
+        // TheFeed configs (thefeed:// and tirexnet://feed/) are feed profiles,
+        // imported into the profile list and opened in the Telegram section.
+        if (com.tirexnet.app.thefeed.TheFeedConfig.isTheFeed(s)) {
+            return if (com.tirexnet.app.thefeed.TheFeedConfig.parse(s) != null) ConfigEngine.THEFEED else ConfigEngine.UNKNOWN
         }
         if (lower.startsWith("tirexnet://")) return if (runCatching { tirexnet.dns.TirexNetDnsEngine.parseUri(s) }.isSuccess) ConfigEngine.TIREXNET_DNS else ConfigEngine.UNKNOWN
         if (lower.startsWith("masterdns://")) {

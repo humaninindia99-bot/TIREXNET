@@ -74,6 +74,12 @@ object ProfileParser {
                     }
                     port = 53
                 }
+                engine == ConfigEngine.THEFEED -> {
+                    val cfg = com.tirexnet.app.thefeed.TheFeedConfig.parse(raw)
+                    name = cfg?.displayName.orEmpty().ifBlank { "TheFeed" }
+                    host = cfg?.domain.orEmpty()
+                    port = 53
+                }
                 engine == ConfigEngine.TIREXNET_DNS -> {
                     val cfg = runCatching { tirexnet.dns.TirexNetDnsEngine.parseUri(raw) }.getOrNull()
                     name = cfg?.name.orEmpty().ifBlank { "TIREXNET DNS" }

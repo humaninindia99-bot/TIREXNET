@@ -163,6 +163,33 @@ object Icons {
                 line(c, 13f, 7f, 17f, 11f, p)
             }
             Icon.BOLT -> poly(c, p, true, 13f, 2.5f, 4.5f, 13.5f, 11.5f, 13.5f, 10.5f, 21.5f, 19.5f, 10f, 12.5f, 10f)
+            Icon.TELEGRAM -> {
+                // Paper plane inside a circle (Telegram mark, line style).
+                c.drawCircle(12f, 12f, 9.5f, p)
+                poly(c, p, true, 6.2f, 12.4f, 17.8f, 7.2f, 14.6f, 17.4f, 11.6f, 14.4f, 8.6f, 16.2f, 9.4f, 13.2f)
+                line(c, 11.6f, 14.4f, 17.8f, 7.2f, p)
+            }
+            Icon.FEED -> {
+                path.reset(); path.moveTo(5f, 19f)
+                rect.set(5f, 5f, 19f, 19f); path.arcTo(rect, 90f, 90f)
+                c.drawPath(path, p)
+                path.reset(); path.moveTo(5f, 14.5f)
+                rect.set(5f, 9.5f, 14.5f, 19f); path.arcTo(rect, 90f, 90f)
+                c.drawPath(path, p)
+                dot(c, 6.4f, 17.6f, 1.5f, p)
+            }
+            Icon.MIRROR -> {
+                rect.set(3.5f, 4f, 15.5f, 16f); c.drawRoundRect(rect, 1.5f, 1.5f, p)
+                poly(c, p, false, 8.5f, 20f, 20.5f, 20f, 20.5f, 8f)
+                line(c, 7f, 9f, 12f, 9f, p); line(c, 7f, 12.5f, 10.5f, 12.5f, p)
+            }
+            Icon.CHAT -> {
+                path.reset()
+                path.moveTo(4f, 5.5f); path.lineTo(20f, 5.5f); path.lineTo(20f, 16f)
+                path.lineTo(12f, 16f); path.lineTo(7f, 20f); path.lineTo(7f, 16f); path.lineTo(4f, 16f)
+                path.close(); c.drawPath(path, p)
+                dot(c, 8.5f, 10.75f, 1.1f, p); dot(c, 12f, 10.75f, 1.1f, p); dot(c, 15.5f, 10.75f, 1.1f, p)
+            }
             Icon.QR -> {
                 rect.set(3.5f, 3.5f, 10.5f, 10.5f); c.drawRoundRect(rect, 1f, 1f, p)
                 rect.set(13.5f, 3.5f, 20.5f, 10.5f); c.drawRoundRect(rect, 1f, 1f, p)
@@ -188,5 +215,5 @@ object Icons {
 enum class Icon {
     HOME, SERVERS, STATS, PROFILE, POWER, REFRESH, GEAR, CHEVRON,
     SEARCH, LOGOUT, COPY, TRASH, CHECK, INFO, SHIELD, SUN, MOON, PLUS,
-    GLOBE, BACK, FILE, PASTE, EDIT, BOLT, QR
+    GLOBE, BACK, FILE, PASTE, EDIT, BOLT, QR, TELEGRAM, FEED, MIRROR, CHAT
 }
