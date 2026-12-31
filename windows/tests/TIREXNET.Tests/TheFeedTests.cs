@@ -265,7 +265,9 @@ public class TheFeedTests
     public void CompactUi_PaginationSearchCollapseMarkers()
     {
         var script = TheFeedCompactUi.Script;
-        Assert.Contains("پیام‌های قدیمی‌تر", script);   // load older
+        Assert.Contains("۲۰ پیام قبلی‌تر", script);      // load previous 20
+        Assert.Contains("var PAGE = 20", script);       // newest 20 only
+        Assert.Contains("tfSrc", script);               // hidden media not downloaded
         Assert.Contains("جستجو در پیام‌ها", script);     // search/filter
         Assert.Contains("'ادامه'", script);              // collapse toggle
         Assert.Contains("'بستن'", script);

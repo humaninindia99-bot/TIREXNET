@@ -429,43 +429,59 @@ try {
     $report.Add("- Soar: NOT built ($($_.Exception.Message)).")
   }
 
-  # Slipstream (Rust client, best effort: the build needs cmake, OpenSSL and the slipstream-rust submodule).
+  # Slipstream (Rust client). The pinned anonvector fork has no Windows
+  # support (POSIX-only build.rs: cc/ar/pthread/lib*.a); upstream
+  # Mygod/slipstream-rust builds on windows-latest CI for x64+arm64, and
+  # the same recipe covers x86 (Win32 + x86-windows-static-md + i686).
   try {
-    $ssSrc = Join-Path $src 'app\src\main\rust\slipstream-rust'
-    if (-not (Test-Path (Join-Path $ssSrc 'Cargo.toml'))) {
-      git -C $src submodule update --init --recursive -- 'app/src/main/rust/slipstream-rust' 2>$null
-      $global:LASTEXITCODE = 0
+    $ssSrc = Join-Path $work 'slipstream-rust-win'
+    if (Test-Path $ssSrc) { Remove-Item $ssSrc -Recurse -Force }
+    git clone --quiet https://github.com/Mygod/slipstream-rust $ssSrc
+    if ($LASTEXITCODE -ne 0) { throw 'slipstream-rust clone failed' }
+    git -C $ssSrc checkout --quiet 7de506b222c83ae97a19a618e33fe26899af1bd5
+    if ($LASTEXITCODE -ne 0) { throw 'slipstream-rust pinned checkout failed' }
+    git -C $ssSrc submodule update --init --recursive -- vendor/picoquic
+    if ($LASTEXITCODE -ne 0) { throw 'picoquic submodule init failed' }
+
+    $rustTarget = @{ x64 = 'x86_64-pc-windows-msvc'; x86 = 'i686-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }[$Arch]
+    $vsPlatform = @{ x64 = 'x64'; x86 = 'Win32'; arm64 = 'ARM64' }[$Arch]
+    $triplet    = @{ x64 = 'x64-windows-static-md'; x86 = 'x86-windows-static-md'; arm64 = 'arm64-windows-static-md' }[$Arch]
+
+    $vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { 'C:\vcpkg' }
+    & (Join-Path $vcpkgRoot 'vcpkg.exe') install 'pkgconf:x64-windows' "openssl:$triplet"
+    if ($LASTEXITCODE -ne 0) { throw "vcpkg install openssl:$triplet failed" }
+    $opensslRoot = Join-Path $vcpkgRoot "installed\$triplet"
+    $pkgconf = Join-Path $vcpkgRoot 'installed\x64-windows\tools\pkgconf\pkgconf.exe'
+    $env:PKG_CONFIG = $pkgconf
+    $env:PKG_CONFIG_EXECUTABLE = $pkgconf
+    $env:PKG_CONFIG_PATH = Join-Path $opensslRoot 'lib\pkgconfig'
+    $env:OPENSSL_ROOT_DIR = $opensslRoot
+    $env:OPENSSL_INCLUDE_DIR = Join-Path $opensslRoot 'include'
+    $env:OPENSSL_LIB_DIR = Join-Path $opensslRoot 'lib'
+    $env:CARGO_TERM_COLOR = 'never'
+
+    Push-Location $ssSrc
+    try {
+      # Builds picotls+picoquic with CMake/MSVC, stages static OpenSSL and
+      # exports PICOQUIC_INCLUDE_DIR/PICOQUIC_LIB_DIR/PICOTLS_INCLUDE_DIR.
+      . .\scripts\build_picoquic_windows.ps1 -Platform $vsPlatform
+      rustup target add $rustTarget
+      cargo build -p slipstream-client --release --target $rustTarget
+      if ($LASTEXITCODE -ne 0) { throw 'cargo build slipstream-client failed' }
+      $built = Join-Path $ssSrc "target\$rustTarget\release\slipstream-client.exe"
+      if (-not (Test-Path $built)) { throw 'slipstream-client.exe not found after cargo build' }
+      Copy-Item $built (Join-Path $snDir 'slipstream-client.exe') -Force
+      $report.Add("- Slipstream: built slipstream-client.exe for $rustTarget (upstream Mygod/slipstream-rust).")
     }
-    if (Test-Path (Join-Path $ssSrc 'Cargo.toml')) {
-      $env:CARGO_TERM_COLOR = 'never'
-      Push-Location $ssSrc
-      try {
-        if ($Arch -eq 'x64') {
-          cargo build -p slipstream-client --release
-        } else {
-          $rustTarget = @{ x86 = 'i686-pc-windows-msvc'; arm64 = 'aarch64-pc-windows-msvc' }[$Arch]
-          rustup target add $rustTarget
-          cargo build -p slipstream-client --release --target $rustTarget
-        }
-        if ($LASTEXITCODE -ne 0) { throw 'cargo build slipstream-client failed' }
-        $built = Get-ChildItem -Path target -Recurse -Filter slipstream-client.exe -ErrorAction SilentlyContinue |
-          Where-Object { $_.FullName -match 'release' } | Select-Object -First 1
-        if (-not $built) { throw 'slipstream-client.exe not found after cargo build' }
-        Copy-Item $built.FullName (Join-Path $snDir 'slipstream-client.exe') -Force
-        $report.Add('- Slipstream: built slipstream-client.exe from the slipstream-rust submodule.')
-      }
-      finally {
-        Pop-Location
-      }
-    }
-    else {
-      $report.Add('- Slipstream: source submodule missing; Slipstream profiles need slipstream-client.exe.')
-    }
+    finally { Pop-Location }
   }
   catch {
+    # Slipstream is a required engine on every architecture.
+    if (-not $AllowMissingSlipNet) { throw "Slipstream runtime build failed; stopping package build: $_" }
     $global:LASTEXITCODE = 0
     Write-Warning "Slipstream was NOT built: $_"
     $report.Add("- Slipstream: NOT built ($($_.Exception.Message)).")
+  }
   }
 }
 catch {
@@ -688,16 +704,15 @@ if ($Arch -eq 'x64') {
     $report.Add("- MHRV: built from pinned tag $($m.version) for Windows $Arch (no official upstream asset for this architecture).")
   }
   catch {
-    $global:LASTEXITCODE = 0
-    Write-Warning "MHRV was NOT built for Windows ${Arch}: $_"
-    $report.Add("- MHRV: NOT built for Windows $Arch ($($_.Exception.Message)).")
+    # MHRV is a required engine on every architecture: never ship a
+    # package silently without it.
+    throw "MHRV runtime build failed for Windows ${Arch}; stopping package build: $_"
   }
 }
 
 $mCli = Get-ChildItem $mDir -Recurse -Filter 'mhrv-rs.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $mCli) {
-  if ($Arch -eq 'x64') { throw 'MHRV archive did not contain mhrv-rs.exe.' }
-  Write-Warning "mhrv-rs.exe is missing for Windows $Arch; the MHRV engine will be unavailable in this package."
+  throw "MHRV mhrv-rs.exe is missing for Windows $Arch; stopping package build (every engine ships on every architecture)."
 }
 
 $mUi = Get-ChildItem $mDir -Recurse -Filter 'mhrv-rs-ui.exe' -ErrorAction SilentlyContinue | Select-Object -First 1

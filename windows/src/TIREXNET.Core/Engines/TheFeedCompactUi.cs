@@ -6,8 +6,9 @@ namespace TIREXNET.Core.Engines;
 /// upstream feed renders every cached message of a channel at once, which is
 /// a very long page; this layer only post-processes the rendered DOM
 /// (#messages &gt; .msg, the upstream markup) and adds:
-///   * pagination — newest 30 messages first, «پیام‌های قدیمی‌تر» reveals
-///     older ones 30 at a time without losing scroll position;
+///   * pagination — newest 20 messages first, «۲۰ پیام قبلی‌تر» at the end
+///     of the list reveals older ones 20 at a time without losing scroll
+///     position; media of hidden messages is not downloaded until shown,
 ///   * search/filter inside the open channel (Persian/Arabic letter and
 ///     ZWNJ tolerant), suspending pagination while searching;
 ///   * long posts collapsed with an «ادامه» / «بستن» toggle;
@@ -20,7 +21,7 @@ public static class TheFeedCompactUi
     public const string Script = """
 (function () {
   'use strict';
-  var PAGE = 30, COLLAPSE_CHARS = 600, COLLAPSE_LINES = 9;
+  var PAGE = 20, COLLAPSE_CHARS = 600, COLLAPSE_LINES = 9;
   function norm(s) {
     return (s || '').toLowerCase()
       .replace(/ي/g, 'ی').replace(/ك/g, 'ک').replace(/\u200C/g, ' ')
@@ -64,7 +65,7 @@ public static class TheFeedCompactUi
   (document.head || document.documentElement).appendChild(style);
 
   var state = { revealed: 0, query: '', channel: null, applying: false };
-  var toolbar = null, searchInput = null, olderBtn = null, countEl = null, observer = null;
+  var toolbar = null, searchInput = null, olderBtn = null, countEl = null, observer = null, footer = null;
 
   function ensureToolbar(el) {
     if (toolbar && toolbar.isConnected) return;
@@ -77,9 +78,11 @@ public static class TheFeedCompactUi
     searchInput.placeholder = 'جستجو در پیام‌ها…';
     searchInput.setAttribute('aria-label', 'جستجو در پیام‌ها');
     searchInput.value = state.query;
+    var searchTimer = null;
     searchInput.addEventListener('input', function () {
       state.query = searchInput.value;
-      apply();
+      if (searchTimer) clearTimeout(searchTimer);
+      searchTimer = setTimeout(apply, 180);
     });
     olderBtn = document.createElement('button');
     olderBtn.type = 'button';
@@ -95,9 +98,17 @@ public static class TheFeedCompactUi
     countEl = document.createElement('span');
     countEl.className = 'tf-count';
     toolbar.appendChild(searchInput);
-    toolbar.appendChild(olderBtn);
     toolbar.appendChild(countEl);
     el.parentNode.insertBefore(toolbar, el);
+    // The load-older button lives at the END of the message list: the user
+    // scrolls through the newest 20 and taps it for the previous 20.
+    footer = document.createElement('div');
+    footer.className = 'tf-toolbar';
+    footer.dir = 'rtl';
+    footer.style.justifyContent = 'center';
+    olderBtn.style.width = '100%';
+    footer.appendChild(olderBtn);
+    el.parentNode.insertBefore(footer, el.nextSibling);
   }
 
   var KEEP = ['msg-meta', 'media-card', 'media-album', 'media-tag', 'reply-preview', 'poll-card'];
@@ -147,14 +158,28 @@ public static class TheFeedCompactUi
       if (channel !== null) state.channel = channel;
 
       var msgs = Array.prototype.slice.call(el.querySelectorAll(':scope > .msg'));
-      msgs.forEach(collapseMsg);
       var searching = norm(state.query).length > 0;
       var win = pageWindow(msgs.length, state.revealed);
       var visible = 0;
       msgs.forEach(function (msg, i) {
         var show = searching ? matches(msg.textContent, state.query) : i >= win.start;
         msg.classList.toggle('tf-hidden', !show);
-        if (show) visible++;
+        if (show) { visible++; collapseMsg(msg); }
+        // Hidden messages must not download media: park img/video sources
+        // until the message is revealed (20 at a time), restore on show.
+        var media = msg.querySelectorAll('img,video');
+        for (var m = 0; m < media.length; m++) {
+          var node = media[m];
+          node.loading = 'lazy';
+          if (!show && node.getAttribute('src')) {
+            node.dataset.tfSrc = node.getAttribute('src');
+            node.removeAttribute('src');
+            if (node.tagName === 'VIDEO') { node.preload = 'none'; try { node.pause(); } catch (e) {} }
+          } else if (show && node.dataset.tfSrc) {
+            node.setAttribute('src', node.dataset.tfSrc);
+            delete node.dataset.tfSrc;
+          }
+        }
       });
       // Hide a date separator when no visible message follows it.
       var children = Array.prototype.slice.call(el.children);
@@ -171,7 +196,7 @@ public static class TheFeedCompactUi
       if (olderBtn) {
         var showOlder = !searching && win.hidden > 0;
         olderBtn.style.display = showOlder ? '' : 'none';
-        olderBtn.textContent = 'پیام‌های قدیمی‌تر (' + win.hidden + ')';
+        olderBtn.textContent = '۲۰ پیام قبلی‌تر (' + win.hidden + ' پیام قدیمی‌تر مانده)';
       }
       if (countEl) {
         countEl.textContent = msgs.length === 0 ? '' :
@@ -179,6 +204,7 @@ public static class TheFeedCompactUi
                     : visible + ' از ' + msgs.length + ' پیام';
       }
       toolbar.style.display = msgs.length === 0 ? 'none' : '';
+      if (footer) footer.style.display = (!searching && win.hidden > 0) ? '' : 'none';
     } finally {
       state.applying = false;
     }
