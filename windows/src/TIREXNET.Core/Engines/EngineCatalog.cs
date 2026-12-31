@@ -73,13 +73,28 @@ public static class EngineCatalog
     {
         var info = Get(p.Engine);
         if (!IsRuntimeAvailable(p.Engine))
-            return $"{info.Name} runtime is missing from this installation. Reinstall TIREXNET.";
+            return $"{info.Name} runtime is missing from this installation ({MissingPath(p.Engine)}). " +
+                   "Use the Setup/Portable package (engines folder next to TIREXNET.exe), or reconnect while online so TIREXNET can download the engine.";
+        if (p.Engine == EngineKind.SlipNet && Parsing.SlipNetProfile.TryGetSoar(p.Raw) != null && !File.Exists(AppPaths.SoarExe))
+            return $"Soar runtime is missing from this installation ({AppPaths.SoarExe}). " +
+                   "Use the Setup/Portable package (engines folder next to TIREXNET.exe), or reconnect while online so TIREXNET can download the engine.";
         if (p.Engine == EngineKind.Xray && p.Protocol == SniSpoofProfile.ProtocolName && !File.Exists(AppPaths.SnispfExe))
             return "The Patterniha relay (SNISPF) is missing from this installation. Reinstall TIREXNET.";
         if (p.Engine is EngineKind.Xray or EngineKind.SlipNet or EngineKind.Mhrv && s.Mode == ConnectionMode.Vpn && !IsTun2SocksAvailable)
             return "VPN mode runtime is missing: tun2socks and Wintun are not installed in this build.";
         return null;
     }
+
+    private static string MissingPath(EngineKind kind) => kind switch
+    {
+        EngineKind.SlipNet => AppPaths.SlipNetExe,
+        EngineKind.MasterDns => AppPaths.MasterDnsExe,
+        EngineKind.CottenDns => AppPaths.CottenDnsExe,
+        EngineKind.StormDns => AppPaths.StormDnsExe,
+        EngineKind.TheFeed => AppPaths.TheFeedExe,
+        EngineKind.Xray => AppPaths.XrayExe,
+        _ => AppPaths.EnginesDir,
+    };
 
     public static string Describe(Profile p, AppSettings s)
     {

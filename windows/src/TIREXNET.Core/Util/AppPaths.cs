@@ -3,7 +3,18 @@ namespace TIREXNET.Core;
 public static class AppPaths
 {
     public static string AppDir => AppContext.BaseDirectory;
-    public static string EnginesDir => Path.Combine(AppDir, "engines");
+    /// <summary>Engines next to the exe; if that tree is absent (standalone exe),
+    /// the per-user copy restored by EngineBootstrap is used instead.</summary>
+    public static string EnginesDir
+    {
+        get
+        {
+            var local = Path.Combine(AppDir, "engines");
+            if (Directory.Exists(local)) return local;
+            var restored = Path.Combine(DataDir, "engines");
+            return Directory.Exists(restored) ? restored : local;
+        }
+    }
     public static string XrayDir => Path.Combine(EnginesDir, "xray");
     public static string XrayExe => Path.Combine(XrayDir, "xray.exe");
     public static string Tun2SocksDir => Path.Combine(EnginesDir, "tun2socks");

@@ -43,6 +43,8 @@ public sealed class TheFeedService
                 return BaseUri!;
             StopLocked();
             if (!File.Exists(AppPaths.TheFeedExe))
+                await EngineBootstrap.TryRestoreAsync(EngineKind.TheFeed, ct).ConfigureAwait(false);
+            if (!File.Exists(AppPaths.TheFeedExe))
                 throw new EngineException("The Telegram (TheFeed) runtime is missing from this installation (engines\\thefeed\\thefeed-client.exe). Reinstall TIREXNET.");
             Port = FreePort();
             Password = Convert.ToHexString(RandomNumberGenerator.GetBytes(24)).ToLowerInvariant();

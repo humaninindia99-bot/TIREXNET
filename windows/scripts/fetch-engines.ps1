@@ -333,25 +333,18 @@ try {
     }
   }
 
-  # IMPORTANT: initialize every nested Go module submodule.
-  git -C $src submodule sync --recursive
-  if ($LASTEXITCODE -ne 0) {
-    throw 'SlipNet recursive submodule sync failed.'
-  }
-
-  git -C $src submodule update --init --recursive
-  if ($LASTEXITCODE -ne 0) {
-    throw 'SlipNet recursive submodule initialization failed.'
-  }
-
-  $subStatus = @(git -C $src submodule status --recursive)
-  if ($LASTEXITCODE -ne 0) {
-    throw 'Could not verify SlipNet submodule status.'
-  }
-
-  $badSub = @($subStatus | Where-Object { $_ -match '^[-+U]' })
-  if ($badSub.Count -gt 0) {
-    throw ("SlipNet has uninitialized/mismatched submodules: " + ($badSub -join '; '))
+  # Only the submodules the Windows CLI/Soar build actually needs (pinned in
+  # engines.lock.json: dnstt, noizdns, vaydns, vaydns-mobile) are initialized
+  # above. A recursive init also clones lyrebird (gitlab.torproject.org),
+  # dnstt-mobile and the slipstream Rust trees; any failure there used to kill
+  # the whole SlipNet/Soar runtime and ship a package with no engine at all
+  # ("runtime is missing" for soar:// profiles). Slipstream is fetched
+  # best-effort separately below.
+  foreach ($sub in $sn.submodules) {
+    $subPath = Join-Path $src $sub.path
+    if (-not (Test-Path (Join-Path $subPath '.git'))) {
+      throw "SlipNet required submodule $($sub.path) was not initialized."
+    }
   }
 
   $cliDir = Join-Path $src 'cli'
@@ -429,6 +422,8 @@ try {
     $report.Add('- Soar: built from the pinned SlipNet source (tirex-soar.exe).')
   }
   catch {
+    # Soar is a required engine (soar:// profiles): never ship silently without it.
+    if (-not $AllowMissingSlipNet) { throw "Soar runtime build failed; stopping package build: $_" }
     $global:LASTEXITCODE = 0
     Write-Warning "Soar was NOT built: $_"
     $report.Add("- Soar: NOT built ($($_.Exception.Message)).")
@@ -478,6 +473,10 @@ catch {
     Remove-Item $snDir -Recurse -Force -ErrorAction SilentlyContinue
   }
 
+  # SlipNet+Soar are required engines. Failing the package build is honest;
+  # shipping without them is what produced "engine/runtime is missing" on
+  # soar:// (and slipnet://) profiles. -AllowMissingSlipNet is local-dev only.
+  if (-not $AllowMissingSlipNet) { throw "SlipNet/Soar runtime build failed; stopping package build: $_" }
   Write-Warning "SlipNet was NOT built: $_"
   $report.Add("- SlipNet: NOT built ($($_.Exception.Message)).")
 }

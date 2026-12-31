@@ -54,6 +54,11 @@ public sealed class ConnectionManager : IDisposable
                 Set(ConnectionState.Error, "The profile is not valid: " + invalid[0]);
                 return;
             }
+            if (!EngineCatalog.IsRuntimeAvailable(profile.Engine) && EngineBootstrap.CanRestore(profile.Engine))
+            {
+                Set(ConnectionState.Connecting, $"Downloading the {EngineCatalog.Get(profile.Engine).Name} engine…");
+                await EngineBootstrap.TryRestoreAsync(profile.Engine, CancellationToken.None).ConfigureAwait(false);
+            }
             var unavailable = EngineCatalog.UnavailableReason(profile, settings);
             if (unavailable != null)
             {
