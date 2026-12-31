@@ -181,7 +181,7 @@ public class TirexShareTests
     }
 
     [Fact]
-    public void ProtectedFlag_SurvivesStorageRoundTrip()
+    public void ProtectedShare_ImportsUnlocked_AndStaysUnlockedAfterStorageRoundTrip()
     {
         var dir = Path.Combine(Path.GetTempPath(), "tirex-share-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -190,8 +190,11 @@ public class TirexShareTests
             new ProfileStore(dir).Import(ProfileParser.ParseText(SlipLink).Profiles);
             var again = new ProfileStore(dir).All();
             var p = Assert.Single(again);
-            Assert.True(p.Protected);
+            // No lock concept: a "protected" share imports unlocked and
+            // storage must not resurrect the lock; its data survives intact.
+            Assert.False(p.Protected);
             Assert.Equal("1.1.1.1", p.SelectedResolver);
+            Assert.Equal(new[] { "1.1.1.1", "9.9.9.9" }, p.DnsResolvers);
         }
         finally { try { Directory.Delete(dir, true); } catch (IOException) { } }
     }
