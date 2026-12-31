@@ -482,7 +482,6 @@ try {
     Write-Warning "Slipstream was NOT built: $_"
     $report.Add("- Slipstream: NOT built ($($_.Exception.Message)).")
   }
-  }
 }
 catch {
   if (Test-Path $snDir) {
