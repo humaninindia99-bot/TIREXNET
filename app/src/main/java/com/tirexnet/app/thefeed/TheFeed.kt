@@ -661,10 +661,16 @@ class TheFeedApi(private val ctx: Context) {
 
 /** Direct public-channel read (t.me/s/<channel>) — mirror fallback, real data. */
 object TelegramPreview {
-    fun fetchChannel(username: String, limit: Int = 15): FeedChannel {
+    /**
+     * One page of a public channel: the newest [limit] posts, or the
+     * [limit] posts older than [beforeId] (t.me/s ?before= pagination),
+     * so a channel is never loaded whole.
+     */
+    fun fetchChannel(username: String, limit: Int = 20, beforeId: Long? = null): FeedChannel {
         val name = username.trim().removePrefix("@")
         require(name.matches(Regex("[A-Za-z0-9_]{3,64}"))) { "bad channel username" }
-        val conn = URL("https://t.me/s/$name").openConnection() as HttpURLConnection
+        val suffix = if (beforeId != null && beforeId > 0) "?before=$beforeId" else ""
+        val conn = URL("https://t.me/s/$name$suffix").openConnection() as HttpURLConnection
         conn.connectTimeout = 12000
         conn.readTimeout = 20000
         conn.setRequestProperty("User-Agent", "Mozilla/5.0 (TirexNet)")
@@ -694,7 +700,9 @@ object TelegramPreview {
             posts.add(FeedPost(id, name, text, date, views, "https://t.me/$name/$id",
                 media.distinctBy { it.second }.take(10)))
         }
-        val sorted = posts.sortedBy { it.id }.takeLast(limit)
+        val sorted = posts.sortedBy { it.id }
+            .filter { beforeId == null || it.id < beforeId }
+            .takeLast(limit)
         return FeedChannel(name, title, desc, unescape(avatar), "telegram_public",
             sorted, sorted.size, sorted.lastOrNull()?.date.orEmpty())
     }

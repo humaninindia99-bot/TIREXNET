@@ -800,7 +800,9 @@ class TheFeedCache(private val ctx: Context) {
 
     data class CachedChannel(
         val contentHash: Long, val lastMsgId: Long, val fetchedAt: Long,
-        val messages: List<TfMessage>
+        val messages: List<TfMessage>,
+        /** Total messages the channel holds; [messages] may be only the loaded window. */
+        val totalCount: Int = messages.size
     )
 
     fun getChannel(domain: String, info: TfChannelInfo): CachedChannel? {
@@ -816,7 +818,8 @@ class TheFeedCache(private val ctx: Context) {
             }
             CachedChannel(
                 json.optLong("content_hash"), json.optLong("last_msg_id"),
-                json.optLong("fetched_at"), messages
+                json.optLong("fetched_at"), messages,
+                json.optInt("total_count", messages.size).coerceAtLeast(messages.size)
             )
         } catch (_: Exception) {
             null
@@ -848,6 +851,29 @@ class TheFeedCache(private val ctx: Context) {
             .put("messages", arr)
         File(dir, keyHash(domain, info.name) + ".json").writeText(json.toString())
         return merged
+    }
+
+    /**
+     * Cache only the messages the user has actually loaded (newest 20,
+     * then +20 per load-older tap) — never the whole channel. The total
+     * count is kept so the load-older button survives a reopen.
+     */
+    fun putLoadedChannel(
+        domain: String, info: TfChannelInfo, loaded: List<TfMessage>, totalCount: Int
+    ): List<TfMessage> {
+        val window = loaded.sortedBy { it.id }
+        val arr = JSONArray()
+        for (msg in window) {
+            arr.put(JSONObject().put("id", msg.id).put("ts", msg.timestamp).put("text", msg.text))
+        }
+        val json = JSONObject()
+            .put("domain", domain).put("channel", info.name)
+            .put("content_hash", info.contentHash).put("last_msg_id", info.lastMsgId)
+            .put("fetched_at", System.currentTimeMillis() / 1000)
+            .put("total_count", maxOf(totalCount, window.size))
+            .put("messages", arr)
+        File(dir, keyHash(domain, info.name) + ".json").writeText(json.toString())
+        return window
     }
 
     fun putMetadata(domain: String, meta: TfMetadata, titles: Map<String, String>) {

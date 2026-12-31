@@ -30,6 +30,33 @@ class TheFeedMessagesTest {
     }
 
     @Test
+    fun loadedWindowOnlyNewest20ThenOlder20EachTap() {
+        val all = (1..55).map { TfMessage(it.toLong(), 1700000000L + it, "m$it") }
+        var window = TheFeedMessages.initialWindow(all)
+        // Only the newest 20 are loaded; the rest stays pending.
+        assertEquals(20, window.loaded.size)
+        assertEquals(36L, window.loaded.first().id)
+        assertEquals(55L, window.loaded.last().id)
+        assertEquals(35, window.pendingOlder.size)
+        assertEquals(55, window.total)
+        assertTrue(window.hasOlder)
+        assertEquals(35, window.olderRemaining)
+        window = TheFeedMessages.loadOlder(window)
+        assertEquals(40, window.loaded.size)
+        assertEquals(16L, window.loaded.first().id)
+        assertEquals(15, window.olderRemaining)
+        window = TheFeedMessages.loadOlder(window)
+        assertEquals(55, window.loaded.size)
+        assertEquals(1L, window.loaded.first().id)
+        assertFalse(window.hasOlder)
+        // Extra taps are no-ops; small channels load whole.
+        assertEquals(55, TheFeedMessages.loadOlder(window).loaded.size)
+        val small = TheFeedMessages.initialWindow(all.take(7))
+        assertEquals(7, small.loaded.size)
+        assertFalse(small.hasOlder)
+    }
+
+    @Test
     fun searchAndMediaFilter() {
         val all = TheFeedMessages.toDisplay(listOf(
             TfMessage(1, 100, "hello world"),

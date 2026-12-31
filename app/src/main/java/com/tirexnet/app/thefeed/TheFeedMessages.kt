@@ -84,6 +84,38 @@ object TheFeedMessages {
         val hasOlder: Boolean
     )
 
+    /**
+     * Loaded-window split for one channel: only the newest [pageSize]
+     * messages are loaded (rendered, cached, media fetched); the older
+     * remainder stays pending until the user taps the load-older button.
+     * Both lists are ascending by id.
+     */
+    data class Window(
+        val loaded: List<TfMessage>,
+        val pendingOlder: List<TfMessage>,
+        val total: Int
+    ) {
+        val hasOlder: Boolean get() = pendingOlder.isNotEmpty() || total > loaded.size
+        val olderRemaining: Int get() = maxOf(pendingOlder.size, total - loaded.size)
+    }
+
+    fun initialWindow(all: List<TfMessage>, pageSize: Int = PAGE_SIZE): Window {
+        val sorted = all.sortedBy { it.id }
+        val loaded = sorted.takeLast(pageSize)
+        return Window(loaded, sorted.dropLast(loaded.size), sorted.size)
+    }
+
+    /** Move the next [pageSize] older messages from pending into loaded. */
+    fun loadOlder(window: Window, pageSize: Int = PAGE_SIZE): Window {
+        if (window.pendingOlder.isEmpty()) return window
+        val chunk = window.pendingOlder.takeLast(pageSize)
+        return Window(
+            loaded = chunk + window.loaded,
+            pendingOlder = window.pendingOlder.dropLast(chunk.size),
+            total = window.total
+        )
+    }
+
     /** First [pagesLoaded] pages of a newest-first list. */
     fun page(newestFirst: List<TfDisplayMessage>, pagesLoaded: Int, pageSize: Int = PAGE_SIZE): Page {
         val limit = (pagesLoaded.coerceAtLeast(1) * pageSize).coerceAtMost(newestFirst.size)

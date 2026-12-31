@@ -16,7 +16,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.AbsListView
 import android.widget.BaseAdapter
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -71,8 +70,9 @@ class TheFeedScreen(
     private val cache = TheFeedCache(ctx)
     private val io = Executors.newCachedThreadPool()
     private val main = Handler(Looper.getMainLooper())
-    private val imageCache = HashMap<String, Bitmap>()
-    private val mediaBitmaps = HashMap<String, Bitmap>()
+    // Bounded bitmap caches (weak phones): oldest entries evicted first.
+    private val imageCache = LinkedHashMap<String, Bitmap>()
+    private val mediaBitmaps = LinkedHashMap<String, Bitmap>()
     private val mediaBusy = HashSet<String>()
     private val logLines = ArrayDeque<String>()
 
@@ -94,7 +94,12 @@ class TheFeedScreen(
     private var openConfig: TheFeedConfig? = null
     private var openMessages: List<TfDisplayMessage> = emptyList()
     private var openFromCache = false
-    private var pagesLoaded = 1
+    /**
+     * Loaded window of the open channel: newest 20 first, +20 older per
+     * button tap. Only loaded messages are rendered, cached on disk or
+     * have media fetched; pending older ones are neither.
+     */
+    private var openWindow = TheFeedMessages.Window(emptyList(), emptyList(), 0)
     private var searchQuery = ""
     private var mediaOnly = false
     private val expandedIds = HashSet<Long>()
@@ -102,7 +107,7 @@ class TheFeedScreen(
 
     // Mirror (HTTPS) state
     private var mirrorOpen: FeedChannel? = null
-    private var mirrorPages = 1
+    private var mirrorHasOlder = false
     private val mirrorExpanded = HashSet<Long>()
 
     // Chat / telegram state
@@ -340,15 +345,30 @@ class TheFeedScreen(
         return inner
     }
 
+    /** Decode at most ~720px on the long side: full-size bitmaps OOM weak phones. */
+    private fun decodeDownsampled(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 720) sample *= 2
+        return BitmapFactory.decodeByteArray(
+            bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
+        )
+    }
+
+    private fun trimBitmaps(map: LinkedHashMap<String, Bitmap>) {
+        while (map.size > 24) map.remove(map.keys.first())
+    }
+
     private fun loadImage(url: String, target: ImageView) {
         if (url.isBlank()) { target.visibility = View.GONE; return }
         imageCache[url]?.let { target.setImageBitmap(it); return }
         io.execute {
             val bmp = runCatching {
-                URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+                URL(url).openStream().use { decodeDownsampled(it.readBytes()) }
             }.getOrNull()
             if (bmp != null) main.post {
-                imageCache[url] = bmp
+                imageCache[url] = bmp; trimBitmaps(imageCache)
                 target.setImageBitmap(bmp)
             }
         }
@@ -579,9 +599,9 @@ class TheFeedScreen(
                         TheFeedStore.clientSettings(context).cacheCapMb)
                 }
             }.getOrNull() ?: return@execute
-            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@execute
+            val bmp = decodeDownsampled(bytes) ?: return@execute
             main.post {
-                mediaBitmaps[key] = bmp
+                mediaBitmaps[key] = bmp; trimBitmaps(mediaBitmaps)
                 target.setImageBitmap(bmp)
             }
         }
@@ -593,32 +613,50 @@ class TheFeedScreen(
         val info = item.info
         openInfo = info
         openConfig = cfg
-        pagesLoaded = 1
         searchQuery = ""
         mediaOnly = false
         expandedIds.clear()
+        openWindow = TheFeedMessages.Window(emptyList(), emptyList(), 0)
+        openMessages = emptyList()
         val cached = cache.isCurrent(cfg.domain, info)
         if (cached != null) {
-            openMessages = TheFeedMessages.toDisplay(cached.messages)
+            // Only the newest 20 are loaded; an old whole-channel cache is
+            // rewritten down to that window so disk holds loaded messages only.
+            val window = TheFeedMessages.initialWindow(cached.messages)
+            openWindow = TheFeedMessages.Window(
+                window.loaded, window.pendingOlder,
+                maxOf(cached.totalCount, window.total)
+            )
+            if (cached.messages.size > window.loaded.size) {
+                cache.putLoadedChannel(cfg.domain, info, window.loaded, openWindow.total)
+            }
+            openMessages = TheFeedMessages.toDisplay(openWindow.loaded)
             openFromCache = true
             TheFeedStore.setLastSeenMsgId(context, cfg.domain, info.name, info.lastMsgId)
-            status = "پیام‌های ${info.title} از کش خوانده شد (بدون کوئری DNS؛ " +
-                "هش و آخرین پیام با متادیتای ${cfg.displayName} یکی است)."
+            status = "${openMessages.size} پیام آخر ${info.title} از کش خوانده شد (بدون کوئری DNS)."
             rebuild()
             return
         }
         runIo({
             val dns = clientFor(cfg)
             val fresh = dns.fetchChannelMessages(info)
-            val merged = cache.putChannel(cfg.domain, info, fresh)
-            openMessages = TheFeedMessages.toDisplay(merged)
+            // The DNS blob arrives whole by protocol, but only the newest
+            // 20 are loaded/cached; older ones wait for the button.
+            openWindow = TheFeedMessages.initialWindow(fresh)
+            cache.putLoadedChannel(cfg.domain, info, openWindow.loaded, openWindow.total)
+            openMessages = TheFeedMessages.toDisplay(openWindow.loaded)
             openFromCache = false
             TheFeedStore.setLastSeenMsgId(context, cfg.domain, info.name, info.lastMsgId)
         }) { error ->
             status = if (error != null) {
                 val fallback = cache.getChannel(cfg.domain, info)
                 if (fallback != null) {
-                    openMessages = TheFeedMessages.toDisplay(fallback.messages)
+                    val window = TheFeedMessages.initialWindow(fallback.messages)
+                    openWindow = TheFeedMessages.Window(
+                        window.loaded, window.pendingOlder,
+                        maxOf(fallback.totalCount, window.total)
+                    )
+                    openMessages = TheFeedMessages.toDisplay(openWindow.loaded)
                     openFromCache = true
                     "دریافت تازه ناموفق بود ($error)؛ نسخه کش‌شده نشان داده می‌شود."
                 } else {
@@ -627,8 +665,42 @@ class TheFeedScreen(
                     "پیام‌های کانال از DNS خوانده نشد: $error"
                 }
             } else {
-                "${openMessages.size} پیام ${info.title} از DNS پروفایل ${cfg.displayName} دانلود و کش شد."
+                "${openMessages.size} پیام آخر ${info.title} از DNS پروفایل ${cfg.displayName} لود و کش شد."
             }
+        }
+    }
+
+    /** Button at the end of the list: load the next 20 older messages. */
+    private fun loadOlderMessages() {
+        val info = openInfo ?: return
+        val cfg = openConfig ?: return
+        if (openWindow.pendingOlder.isNotEmpty()) {
+            openWindow = TheFeedMessages.loadOlder(openWindow)
+            cache.putLoadedChannel(cfg.domain, info, openWindow.loaded, openWindow.total)
+            openMessages = TheFeedMessages.toDisplay(openWindow.loaded)
+            status = "${openMessages.size} پیام لود شد (از ${openWindow.total})."
+            rebuild()
+            return
+        }
+        if (!openWindow.hasOlder) return
+        // Reopened from cache: older messages were never cached, fetch the
+        // channel blob once and take the next 20 older than the window.
+        val oldestLoadedId = openWindow.loaded.firstOrNull()?.id ?: Long.MAX_VALUE
+        runIo({
+            val fresh = clientFor(cfg).fetchChannelMessages(info)
+            val older = fresh.filter { it.id < oldestLoadedId }.sortedBy { it.id }
+            val chunk = older.takeLast(TheFeedMessages.PAGE_SIZE)
+            openWindow = TheFeedMessages.Window(
+                loaded = chunk + openWindow.loaded,
+                pendingOlder = older.dropLast(chunk.size),
+                total = maxOf(fresh.size, openWindow.total)
+            )
+            cache.putLoadedChannel(cfg.domain, info, openWindow.loaded, openWindow.total)
+            openMessages = TheFeedMessages.toDisplay(openWindow.loaded)
+            openFromCache = false
+        }) { error ->
+            status = if (error != null) "لود پیام‌های قبلی ناموفق بود: $error"
+            else "${openMessages.size} پیام لود شد (از ${openWindow.total})."
         }
     }
 
@@ -654,15 +726,16 @@ class TheFeedScreen(
                 return@runIo
             }
             val fresh = clientFor(cfg).fetchChannelMessages(freshInfo)
-            val merged = cache.putChannel(cfg.domain, freshInfo, fresh)
-            openMessages = TheFeedMessages.toDisplay(merged)
+            openWindow = TheFeedMessages.initialWindow(fresh)
+            cache.putLoadedChannel(cfg.domain, freshInfo, openWindow.loaded, openWindow.total)
+            openMessages = TheFeedMessages.toDisplay(openWindow.loaded)
             openFromCache = false
             TheFeedStore.setLastSeenMsgId(context, cfg.domain, freshInfo.name, freshInfo.lastMsgId)
         }) { error ->
             status = when {
                 error != null -> "تازه‌سازی ناموفق بود: $error"
                 openFromCache -> "کانال تغییری نکرده؛ همان کش معتبر است."
-                else -> "کانال به‌روز شد: ${openMessages.size} پیام."
+                else -> "کانال به‌روز شد: ${openMessages.size} پیام آخر لود شد."
             }
         }
     }
@@ -699,12 +772,15 @@ class TheFeedScreen(
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
         headRow.addView(Kit.ghostButton(context, "بازگشت") {
-            openInfo = null; openConfig = null; rebuild()
+            openInfo = null; openConfig = null
+            openWindow = TheFeedMessages.Window(emptyList(), emptyList(), 0)
+            openMessages = emptyList()
+            rebuild()
         }, lp(WRAP, WRAP, right = 10))
         val titles = LinearLayout(context).apply { orientation = VERTICAL }
         titles.addView(context.tv(info.title, 16f, Palette.text, 2).apply { maxLines = 1 })
         titles.addView(context.tv(
-            "@${info.name} • ${openMessages.size} پیام" +
+            "@${info.name} • ${openMessages.size} پیام لودشده از ${openWindow.total}" +
                 (openConfig?.let { " • پروفایل ${it.displayName} (${it.domain})" } ?: "") +
                 (if (openFromCache) " • از کش" else " • تازه از DNS"),
             11.5f, Palette.muted, 0
@@ -719,20 +795,19 @@ class TheFeedScreen(
         searchRow.addView(search, LinearLayout.LayoutParams(0, context.dpi(48), 1f))
         searchRow.addView(Kit.chip(context, "فقط رسانه", mediaOnly) {
             mediaOnly = !mediaOnly
-            pagesLoaded = 1
             rebuild()
         }, lp(WRAP, WRAP, left = 8))
         root.addView(searchRow, lp(MATCH, WRAP, 10))
         search.setOnEditorActionListener { _, _, _ ->
             searchQuery = search.text.toString().trim()
-            pagesLoaded = 1
             rebuild()
             true
         }
 
+        // Only loaded messages exist here (20 first, +20 per button tap);
+        // search/filter run over the loaded window.
         val visible = visibleMessages()
-        val page = TheFeedMessages.page(visible, pagesLoaded)
-        if (page.items.isEmpty()) {
+        if (visible.isEmpty()) {
             root.addView(Kit.stateView(
                 context, Kit.StateKind.EMPTY, "پیامی نیست",
                 if (searchQuery.isNotBlank() || mediaOnly) "جستجو/فیلتر نتیجه‌ای نداشت."
@@ -747,24 +822,14 @@ class TheFeedScreen(
                 clipToPadding = false
                 setPadding(0, context.dpi(4), 0, context.dpi(4))
             }
-            val adapter = MessageAdapter(page.items, page.hasOlder)
+            // No auto-load on scroll: older messages load only from the
+            // button at the end of the list, 20 at a time.
+            val adapter = MessageAdapter(visible, openWindow.hasOlder)
             messageAdapter = adapter
             list.adapter = adapter
-            list.setOnScrollListener(object : AbsListView.OnScrollListener {
-                override fun onScrollStateChanged(view: AbsListView?, state: Int) {}
-                override fun onScroll(
-                    view: AbsListView?, first: Int, visibleCount: Int, total: Int
-                ) {
-                    // Load the next older page before hitting the bottom.
-                    if (page.hasOlder && first + visibleCount >= total - 3 && !busy) {
-                        pagesLoaded++
-                        rebuild()
-                    }
-                }
-            })
             root.addView(list, LinearLayout.LayoutParams(MATCH, 0, 1f))
             root.addView(context.tv(
-                "نمایش ${page.items.size} از ${page.total} پیام (جدیدترین اول)",
+                "نمایش ${visible.size} پیام لودشده از ${openWindow.total} (جدیدترین اول)",
                 11f, Palette.dim, 0
             ).apply { gravity = Gravity.CENTER }, lp(MATCH, WRAP, 6))
         }
@@ -806,10 +871,16 @@ class TheFeedScreen(
             }
             holder.removeAllViews()
             if (position >= items.size) {
-                holder.addView(Kit.ghostButton(context, "پیام‌های قدیمی‌تر") {
-                    pagesLoaded++
-                    rebuild()
-                }, lp(MATCH, WRAP, 10))
+                val remaining = openWindow.olderRemaining
+                val next = minOf(TheFeedMessages.PAGE_SIZE, remaining)
+                holder.addView(
+                    Kit.ghostButton(
+                        context,
+                        if (busy) "در حال لود…"
+                        else "$next پیام قبلی‌تر را لود کن ($remaining مانده)"
+                    ) { if (!busy) loadOlderMessages() },
+                    lp(MATCH, WRAP, 10)
+                )
                 return holder
             }
             holder.addView(messageBubble(items[position]), lp(MATCH, WRAP, 8))
@@ -965,8 +1036,8 @@ class TheFeedScreen(
             main.post {
                 mediaBusy.remove(key)
                 if (result != null) {
-                    val bmp = BitmapFactory.decodeByteArray(result, 0, result.size)
-                    if (bmp != null) mediaBitmaps[key] = bmp
+                    val bmp = decodeDownsampled(result)
+                    if (bmp != null) { mediaBitmaps[key] = bmp; trimBitmaps(mediaBitmaps) }
                     status = "رسانه دانلود و کش شد (${TheFeedMessages.formatSize(result.size.toLong())})."
                     if (bmp == null) openMediaFile(cfg, meta)
                 } else {
@@ -1056,12 +1127,35 @@ class TheFeedScreen(
     }
 
     private fun openMirrorChannel(name: String) {
-        mirrorPages = 1
         mirrorExpanded.clear()
+        mirrorHasOlder = false
         runIo({
-            mirrorOpen = TelegramPreview.fetchChannel(name, limit = 50)
+            // Only the newest 20 posts; older ones load 20 at a time.
+            val page = TelegramPreview.fetchChannel(name, limit = TheFeedMessages.PAGE_SIZE)
+            mirrorOpen = page
+            mirrorHasOlder = page.posts.size >= TheFeedMessages.PAGE_SIZE
         }) { error ->
             status = if (error != null) "میرور خوانده نشد: $error" else ""
+        }
+    }
+
+    /** Button at the end of the mirror list: next 20 older posts. */
+    private fun loadOlderMirrorPosts() {
+        val open = mirrorOpen ?: return
+        val oldestId = open.posts.minOfOrNull { it.id } ?: return
+        runIo({
+            val page = TelegramPreview.fetchChannel(
+                open.username, limit = TheFeedMessages.PAGE_SIZE, beforeId = oldestId
+            )
+            val known = open.posts.map { it.id }.toHashSet()
+            val older = page.posts.filter { it.id !in known }
+            mirrorHasOlder = older.size >= TheFeedMessages.PAGE_SIZE
+            if (older.isNotEmpty()) {
+                val merged = (older + open.posts).sortedBy { it.id }
+                mirrorOpen = open.copy(posts = merged, postCount = merged.size)
+            }
+        }) { error ->
+            status = if (error != null) "لود پست‌های قبلی ناموفق بود: $error" else ""
         }
     }
 
@@ -1072,19 +1166,21 @@ class TheFeedScreen(
         val inner = card(body, ch.title, Icon.MIRROR,
             "@${ch.username} • میرور HTTPS (t.me/s)" +
                 (if (ch.description.isNotBlank()) " • ${ch.description}" else ""))
+        // ch.posts holds only loaded posts (20 first, +20 per tap);
+        // media images are fetched only for these.
         val posts = ch.posts.reversed()
-        val limit = (mirrorPages * TheFeedMessages.PAGE_SIZE).coerceAtMost(posts.size)
         if (posts.isEmpty()) {
             inner.addView(Kit.stateView(context, Kit.StateKind.EMPTY, "پستی نیست",
                 "پیش‌نمایش عمومی برای این کانال پستی برنگرداند."), lp(MATCH, WRAP, 10))
         }
-        for (post in posts.subList(0, limit)) {
+        for (post in posts) {
             inner.addView(mirrorPostView(post), lp(MATCH, WRAP, 10))
         }
-        if (limit < posts.size) {
-            inner.addView(Kit.ghostButton(context, "پست‌های قدیمی‌تر (${posts.size - limit} مانده)") {
-                mirrorPages++; rebuild()
-            }, lp(MATCH, WRAP, 10))
+        if (mirrorHasOlder) {
+            inner.addView(Kit.ghostButton(
+                context,
+                if (busy) "در حال لود…" else "${TheFeedMessages.PAGE_SIZE} پست قبلی‌تر را لود کن"
+            ) { if (!busy) loadOlderMirrorPosts() }, lp(MATCH, WRAP, 10))
         }
         inner.addView(Kit.ghostButton(context, "باز کردن کانال در تلگرام") {
             openExternal("https://t.me/${ch.username}")
