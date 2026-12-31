@@ -158,16 +158,203 @@ object TheFeedStore {
     fun activeConfigRaw(ctx: Context): String = prefs(ctx).getString("thefeed_active_config", "") ?: ""
     fun activeConfig(ctx: Context): TheFeedConfig? = TheFeedConfig.parse(activeConfigRaw(ctx))
 
+    /**
+     * Install a config the user explicitly gave us (Settings import,
+     * manual build, deep link, profile-list connect): it is stored in
+     * the installed list, enabled, made primary, and any tombstone for
+     * it is cleared. Config resolvers (r=) stay bound to the config:
+     * they are NOT merged into the shared bank, so each config keeps
+     * exactly its own resolver set like the upstream client.
+     * Returns the parsed config, or null when [raw] is not a config.
+     */
+    fun installConfig(ctx: Context, raw: String): TheFeedConfig? {
+        val cfg = TheFeedConfig.parse(raw) ?: return null
+        migrateProfileManagement(ctx)
+        val id = TheFeedProfileCatalog.idOf(cfg)
+        val installed = installedRaws(ctx)
+            .filter { TheFeedConfig.parse(it)?.let { c -> TheFeedProfileCatalog.idOf(c) } != id }
+            .toMutableList()
+        installed.add(raw.trim())
+        val enabled = enabledIds(ctx).toMutableSet().apply { add(id) }
+        val deleted = deletedIds(ctx).toMutableSet().apply { remove(id) }
+        val e = prefs(ctx).edit()
+            .putString("thefeed_installed_configs", JSONArray(installed).toString())
+            .putString("thefeed_enabled_profiles", JSONArray(enabled.toList()).toString())
+            .putString("thefeed_deleted_profiles", JSONArray(deleted.toList()).toString())
+            .putString("thefeed_active_config", raw.trim())
+        if (cfg.apiBase.isNotBlank()) e.putString("thefeed_api_base", cfg.apiBase)
+        e.commit()
+        return cfg
+    }
+
+    /** Legacy entry point: activating a config installs + enables it. */
     fun setActiveConfig(ctx: Context, raw: String) {
-        val cfg = TheFeedConfig.parse(raw)
-        val e = prefs(ctx).edit().putString("thefeed_active_config", raw.trim())
-        if (cfg != null && cfg.apiBase.isNotBlank()) {
-            e.putString("thefeed_api_base", cfg.apiBase)
+        if (installConfig(ctx, raw) == null) {
+            // Not a parseable config: keep the old raw value behaviour so
+            // nothing the user pasted is silently dropped.
+            prefs(ctx).edit().putString("thefeed_active_config", raw.trim()).apply()
         }
-        // Config resolvers (r=) stay bound to the config: they are NOT
-        // merged into the shared bank, so switching configs switches the
-        // resolver set exactly like the upstream client.
-        e.apply()
+    }
+
+    // ---- profile management: installed + defaults, enable/disable/delete
+    //
+    // Migration (first run with management): the previously active
+    // config — one the user explicitly installed — becomes an installed,
+    // enabled profile. Built-in defaults start DISABLED even for
+    // existing users: they must not all stay connected after the update;
+    // the user enables the ones they want. Mutations commit() so an
+    // enable/disable/delete survives an immediate restart/kill.
+
+    private fun stringList(ctx: Context, key: String): List<String> {
+        val saved = prefs(ctx).getString(key, null) ?: return emptyList()
+        val out = ArrayList<String>()
+        runCatching {
+            val arr = JSONArray(saved)
+            for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }
+                ?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun installedRaws(ctx: Context): List<String> =
+        stringList(ctx, "thefeed_installed_configs")
+
+    private fun enabledIds(ctx: Context): Set<String> =
+        stringList(ctx, "thefeed_enabled_profiles").toSet()
+
+    private fun deletedIds(ctx: Context): Set<String> =
+        stringList(ctx, "thefeed_deleted_profiles").toSet()
+
+    private fun migrateProfileManagement(ctx: Context) {
+        val p = prefs(ctx)
+        if (p.contains("thefeed_profile_mgmt_v1")) return
+        val legacyRaw = p.getString("thefeed_active_config", "") ?: ""
+        val legacy = TheFeedConfig.parse(legacyRaw)
+        val installed = if (legacy != null) listOf(legacyRaw.trim()) else emptyList()
+        val enabled = if (legacy != null)
+            listOf(TheFeedProfileCatalog.idOf(legacy)) else emptyList()
+        p.edit()
+            .putBoolean("thefeed_profile_mgmt_v1", true)
+            .putString("thefeed_installed_configs", JSONArray(installed).toString())
+            .putString("thefeed_enabled_profiles", JSONArray(enabled).toString())
+            .putString("thefeed_deleted_profiles", JSONArray(emptyList<String>()).toString())
+            .commit()
+    }
+
+    /** Every managed profile: installed first, then surviving defaults. */
+    fun profiles(ctx: Context): List<TfManagedProfile> {
+        migrateProfileManagement(ctx)
+        val installed = installedRaws(ctx).mapNotNull { TheFeedConfig.parse(it) }
+        val primaryId = activeConfig(ctx)?.let { TheFeedProfileCatalog.idOf(it) }
+        return TheFeedProfileCatalog.build(
+            installed, TheFeedDefaultProfiles.configs(),
+            enabledIds(ctx), deletedIds(ctx), primaryId
+        )
+    }
+
+    /** Only these sync / bring channels. */
+    fun enabledProfiles(ctx: Context): List<TfManagedProfile> =
+        TheFeedProfileCatalog.enabled(profiles(ctx))
+
+    /** Raw form of a profile (installed raw when kept, else rebuilt). */
+    fun rawOf(ctx: Context, profile: TfManagedProfile): String {
+        val kept = installedRaws(ctx).firstOrNull {
+            TheFeedConfig.parse(it)?.let { c -> TheFeedProfileCatalog.idOf(c) } == profile.id
+        }
+        return kept ?: profile.config.build()
+    }
+
+    /**
+     * Enable/disable one profile, persistently. Enabling when no enabled
+     * primary exists makes it primary; disabling the primary promotes
+     * the next enabled profile (or clears the primary when none remain),
+     * so chat/telegram/admin never point at a disabled config.
+     */
+    fun setProfileEnabled(ctx: Context, profileId: String, enabled: Boolean) {
+        migrateProfileManagement(ctx)
+        val before = profiles(ctx)
+        val target = before.firstOrNull { it.id == profileId } ?: return
+        val ids = enabledIds(ctx).toMutableSet()
+        if (enabled) ids.add(profileId) else ids.remove(profileId)
+        val e = prefs(ctx).edit()
+            .putString("thefeed_enabled_profiles", JSONArray(ids.toList()).toString())
+        val primary = before.firstOrNull { it.isPrimary }
+        when {
+            enabled && (primary == null || primary.id !in ids) ->
+                e.putString("thefeed_active_config", rawOf(ctx, target))
+            !enabled && primary?.id == profileId -> {
+                val next = before.firstOrNull { it.id != profileId && it.id in ids }
+                if (next != null) e.putString("thefeed_active_config", rawOf(ctx, next))
+                else e.remove("thefeed_active_config")
+            }
+        }
+        e.commit()
+    }
+
+    /** Make an enabled profile the primary (chat/telegram/admin) one. */
+    fun setPrimaryProfile(ctx: Context, profileId: String) {
+        val target = profiles(ctx).firstOrNull { it.id == profileId && it.enabled } ?: return
+        val e = prefs(ctx).edit().putString("thefeed_active_config", rawOf(ctx, target))
+        if (target.config.apiBase.isNotBlank()) {
+            e.putString("thefeed_api_base", target.config.apiBase)
+        }
+        e.commit()
+    }
+
+    /**
+     * Delete a profile for real, defaults included: the installed copy
+     * (if any) is removed and a tombstone id is stored, so it does not
+     * return on restart. Only explicitly re-installing the same config
+     * brings it back. Its persisted scan result goes with it.
+     */
+    fun deleteProfile(ctx: Context, profileId: String) {
+        migrateProfileManagement(ctx)
+        val before = profiles(ctx)
+        val target = before.firstOrNull { it.id == profileId } ?: return
+        val installed = installedRaws(ctx).filter {
+            TheFeedConfig.parse(it)?.let { c -> TheFeedProfileCatalog.idOf(c) } != profileId
+        }
+        val enabled = enabledIds(ctx).toMutableSet().apply { remove(profileId) }
+        val deleted = deletedIds(ctx).toMutableSet().apply { add(profileId) }
+        val e = prefs(ctx).edit()
+            .putString("thefeed_installed_configs", JSONArray(installed).toString())
+            .putString("thefeed_enabled_profiles", JSONArray(enabled.toList()).toString())
+            .putString("thefeed_deleted_profiles", JSONArray(deleted.toList()).toString())
+        if (target.isPrimary) {
+            val next = before.firstOrNull { it.id != profileId && it.id in enabled }
+            if (next != null) e.putString("thefeed_active_config", rawOf(ctx, next))
+            else e.remove("thefeed_active_config")
+        }
+        // Drop its scan result in the same commit.
+        val scans = scanResultsJson(ctx).apply { remove(profileId) }
+        e.putString("thefeed_scan_results", scans.toString())
+        e.commit()
+    }
+
+    // ---- last resolver scan per profile (visible result, survives restart)
+    private fun scanResultsJson(ctx: Context): JSONObject {
+        val saved = prefs(ctx).getString("thefeed_scan_results", "{}") ?: "{}"
+        return runCatching { JSONObject(saved) }.getOrElse { JSONObject() }
+    }
+
+    fun scanResult(ctx: Context, profileId: String): TfPersistedScan? {
+        val o = scanResultsJson(ctx).optJSONObject(profileId) ?: return null
+        fun list(name: String): List<String> {
+            val arr = o.optJSONArray(name) ?: return emptyList()
+            return (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        }
+        return TfPersistedScan(list("healthy"), list("probed"),
+            o.optInt("total"), o.optLong("at"))
+    }
+
+    fun setScanResult(ctx: Context, profileId: String, scan: TfPersistedScan) {
+        val scans = scanResultsJson(ctx)
+        scans.put(profileId, JSONObject()
+            .put("healthy", JSONArray(scan.healthy))
+            .put("probed", JSONArray(scan.probed))
+            .put("total", scan.total)
+            .put("at", scan.atMs))
+        prefs(ctx).edit().putString("thefeed_scan_results", scans.toString()).commit()
     }
 
     /**

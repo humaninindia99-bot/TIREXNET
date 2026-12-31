@@ -164,10 +164,28 @@ object Icons {
             }
             Icon.BOLT -> poly(c, p, true, 13f, 2.5f, 4.5f, 13.5f, 11.5f, 13.5f, 10.5f, 21.5f, 19.5f, 10f, 12.5f, 10f)
             Icon.TELEGRAM -> {
-                // Paper plane inside a circle (Telegram mark, line style).
-                c.drawCircle(12f, 12f, 9.5f, p)
-                poly(c, p, true, 6.2f, 12.4f, 17.8f, 7.2f, 14.6f, 17.4f, 11.6f, 14.4f, 8.6f, 16.2f, 9.4f, 13.2f)
-                line(c, 11.6f, 14.4f, 17.8f, 7.2f, p)
+                // Real Telegram mark: filled disc (caller colour, burgundy in
+                // this app) with the paper plane knocked out of it, so the
+                // plane reads in the background colour like the official logo.
+                val st = p.style
+                p.style = Paint.Style.FILL
+                path.reset()
+                path.fillType = Path.FillType.EVEN_ODD
+                path.addCircle(12f, 12f, 10f, Path.Direction.CW)
+                // Paper plane silhouette, nose at upper right.
+                path.moveTo(18.1f, 5.9f)
+                path.lineTo(5.6f, 10.7f)
+                path.lineTo(9.7f, 12.2f)
+                path.lineTo(8.2f, 17.6f)
+                path.lineTo(11.2f, 14.8f)
+                path.lineTo(15.0f, 17.7f)
+                path.lineTo(16.9f, 8.6f)
+                path.close()
+                c.drawPath(path, p)
+                // Fold line from the plane's belly to its nose, in disc colour.
+                p.style = Paint.Style.STROKE
+                line(c, 11.2f, 14.8f, 18.1f, 5.9f, p)
+                p.style = st
             }
             Icon.FEED -> {
                 path.reset(); path.moveTo(5f, 19f)

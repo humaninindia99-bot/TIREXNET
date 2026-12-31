@@ -1,5 +1,6 @@
 package com.tirexnet.app.thefeed
 
+import java.security.MessageDigest
 import java.util.Base64
 
 /**
@@ -113,13 +114,22 @@ object TheFeedDefaultProfiles {
     }
 }
 
-/** One profile's feed state: its own metadata, or its own error. */
+/**
+ * One enabled profile's feed state: its own metadata, or its own error.
+ * [isActive] marks the primary profile (chat/telegram/admin read it);
+ * every profile in the feed is enabled — disabled/deleted profiles never
+ * reach this list. Scan fields describe the resolver scan that ran
+ * before this profile was read (-1 = not scanned in this pass).
+ */
 data class TfProfileFeed(
     val config: TheFeedConfig,
     val isActive: Boolean,
     val metadata: TfMetadata? = null,
     val error: String = "",
-    val fromCacheAt: Long = 0L
+    val fromCacheAt: Long = 0L,
+    val scanHealthy: Int = -1,
+    val scanProbed: Int = -1,
+    val scanTotal: Int = -1
 ) {
     val channelCount: Int get() = metadata?.channels?.size ?: 0
 }
@@ -134,9 +144,9 @@ data class TfMergedChannel(
 }
 
 /**
- * Multi-profile feed merge. The feed is every profile's channels together:
- * the user's active config first (never removed or replaced), then the
- * built-in profiles. A profile that fails to load keeps its own error and
+ * Multi-profile feed merge over the ENABLED profiles only (see
+ * [TheFeedProfileCatalog]): the primary config first, then the other
+ * enabled profiles. A profile that fails to load keeps its own error and
  * never drops the others; duplicate channels (same name, any case) are
  * shown once, opened through the first profile that carries them.
  */
@@ -179,4 +189,193 @@ object TheFeedMerge {
     /** Channels read across all profiles before de-duplication. */
     fun totalChannels(feeds: List<TfProfileFeed>): Int =
         feeds.sumOf { it.channelCount }
+}
+
+/**
+ * Managed profile catalog: user-installed configs plus the built-in
+ * defaults, each individually enabled/disabled and deletable.
+ *
+ * Rules (explicit product behaviour):
+ * - Built-in defaults are DISABLED until the user enables them; they are
+ *   never all connected by default, including for existing users after
+ *   the update that introduced profile management.
+ * - A config the user installs is enabled on install.
+ * - Deleting any profile (default included) records a tombstone id, so
+ *   it does not come back on restart. Explicitly re-installing the same
+ *   config is the only way back, and that clears the tombstone.
+ * - Only enabled profiles sync / bring channels.
+ * Identity is a SHA-256 of domain+key, so tombstones and the enabled set
+ * never store a config key in plain text.
+ */
+data class TfManagedProfile(
+    val config: TheFeedConfig,
+    val isDefault: Boolean,
+    val enabled: Boolean,
+    val isPrimary: Boolean
+) {
+    val id: String get() = TheFeedProfileCatalog.idOf(config)
+}
+
+object TheFeedProfileCatalog {
+
+    fun idOf(cfg: TheFeedConfig): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("${cfg.domain.lowercase()}\u0000${cfg.key}".toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+
+    /**
+     * Installed profiles first (install order), then defaults that are
+     * not the same server as an installed config. Deleted ids (either
+     * kind) are excluded entirely; [enabledIds] alone decides enabled —
+     * a default absent from it stays disabled.
+     */
+    fun build(
+        installed: List<TheFeedConfig>,
+        defaults: List<TheFeedConfig>,
+        enabledIds: Set<String>,
+        deletedIds: Set<String>,
+        primaryId: String?
+    ): List<TfManagedProfile> {
+        val out = ArrayList<TfManagedProfile>()
+        val seen = HashSet<String>()
+        for (cfg in installed) {
+            val id = idOf(cfg)
+            if (id in deletedIds || !seen.add(id)) continue
+            out.add(TfManagedProfile(cfg, isDefault = false,
+                enabled = id in enabledIds, isPrimary = id == primaryId && id in enabledIds))
+        }
+        for (cfg in defaults) {
+            val id = idOf(cfg)
+            if (id in deletedIds || !seen.add(id)) continue
+            out.add(TfManagedProfile(cfg, isDefault = true,
+                enabled = id in enabledIds, isPrimary = id == primaryId && id in enabledIds))
+        }
+        return out
+    }
+
+    /** The only profiles allowed to sync / bring channels. */
+    fun enabled(profiles: List<TfManagedProfile>): List<TfManagedProfile> =
+        profiles.filter { it.enabled }
+}
+
+/** Last resolver scan of one profile, persisted so the result stays visible. */
+data class TfPersistedScan(
+    val healthy: List<String>,
+    val probed: List<String>,
+    val total: Int,
+    val atMs: Long
+) {
+    val healthyCount: Int get() = healthy.size
+    val probedCount: Int get() = probed.size
+}
+
+/** Resolvers of one config, grouped under that config's name. */
+data class TfResolverGroup(
+    val profile: TfManagedProfile,
+    val resolvers: List<String>,
+    /** true = the config's own r= list; false = the shared bank. */
+    val fromConfig: Boolean
+) {
+    val title: String get() = profile.config.displayName
+}
+
+object TheFeedResolverGroups {
+
+    /**
+     * One group per managed profile (enabled or not, so the user sees
+     * what each config carries), in catalog order. A config with its own
+     * r= resolvers groups those; a config without groups the shared bank
+     * it would actually use, labelled as such by [TfResolverGroup.fromConfig].
+     */
+    fun build(
+        profiles: List<TfManagedProfile>,
+        sharedBank: List<String>
+    ): List<TfResolverGroup> = profiles.map { profile ->
+        val own = profile.config.resolvers
+        // Normalized (host:port) so rows line up with scan results/stats.
+        if (own.isNotEmpty()) TfResolverGroup(
+            profile, own.map { TheFeedDnsClient.normalizeResolver(it) }.distinct(), fromConfig = true)
+        else TfResolverGroup(
+            profile, sharedBank.map { TheFeedDnsClient.normalizeResolver(it) }.distinct(), fromConfig = false)
+    }
+
+    /**
+     * Display order inside a group: healthy first (best score first),
+     * then not-yet-tested, then scanned-and-dead. [scan] may be null
+     * before the first scan; then everything is untested.
+     */
+    fun sortedForDisplay(
+        resolvers: List<String>,
+        scan: TfPersistedScan?,
+        scoreOf: (String) -> Double
+    ): List<String> {
+        val healthy = scan?.healthy?.map { TheFeedDnsClient.normalizeResolver(it) }?.toSet().orEmpty()
+        val probed = scan?.probed?.map { TheFeedDnsClient.normalizeResolver(it) }?.toSet().orEmpty()
+        fun rank(addr: String): Int {
+            val normalized = TheFeedDnsClient.normalizeResolver(addr)
+            return when {
+                normalized in healthy -> 0
+                normalized !in probed -> 1
+                else -> 2
+            }
+        }
+        return resolvers.sortedWith(
+            compareBy<String> { rank(it) }
+                .thenByDescending { scoreOf(TheFeedDnsClient.normalizeResolver(it)) }
+        )
+    }
+}
+
+/**
+ * Light resolver scan policy, sized for weak phones (Galaxy M10 class):
+ * a small fixed pool, a short per-probe timeout, batch-by-batch probing
+ * that stops once enough healthy resolvers are known, and a hard cap on
+ * how many resolvers one automatic scan touches. Only resolvers proven
+ * healthy by the scan are used afterwards; unscanned ones are not used
+ * either. A full scan (every resolver) remains available on demand.
+ */
+object TfResolverScanPolicy {
+    const val MAX_CONCURRENCY = 3
+    const val BATCH_SIZE = 12
+    const val TARGET_HEALTHY = 12
+    const val MAX_PROBED = 96
+    const val TIMEOUT_MS = 1800
+
+    /** Effective probe timeout: never above the light cap. */
+    fun timeoutMs(settingsTimeoutMs: Int): Int =
+        settingsTimeoutMs.coerceIn(500, TIMEOUT_MS)
+
+    /**
+     * Probe order: resolvers that connected before first (best score
+     * first), then never-tried ones in list order, then only-failed ones.
+     * This finds healthy resolvers early so the scan can stop sooner.
+     */
+    fun order(
+        candidates: List<String>,
+        stats: Map<String, TfResolverStat>
+    ): List<String> {
+        fun rank(addr: String): Int {
+            val stat = stats[addr] ?: return 1
+            return when {
+                stat.success > 0 -> 0
+                stat.failure == 0L -> 1
+                else -> 2
+            }
+        }
+        return candidates.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<String>> { rank(it.value) }
+                    .thenByDescending { stats[it.value]?.score() ?: 0.0 }
+                    .thenBy { it.index }
+            )
+            .map { it.value }
+    }
+
+    /** Keep probing (automatic scan) while healthy are still needed. */
+    fun shouldContinue(probed: Int, healthy: Int, total: Int, fullScan: Boolean): Boolean {
+        if (probed >= total) return false
+        if (fullScan) return true
+        return healthy < TARGET_HEALTHY && probed < MAX_PROBED
+    }
 }

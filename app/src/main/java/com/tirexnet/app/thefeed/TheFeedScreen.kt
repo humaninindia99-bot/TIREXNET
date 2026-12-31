@@ -46,12 +46,15 @@ import java.util.concurrent.Executors
  * fetched over DNS TXT through each config's own resolvers (r=) and
  * domains (domain + d=), verified against sk= when pinned, cached on
  * disk per profile and only refetched when the metadata hash/lastMsgId
- * changed. The channel list merges every profile — the user's active
- * config first (never replaced), then the built-in upstream default
- * profiles with their shared resolver preset — de-duplicated by channel
- * name, each channel labelled with and opened through its origin
- * profile. One profile failing never drops the others. There is no
- * silent HTTP or t.me fallback for a config feed.
+ * changed. Profiles are managed in Settings: user-installed configs
+ * plus the built-in defaults, each individually enabled/disabled and
+ * deletable for good (tombstone). Defaults start disabled; only
+ * enabled profiles sync and bring channels, merged de-duplicated by
+ * channel name, each channel labelled with and opened through its
+ * origin profile. Before a profile is read its resolvers are scanned
+ * (light, bounded) and only the scan-proven healthy ones are used;
+ * the scan result is shown per profile. One profile failing never
+ * drops the others. There is no silent HTTP or t.me fallback.
  * Mirror is the separately labelled public HTTPS preview (t.me/s).
  * Chat keeps the existing end-to-end encrypted mailbox; Telegram web is
  * the official web client, labelled as such.
@@ -121,7 +124,14 @@ class TheFeedScreen(
     private var chatContact: Pair<String, String>? = null
     private var telegramInfo: JSONObject? = null
     private var showWebTelegram = false
-    private var resolverResults: List<TfResolverInfo> = emptyList()
+    /** Latest scan per profile id (persisted copy lives in TheFeedStore). */
+    private val scanResultsByProfile = HashMap<String, TfPersistedScan>()
+    /** /24 network scanner findings (separate from per-config scans). */
+    private var networkScanResults: List<TfResolverInfo> = emptyList()
+    /** Resolver rows built per group; more load on tap (weak phones). */
+    private val resolverRowsShown = HashMap<String, Int>()
+    /** Two-tap delete confirmation in Settings. */
+    private var pendingDeleteId: String? = null
 
     private val topBox = LinearLayout(ctx).apply { orientation = VERTICAL }
     private val contentBox = FrameLayout(ctx)
@@ -155,9 +165,10 @@ class TheFeedScreen(
         return when {
             e is NoSuchFieldError || e is NoSuchMethodError || e is NoClassDefFoundError ->
                 "این نسخه با گوشی شما سازگار نبود؛ برنامه را به آخرین نسخه به‌روز کنید."
-            "no active config" in raw -> "کانفیگ TheFeed فعال نیست؛ از تنظیمات ایمپورت کنید."
-            "no active resolvers" in raw || "no resolver" in raw ->
-                "ریزالور سالمی در دسترس نیست؛ ریزالورهای کانفیگ را در بخش ریزالور تست کنید."
+            "no active config" in raw ->
+                "پروفایل TheFeed فعالی نیست؛ از تنظیمات یک کانفیگ نصب یا پروفایلی را فعال کنید."
+            "no healthy resolvers" in raw || "no active resolvers" in raw || "no resolver" in raw ->
+                "اسکن ریزالورها هیچ ریزالور سالمی پیدا نکرد؛ در بخش ریزالور اسکن کامل بزنید یا ریزالور تازه اضافه کنید."
             "timed out" in raw || "timeout" in raw ->
                 "پاسخ ریزالورها دیر رسید؛ اینترنت را بررسی و دوباره تازه‌سازی کنید."
             "did not decrypt" in raw || "signature" in raw || "hash mismatch" in raw ->
@@ -192,11 +203,29 @@ class TheFeedScreen(
         onToast("کپی شد.")
     }
 
-    /** Every profile in the merged feed: active config first, then defaults. */
+    /**
+     * Profiles allowed to sync / bring channels: enabled ones only,
+     * primary first. Disabled and deleted profiles never appear here.
+     */
     private fun feedProfiles(): List<Pair<TheFeedConfig, Boolean>> =
-        TheFeedMerge.profiles(
-            TheFeedStore.activeConfig(context), TheFeedDefaultProfiles.configs()
-        )
+        TheFeedStore.enabledProfiles(context)
+            .sortedByDescending { it.isPrimary }
+            .map { it.config to it.isPrimary }
+
+    /** True only while this config's profile is enabled (sync gate). */
+    private fun isProfileEnabled(cfg: TheFeedConfig): Boolean =
+        TheFeedStore.enabledProfiles(context)
+            .any { it.id == TheFeedProfileCatalog.idOf(cfg) }
+
+    /** Persisted-or-live scan result of one profile, for display. */
+    private fun scanOf(profile: TfManagedProfile): TfPersistedScan? =
+        scanResultsByProfile[profile.id] ?: TheFeedStore.scanResult(context, profile.id)
+
+    private fun scanLine(scan: TfPersistedScan?): String = when {
+        scan == null -> "اسکن ریزالور: هنوز انجام نشده (قبل از سینک اول اسکن می‌شود)"
+        else -> "اسکن ریزالور: ${scan.healthyCount} سالم از ${scan.probedCount} تست‌شده " +
+            "(از ${scan.total}) • فقط سالم‌ها استفاده می‌شوند"
+    }
 
     /**
      * DNS client bound to one config (its own r= resolvers, else the shared
@@ -212,10 +241,15 @@ class TheFeedScreen(
         ).joinToString("|")
         synchronized(dnsClients) {
             dnsClients[key]?.let { return it }
+            val profileId = TheFeedProfileCatalog.idOf(cfg)
             val created = TheFeedDnsClient(
                 cfg, resolvers, settings,
                 onStats = { stats -> TheFeedStore.setResolverStats(context, stats) },
-                log = { line -> log(line) }
+                log = { line -> log(line) },
+                onScan = { scan ->
+                    scanResultsByProfile[profileId] = scan
+                    TheFeedStore.setScanResult(context, profileId, scan)
+                }
             ).also { it.importStats(TheFeedStore.resolverStats(context)) }
             dnsClients[key] = created
             return created
@@ -291,9 +325,9 @@ class TheFeedScreen(
         val mergedCount = TheFeedMerge.merge(profileFeeds).size
         val subtitle = when {
             mergedCount > 0 ->
-                "TheFeed • $mergedCount کانال از ${profileFeeds.count { it.metadata != null }} پروفایل (DNS)"
+                "TheFeed • $mergedCount کانال از ${profileFeeds.count { it.metadata != null }} پروفایل فعال (DNS)"
             cfg != null -> "TheFeed • ${cfg.displayName} • ${cfg.domain}"
-            else -> "TheFeed • پروفایل‌های پیش‌فرض"
+            else -> "TheFeed • هیچ پروفایلی فعال نیست"
         }
         titles.addView(context.tv(subtitle, 11.5f, Palette.muted, 0), lp(MATCH, WRAP, 3))
         row.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -419,13 +453,23 @@ class TheFeedScreen(
     }
 
     /**
-     * Refresh every profile in parallel, each through its own resolvers.
-     * A failing profile keeps its cache + its own error; the rest still land.
+     * Refresh the enabled profiles (at most 2 at once on weak phones):
+     * each one scans its resolvers first, then reads only through the
+     * scan-proven healthy ones. A failing profile keeps its cache + its
+     * own error; the rest still land. No enabled profile = no DNS at all.
      */
     private fun refreshFeed() {
         val profiles = feedProfiles()
+        if (profiles.isEmpty()) {
+            profileFeeds = emptyList()
+            metadata = null
+            feedError = ""
+            status = "هیچ پروفایلی فعال نیست؛ از تنظیمات کانفیگ نصب کن یا یک پروفایل پیش‌فرض را فعال کن."
+            rebuild()
+            return
+        }
         runIo({
-            val pool = Executors.newFixedThreadPool(minOf(3, profiles.size).coerceAtLeast(1))
+            val pool = Executors.newFixedThreadPool(minOf(2, profiles.size).coerceAtLeast(1))
             try {
                 val futures = profiles.map { (cfg, isActive) ->
                     pool.submit<TfProfileFeed> { fetchProfileFeed(cfg, isActive) }
@@ -443,10 +487,14 @@ class TheFeedScreen(
             val failed = profileFeeds.filter { it.error.isNotBlank() }
             status = buildString {
                 append("فید از DNS خوانده شد: ${merged.size} کانال یکتا")
-                if (total != merged.size) append(" (از $total کانال همه پروفایل‌ها)")
-                append(" • $ok از ${profileFeeds.size} پروفایل سالم")
+                if (total != merged.size) append(" (از $total کانال پروفایل‌های فعال)")
+                append(" • $ok از ${profileFeeds.size} پروفایل فعال سالم")
                 for (feed in profileFeeds) {
                     append("\n${feed.config.displayName}: ")
+                    if (feed.scanProbed >= 0) {
+                        append("اسکن ${feed.scanHealthy} سالم از ${feed.scanProbed} تست‌شده" +
+                            " (از ${feed.scanTotal}) • ")
+                    }
                     append(
                         when {
                             feed.error.isNotBlank() && feed.metadata != null ->
@@ -457,17 +505,29 @@ class TheFeedScreen(
                     )
                 }
                 if (failed.isNotEmpty() && merged.isEmpty()) {
-                    append("\nریزالورها را در بخش ریزالور تست کن.")
+                    append("\nدر بخش ریزالور نتیجه اسکن هر کانفیگ را ببین و اسکن کامل بزن.")
                 }
             }
         }
     }
 
-    /** One profile's metadata + titles + pics, isolated from the others. */
+    /**
+     * One enabled profile: scan its resolvers first, then read metadata
+     * + titles + pics only through the healthy ones. Isolated from the
+     * other profiles; the scan outcome rides along for display.
+     */
     private fun fetchProfileFeed(cfg: TheFeedConfig, isActive: Boolean): TfProfileFeed {
         val cached = cache.getMetadata(cfg.domain)
+        var scan: TfPersistedScan? = null
         return try {
             val dns = clientFor(cfg)
+            dns.scanResolvers(onProgress = { done, total, healthy ->
+                log("scan ${cfg.displayName}: $done/$total healthy=$healthy")
+            })
+            scan = dns.lastScanResult()
+            if (dns.activeCount() == 0) {
+                throw TfDnsException("no healthy resolvers after scan")
+            }
             val meta = dns.fetchMetadata()
             val titles = dns.fetchTitles()
             val withTitles = meta.copy(channels = meta.channels.map { ch ->
@@ -482,14 +542,20 @@ class TheFeedScreen(
             dns.fetchProfilePics()?.let { profilePicsByDomain[cfg.domain] = it }
             if (isActive) serverVersion = dns.fetchVersion()
             log("metadata ok: ${cfg.domain} ${withTitles.channels.size} channels")
-            TfProfileFeed(cfg, isActive, metadata = withTitles)
+            TfProfileFeed(cfg, isActive, metadata = withTitles,
+                scanHealthy = scan?.healthyCount ?: -1,
+                scanProbed = scan?.probedCount ?: -1,
+                scanTotal = scan?.total ?: -1)
         } catch (e: Throwable) {
             log("metadata failed: ${cfg.domain}: ${e.javaClass.simpleName}: ${e.message}")
             TfProfileFeed(
                 cfg, isActive,
                 metadata = cached?.first,
                 error = friendlyError(e),
-                fromCacheAt = cached?.second ?: 0L
+                fromCacheAt = cached?.second ?: 0L,
+                scanHealthy = scan?.healthyCount ?: -1,
+                scanProbed = scan?.probedCount ?: -1,
+                scanTotal = scan?.total ?: -1
             )
         }
     }
@@ -499,15 +565,30 @@ class TheFeedScreen(
         val total = TheFeedMerge.totalChannels(profileFeeds)
         val inner = card(
             body, "کانال‌های فید", Icon.FEED,
-            "DNS TXT • ${merged.size} کانال یکتا از ${profileFeeds.size} پروفایل" +
-                (if (total != merged.size) " ($total با تکراری‌ها)" else "")
+            "DNS TXT • ${merged.size} کانال یکتا از ${profileFeeds.size} پروفایل فعال" +
+                (if (total != merged.size) " ($total با تکراری‌ها)" else "") +
+                " • اول اسکن ریزالور، بعد فقط سالم‌ها"
         )
-        // Per-profile status: channel count, cache age or its own error.
+        if (profileFeeds.isEmpty()) {
+            inner.addView(context.tv(
+                "هیچ پروفایلی فعال نیست. پروفایل‌های پیش‌فرض به‌صورت پیش‌فرض غیرفعال‌اند؛ " +
+                    "از تنظیمات هرکدام را خواستی فعال کن یا کانفیگ thefeed:// خودت را نصب کن.",
+                12.5f, Palette.muted, 0
+            ).apply { setLineSpacing(0f, 1.3f) }, lp(MATCH, WRAP, 10))
+            inner.addView(Kit.primaryButton(context, "رفتن به تنظیمات پروفایل‌ها") {
+                section = "settings"; rebuild()
+            }, lp(MATCH, WRAP, 12))
+        }
+        // Per-profile status: scan result, channel count, cache or error.
         for (feed in profileFeeds) {
             val line = buildString {
                 append(feed.config.displayName)
-                if (feed.isActive) append(" (کانفیگ فعال شما)")
+                if (feed.isActive) append(" (پروفایل اصلی)")
                 append(" • ${feed.config.domain} • ")
+                if (feed.scanProbed >= 0) {
+                    append("اسکن: ${feed.scanHealthy} سالم از ${feed.scanProbed} تست‌شده" +
+                        " (از ${feed.scanTotal}) • ")
+                }
                 append(
                     when {
                         feed.metadata == null && feed.error.isBlank() -> "در حال خواندن از DNS…"
@@ -535,11 +616,11 @@ class TheFeedScreen(
                     lp(MATCH, WRAP, 8))
             }
         }
-        if (merged.isEmpty()) {
+        if (merged.isEmpty() && profileFeeds.isNotEmpty()) {
             inner.addView(Kit.stateView(
                 context, Kit.StateKind.EMPTY, "هنوز کانالی نیامده",
                 if (feedError.isNotBlank()) feedError
-                else "دکمه تازه‌سازی را بزن تا کانال‌های همه پروفایل‌ها از DNS خوانده شوند."
+                else "دکمه تازه‌سازی را بزن: اول ریزالورهای پروفایل‌های فعال اسکن می‌شوند، بعد کانال‌ها فقط با سالم‌ها از DNS خوانده می‌شوند."
             ), lp(MATCH, WRAP, 10))
         }
         // Build only the first rows (views + avatars); more load on tap so
@@ -553,11 +634,12 @@ class TheFeedScreen(
                 "کانال‌های بیشتر (${merged.size - feedChannelsShown} مانده)"
             ) { feedChannelsShown += 30; rebuild() }, lp(MATCH, WRAP, 10))
         }
-        inner.addView(Kit.primaryButton(context, "تازه‌سازی همه پروفایل‌ها از DNS") { refreshFeed() },
-            lp(MATCH, WRAP, 14))
-        if (TheFeedStore.activeConfig(context) != null) {
-            inner.addView(Kit.ghostButton(context, "تست ریزالورهای کانفیگ فعال") {
-                section = "resolvers"; rebuild(); probeResolvers()
+        if (profileFeeds.isNotEmpty()) {
+            inner.addView(Kit.primaryButton(context,
+                "اسکن ریزالورها و تازه‌سازی پروفایل‌های فعال") { refreshFeed() },
+                lp(MATCH, WRAP, 14))
+            inner.addView(Kit.ghostButton(context, "اسکن ریزالورهای پروفایل‌های فعال") {
+                section = "resolvers"; rebuild(); scanEnabledProfiles(fullScan = false)
             }, lp(MATCH, WRAP, 10))
         }
         buildSavedNotes(body)
@@ -604,7 +686,7 @@ class TheFeedScreen(
             11.5f, Palette.muted, 0
         ).apply { maxLines = 1 }, lp(MATCH, WRAP, 3))
         texts.addView(context.tv(
-            "از پروفایل ${item.originLabel}" + (if (item.isActive) " (فعال شما)" else ""),
+            "از پروفایل ${item.originLabel}" + (if (item.isActive) " (پروفایل اصلی)" else ""),
             11f, Palette.dim, 0
         ).apply { maxLines = 1 }, lp(MATCH, WRAP, 2))
         row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -629,7 +711,9 @@ class TheFeedScreen(
                     "[IMAGE]", entry.size, listOf(entry.dnsChannel > 0, false),
                     entry.dnsChannel, entry.dnsBlocks, entry.crc32, ""
                 )
-                cache.getMedia(cfg.domain, meta) ?: clientFor(cfg).fetchMediaDns(meta).also {
+                cache.getMedia(cfg.domain, meta)
+                    ?: if (!isProfileEnabled(cfg)) null
+                    else clientFor(cfg).fetchMediaDns(meta).also {
                     cache.putMedia(cfg.domain, meta, it,
                         TheFeedStore.clientSettings(context).cacheCapMb)
                 }
@@ -647,6 +731,12 @@ class TheFeedScreen(
     /** Open through the channel's origin config, never the active one. */
     private fun openFeedChannel(item: TfMergedChannel) {
         val cfg = item.config
+        if (!isProfileEnabled(cfg)) {
+            onToast("این پروفایل غیرفعال است؛ از تنظیمات فعالش کن.")
+            loadCachedMetadata()
+            rebuild()
+            return
+        }
         val info = item.info
         openInfo = info
         openConfig = cfg
@@ -720,6 +810,11 @@ class TheFeedScreen(
             return
         }
         if (!openWindow.hasOlder) return
+        if (!isProfileEnabled(cfg)) {
+            status = "این پروفایل غیرفعال است؛ برای لود پیام‌های قبلی از تنظیمات فعالش کن."
+            rebuild()
+            return
+        }
         // Reopened from cache: older messages were never cached, fetch the
         // channel blob once and take the next 20 older than the window.
         val oldestLoadedId = openWindow.loaded.firstOrNull()?.id ?: Long.MAX_VALUE
@@ -745,7 +840,16 @@ class TheFeedScreen(
     private fun refreshOpenChannel() {
         val info = openInfo ?: return
         val cfg = openConfig ?: return
-        val isActive = TheFeedStore.activeConfig(context)?.domain == cfg.domain
+        if (!isProfileEnabled(cfg)) {
+            openInfo = null; openConfig = null
+            loadCachedMetadata()
+            status = "این پروفایل غیرفعال است؛ کانالش دیگر سینک نمی‌شود."
+            rebuild()
+            return
+        }
+        val isActive = TheFeedStore.activeConfig(context)?.let {
+            TheFeedProfileCatalog.idOf(it) == TheFeedProfileCatalog.idOf(cfg)
+        } ?: false
         runIo({
             val feed = fetchProfileFeed(cfg, isActive)
             profileFeeds = profileFeeds.map {
@@ -878,6 +982,10 @@ class TheFeedScreen(
                 val text = sendInput.text.toString().trim()
                 if (text.isBlank()) return@primaryButton
                 val origin = openConfig
+                if (origin == null || !isProfileEnabled(origin)) {
+                    onToast("این پروفایل غیرفعال است؛ از تنظیمات فعالش کن.")
+                    return@primaryButton
+                }
                 runIo({
                     val dns = origin?.let { clientFor(it) }
                         ?: throw TfDnsException("no origin config")
@@ -1047,6 +1155,10 @@ class TheFeedScreen(
             var bytes: ByteArray? = cache.getMedia(cfg.domain, meta)
             if (bytes == null) {
                 try {
+                    if (!isProfileEnabled(cfg)) {
+                        throw TfDnsException(
+                            "این پروفایل غیرفعال است؛ برای دانلود رسانه از تنظیمات فعالش کن.")
+                    }
                     val dns = clientFor(cfg)
                     val relayRepo = relayRepoByDomain[cfg.domain].orEmpty()
                     bytes = when {
@@ -1538,114 +1650,226 @@ class TheFeedScreen(
     }
 
     // ============================================================ resolvers
-    private fun probeResolvers() {
-        val cfg = TheFeedStore.activeConfig(context)
-        if (cfg == null) {
-            status = "برای تست واقعی (متادیتای کانفیگ) اول کانفیگ ایمپورت کن."
-            rebuild()
+    /** Scan one enabled profile's resolvers; only healthy ones get used. */
+    private fun scanProfile(profile: TfManagedProfile, fullScan: Boolean) {
+        if (!profile.enabled) {
+            onToast("این پروفایل غیرفعال است؛ اول از تنظیمات فعالش کن.")
             return
         }
         runIo({
-            val dns = client() ?: throw TfDnsException("no active config")
-            resolverResults = dns.probeAll(
-                timeoutMs = 6000,
-                onProgress = { done, total, healthy ->
-                    log("resolver probe $done/$total healthy=$healthy")
-                }
-            )
+            val dns = clientFor(profile.config)
+            dns.scanResolvers(fullScan = fullScan, onProgress = { done, total, healthy ->
+                log("scan ${profile.config.displayName}: $done/$total healthy=$healthy")
+            })
         }) { error ->
-            val healthy = resolverResults.count { it.healthy == true }
-            status = if (error != null) "تست ریزالور ناموفق: $error"
-            else "تست تمام شد: $healthy از ${resolverResults.size} ریزالور " +
-                "متادیتای ${cfg.domain} را برگرداندند و رمزگشایی شد. سالم‌ها فعال شدند."
+            val scan = scanOf(profile)
+            status = if (error != null) "اسکن ${profile.config.displayName} ناموفق: $error"
+            else "اسکن ${profile.config.displayName} تمام شد: " +
+                "${scan?.healthyCount ?: 0} سالم از ${scan?.probedCount ?: 0} تست‌شده " +
+                "(از ${scan?.total ?: 0})؛ از این به بعد فقط سالم‌ها استفاده می‌شوند."
         }
     }
 
-    private fun buildResolvers(body: LinearLayout) {
-        val cfg = TheFeedStore.activeConfig(context)
-        val (effective, fromConfig) = TheFeedStore.effectiveResolvers(context, cfg)
-        val inner = card(body, "بانک ریزالور", Icon.GLOBE,
-            when {
-                cfg != null && fromConfig ->
-                    "ریزالورهای خود کانفیگ (r=) استفاده می‌شوند؛ امتیاز بر اساس موفقیت و تأخیر است."
-                cfg != null ->
-                    "کانفیگ r= ندارد؛ بانک مشترک زیر استفاده می‌شود."
-                else -> "بانک مشترک؛ با ایمپورت کانفیگ، ریزالورهای خودش (r=) اولویت دارند."
-            })
-        val board = client()?.scoreboard()
-            ?: effective.map { addr ->
-                val stat = TheFeedStore.resolverStats(context)[TheFeedDnsClient.normalizeResolver(addr)]
-                    ?: TfResolverStat()
-                TfResolverInfo(addr, stat.score(), stat.success, stat.failure, stat.avgLatencyMs, null)
-            }.sortedByDescending { it.score }
-        val probed = resolverResults.associateBy { it.address }
-        if (board.isEmpty()) {
-            inner.addView(Kit.stateView(context, Kit.StateKind.EMPTY, "ریزالوری نیست",
-                "ریزالور اضافه کن؛ فید بدون ریزالور خوانده نمی‌شود."), lp(MATCH, WRAP, 10))
+    /** Scan every enabled profile, one after another (light on weak phones). */
+    private fun scanEnabledProfiles(fullScan: Boolean) {
+        val enabled = TheFeedStore.enabledProfiles(context)
+        if (enabled.isEmpty()) {
+            status = "پروفایل فعالی نیست که اسکن شود؛ از تنظیمات یکی را فعال کن."
+            rebuild()
+            return
         }
-        for (info in board) {
-            val row = LinearLayout(context).apply {
-                orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(context.dpi(12), context.dpi(9), context.dpi(12), context.dpi(9))
-                background = Palette.glass(context, 16f)
-            }
-            val texts = LinearLayout(context).apply { orientation = VERTICAL }
-            texts.addView(context.tv(info.address.removeSuffix(":53"), 13.5f, Palette.text, 4))
-            texts.addView(context.tv(
-                "امتیاز %.3f • موفق ${info.success} • ناموفق ${info.failure}".format(info.score) +
-                    (info.avgLatencyMs?.let { " • میانگین $it ms" } ?: ""),
-                11f, Palette.muted, 0
-            ), lp(MATCH, WRAP, 2))
-            row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
-            val healthy = probed[info.address]?.healthy ?: info.healthy
-            if (healthy != null) {
-                row.addView(Kit.pill(context,
-                    if (healthy) "سالم" else "بی‌پاسخ",
-                    if (healthy) Palette.mint else Palette.red), lp(WRAP, WRAP, right = 8))
-            }
-            if (!fromConfig) {
-                row.addView(Kit.iconButton(context, Icon.TRASH, "Remove ${info.address}") {
-                    TheFeedStore.setResolvers(
-                        context,
-                        TheFeedStore.resolvers(context) - info.address.removeSuffix(":53") - info.address
-                    )
+        val lines = ArrayList<String>()
+        runIo({
+            for (profile in enabled) {
+                val dns = clientFor(profile.config)
+                dns.scanResolvers(fullScan = fullScan, onProgress = { done, total, healthy ->
+                    log("scan ${profile.config.displayName}: $done/$total healthy=$healthy")
+                })
+                val scan = dns.lastScanResult()
+                lines.add("${profile.config.displayName}: ${scan?.healthyCount ?: 0} سالم از " +
+                    "${scan?.probedCount ?: 0} تست‌شده (از ${scan?.total ?: 0})")
+                val snapshot = lines.toList()
+                main.post {
+                    status = "اسکن ریزالورها…\n" + snapshot.joinToString("\n")
                     rebuild()
-                }, lp(context.dpi(40), context.dpi(40)))
+                }
             }
-            inner.addView(row, lp(MATCH, WRAP, 10))
+        }) { error ->
+            status = if (error != null) "اسکن ناموفق: $error"
+            else "اسکن تمام شد؛ فقط ریزالورهای سالم استفاده می‌شوند:\n" +
+                lines.joinToString("\n")
         }
-        inner.addView(Kit.primaryButton(context, "تست همه با متادیتای کانفیگ") {
-            probeResolvers()
-        }, lp(MATCH, WRAP, 12))
-        inner.addView(Kit.ghostButton(context, "پاک کردن آمار امتیازها") {
+    }
+
+    private fun resolverRow(
+        address: String, scan: TfPersistedScan?, removable: Boolean,
+        stats: Map<String, TfResolverStat>
+    ): View {
+        val stat = stats[TheFeedDnsClient.normalizeResolver(address)] ?: TfResolverStat()
+        val row = LinearLayout(context).apply {
+            orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(context.dpi(12), context.dpi(9), context.dpi(12), context.dpi(9))
+            background = Palette.glass(context, 16f)
+        }
+        val texts = LinearLayout(context).apply { orientation = VERTICAL }
+        texts.addView(context.tv(address.removeSuffix(":53"), 13.5f, Palette.text, 4))
+        texts.addView(context.tv(
+            "امتیاز %.3f • موفق ${stat.success} • ناموفق ${stat.failure}".format(stat.score()) +
+                (stat.avgLatencyMs?.let { " • میانگین $it ms" } ?: ""),
+            11f, Palette.muted, 0
+        ), lp(MATCH, WRAP, 2))
+        row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
+        val normalized = TheFeedDnsClient.normalizeResolver(address)
+        val (label, color) = when {
+            scan != null && normalized in scan.healthy -> "سالم" to Palette.mint
+            scan != null && normalized in scan.probed -> "بی‌پاسخ" to Palette.red
+            else -> "تست‌نشده" to Palette.dim
+        }
+        row.addView(Kit.pill(context, label, color), lp(WRAP, WRAP, right = 8))
+        if (removable) {
+            row.addView(Kit.iconButton(context, Icon.TRASH, "Remove $address") {
+                TheFeedStore.setResolvers(
+                    context,
+                    TheFeedStore.resolvers(context) - address.removeSuffix(":53") - address
+                )
+                closeClients()
+                rebuild()
+            }, lp(context.dpi(40), context.dpi(40)))
+        }
+        return row
+    }
+
+    private fun buildResolvers(body: LinearLayout) {
+        val profiles = TheFeedStore.profiles(context)
+        val bank = TheFeedStore.resolvers(context)
+        val groups = TheFeedResolverGroups.build(profiles, bank)
+        val stats = TheFeedStore.resolverStats(context)
+
+        val intro = card(body, "ریزالورهای هر کانفیگ", Icon.GLOBE,
+            "ریزالورها با نام کانفیگ خودشان گروه‌بندی شده‌اند. قبل از هر سینک اول " +
+                "اسکن می‌شوند و بعد فقط ریزالورهای وصل و سالم استفاده می‌شوند؛ " +
+                "اسکن سبک و محدود است تا روی گوشی ضعیف هم کرش نکند.")
+        if (profiles.any { it.enabled }) {
+            intro.addView(Kit.primaryButton(context, "اسکن ریزالورهای همه پروفایل‌های فعال") {
+                scanEnabledProfiles(fullScan = false)
+            }, lp(MATCH, WRAP, 12))
+        } else {
+            intro.addView(context.tv(
+                "هیچ پروفایلی فعال نیست؛ ریزالورهای هر کانفیگ زیر دیده می‌شوند ولی " +
+                    "تا وقتی پروفایل را از تنظیمات فعال نکنی اسکن و سینک نمی‌شوند.",
+                12.5f, Palette.muted, 0
+            ).apply { setLineSpacing(0f, 1.3f) }, lp(MATCH, WRAP, 10))
+        }
+        intro.addView(Kit.ghostButton(context, "پاک کردن آمار امتیازها") {
             TheFeedStore.clearResolverStats(context)
             closeClients()
             status = "آمار ریزالورها پاک شد."
             rebuild()
         }, lp(MATCH, WRAP, 10))
 
-        if (!fromConfig) {
-            val addInput = input("ریزالور تازه، مثل 8.8.8.8 یا 8.8.8.8:53")
-            inner.addView(addInput, lp(MATCH, context.dpi(52), 12))
-            inner.addView(Kit.ghostButton(context, "افزودن به بانک") {
-                val addr = addInput.text.toString().trim()
-                if (!addr.matches(Regex("[0-9.]+(:\\d+)?"))) {
-                    onToast("ریزالور باید IPv4 یا IPv4:port باشد."); return@ghostButton
-                }
-                TheFeedStore.setResolvers(context, TheFeedStore.resolvers(context) + addr)
-                rebuild()
-            }, lp(MATCH, WRAP, 10))
-            if (cfg != null) {
-                inner.addView(Kit.ghostButton(context, "اعمال بانک روی کانفیگ (r=)") {
-                    val updated = cfg.copy(resolvers = TheFeedStore.resolvers(context)).build()
-                    TheFeedStore.setActiveConfig(context, updated)
-                    onImportConfig(updated)
-                    status = "بانک ریزالور داخل کانفیگ نوشته شد."
+        // One group per config, titled with that config's name.
+        for (group in groups) {
+            val profile = group.profile
+            val cfg = profile.config
+            val scan = scanOf(profile)
+            val box = card(body, group.title, Icon.SERVERS,
+                "${cfg.domain} • " +
+                    (if (profile.isDefault) "پیش‌فرض" else "نصب‌شده") + " • " +
+                    (if (profile.enabled) "فعال" else "غیرفعال") +
+                    (if (profile.isPrimary) " • اصلی" else "") + " • " +
+                    (if (group.fromConfig) "ریزالورهای خود کانفیگ (r=)"
+                     else "بانک مشترک (کانفیگ r= ندارد)") +
+                    " • ${group.resolvers.size} ریزالور")
+            box.addView(context.tv(scanLine(scan), 12f,
+                if (scan != null && scan.healthyCount > 0) Palette.mint else Palette.muted, 1),
+                lp(MATCH, WRAP, 10))
+            if (group.resolvers.isEmpty()) {
+                box.addView(Kit.stateView(context, Kit.StateKind.EMPTY, "ریزالوری نیست",
+                    "این کانفیگ ریزالور ندارد و بانک مشترک هم خالی است."),
+                    lp(MATCH, WRAP, 10))
+            }
+            val sorted = TheFeedResolverGroups.sortedForDisplay(group.resolvers, scan) { addr ->
+                stats[addr]?.score() ?: 0.0
+            }
+            // Build only the first rows per group; more load on tap so a
+            // 200-resolver preset cannot crash weak phones.
+            val shown = resolverRowsShown[profile.id] ?: 20
+            for (address in sorted.take(shown)) {
+                box.addView(resolverRow(address, scan, removable = false, stats),
+                    lp(MATCH, WRAP, 10))
+            }
+            if (sorted.size > shown) {
+                box.addView(Kit.ghostButton(context,
+                    "ریزالورهای بیشتر ${group.title} (${sorted.size - shown} مانده)") {
+                    resolverRowsShown[profile.id] = shown + 30
                     rebuild()
                 }, lp(MATCH, WRAP, 10))
             }
+            if (profile.enabled) {
+                box.addView(Kit.primaryButton(context, "اسکن ریزالورهای ${group.title}") {
+                    scanProfile(profile, fullScan = false)
+                }, lp(MATCH, WRAP, 12))
+                box.addView(Kit.ghostButton(context,
+                    "اسکن کامل همه ریزالورهای ${group.title}") {
+                    scanProfile(profile, fullScan = true)
+                }, lp(MATCH, WRAP, 10))
+            }
+        }
+
+        // Shared bank management (used by configs without their own r=).
+        val cfg = TheFeedStore.activeConfig(context)
+        val fromConfig = cfg != null && cfg.resolvers.isNotEmpty()
+        val inner = card(body, "بانک مشترک ریزالور", Icon.GLOBE,
+            when {
+                cfg != null && fromConfig ->
+                    "پروفایل اصلی ریزالورهای خودش (r=) را دارد؛ بانک زیر برای کانفیگ‌های بدون r= است."
+                cfg != null ->
+                    "پروفایل اصلی r= ندارد؛ بانک مشترک زیر استفاده می‌شود."
+                else -> "بانک مشترک؛ کانفیگ‌های بدون r= از همین بانک استفاده می‌کنند."
+            })
+        val bankShown = resolverRowsShown["__bank"] ?: 20
+        val bankSorted = bank.map { TheFeedDnsClient.normalizeResolver(it) }.distinct()
+            .sortedByDescending { stats[it]?.score() ?: 0.0 }
+        if (bankSorted.isEmpty()) {
+            inner.addView(Kit.stateView(context, Kit.StateKind.EMPTY, "بانک خالی است",
+                "ریزالور اضافه کن؛ کانفیگ بدون r= بدون ریزالور خوانده نمی‌شود."),
+                lp(MATCH, WRAP, 10))
+        }
+        val bankScan = if (cfg != null && !fromConfig)
+            profiles.firstOrNull { it.isPrimary }?.let { scanOf(it) } else null
+        for (address in bankSorted.take(bankShown)) {
+            inner.addView(resolverRow(address, bankScan, removable = true, stats),
+                lp(MATCH, WRAP, 10))
+        }
+        if (bankSorted.size > bankShown) {
+            inner.addView(Kit.ghostButton(context,
+                "ریزالورهای بیشتر بانک (${bankSorted.size - bankShown} مانده)") {
+                resolverRowsShown["__bank"] = bankShown + 30
+                rebuild()
+            }, lp(MATCH, WRAP, 10))
+        }
+        val addInput = input("ریزالور تازه، مثل 8.8.8.8 یا 8.8.8.8:53")
+        inner.addView(addInput, lp(MATCH, context.dpi(52), 12))
+        inner.addView(Kit.ghostButton(context, "افزودن به بانک") {
+            val addr = addInput.text.toString().trim()
+            if (!addr.matches(Regex("[0-9.]+(:\\d+)?"))) {
+                onToast("ریزالور باید IPv4 یا IPv4:port باشد."); return@ghostButton
+            }
+            TheFeedStore.setResolvers(context, TheFeedStore.resolvers(context) + addr)
+            closeClients()
+            rebuild()
+        }, lp(MATCH, WRAP, 10))
+        if (cfg != null && !fromConfig) {
+            inner.addView(Kit.ghostButton(context, "اعمال بانک روی کانفیگ اصلی (r=)") {
+                val updated = cfg.copy(resolvers = TheFeedStore.resolvers(context)).build()
+                TheFeedStore.installConfig(context, updated)
+                onImportConfig(updated)
+                closeClients()
+                status = "بانک ریزالور داخل کانفیگ اصلی نوشته شد."
+                rebuild()
+            }, lp(MATCH, WRAP, 10))
         } else if (cfg != null) {
-            inner.addView(Kit.ghostButton(context, "کپی ریزالورهای کانفیگ به بانک مشترک") {
+            inner.addView(Kit.ghostButton(context, "کپی ریزالورهای کانفیگ اصلی به بانک مشترک") {
                 TheFeedStore.setResolvers(
                     context, (TheFeedStore.resolvers(context) + cfg.resolvers).distinct()
                 )
@@ -1706,7 +1930,7 @@ class TheFeedScreen(
         scan.addView(scanInput, lp(MATCH, context.dpi(52), 10))
         scan.addView(Kit.primaryButton(context, "اسکن شبکه") {
             if (cfg == null) {
-                onToast("اول کانفیگ ایمپورت کن تا اسکن با متادیتای خودش انجام شود.")
+                onToast("اول یک پروفایل را فعال کن تا اسکن شبکه با متادیتای خودش انجام شود.")
                 return@primaryButton
             }
             val base = scanInput.text.toString().trim().substringBefore('/')
@@ -1717,17 +1941,26 @@ class TheFeedScreen(
             val prefix = parts.take(3).joinToString(".")
             runIo({
                 val dns = client() ?: throw TfDnsException("no active config")
-                val pool = Executors.newFixedThreadPool(32)
+                // Bounded pool + batches: 254 sockets at once OOMs weak phones.
+                val pool = Executors.newFixedThreadPool(TfResolverScanPolicy.MAX_CONCURRENCY)
                 try {
-                    val futures = (1..254).map { host ->
-                        pool.submit<TfResolverInfo> {
-                            dns.probeResolver("$prefix.$host", timeoutMs = 900)
+                    val found = ArrayList<TfResolverInfo>()
+                    var host = 1
+                    while (host <= 254) {
+                        val batch = (host until minOf(host + 24, 255)).toList()
+                        host += batch.size
+                        val futures = batch.map { h ->
+                            pool.submit<TfResolverInfo> {
+                                dns.probeResolver("$prefix.$h", timeoutMs = 900)
+                            }
                         }
+                        found.addAll(futures.mapNotNull {
+                            runCatching { it.get() }.getOrNull()
+                        }.filter { it.healthy == true })
+                        log("network scan $prefix.0/24: ${host - 1}/254 healthy=${found.size}")
                     }
-                    val found = futures.mapNotNull {
-                        runCatching { it.get() }.getOrNull()
-                    }.filter { it.healthy == true }.sortedByDescending { it.score }
-                    resolverResults = found
+                    found.sortByDescending { it.score }
+                    networkScanResults = found
                     if (found.isNotEmpty()) {
                         TheFeedStore.setResolvers(
                             context,
@@ -1740,9 +1973,21 @@ class TheFeedScreen(
                 }
             }) { error ->
                 status = if (error != null) "اسکن ناموفق: $error"
-                else "اسکن تمام شد؛ ${resolverResults.size} ریزالور سالم پیدا و به بانک اضافه شد."
+                else "اسکن تمام شد؛ ${networkScanResults.size} ریزالور سالم پیدا و به بانک اضافه شد."
             }
         }, lp(MATCH, WRAP, 10))
+        if (networkScanResults.isNotEmpty()) {
+            scan.addView(context.tv(
+                "نتیجه اسکن شبکه: ${networkScanResults.size} سالم\n" +
+                    networkScanResults.take(30).joinToString("\n") {
+                        "• ${it.address.removeSuffix(":53")}"
+                    } +
+                    if (networkScanResults.size > 30)
+                        "\n… و ${networkScanResults.size - 30} تای دیگر (همه به بانک اضافه شدند)"
+                    else "",
+                12f, Palette.muted, 0
+            ).apply { setLineSpacing(0f, 1.3f) }, lp(MATCH, WRAP, 10))
+        }
         buildLog(body)
     }
 
@@ -1813,55 +2058,127 @@ class TheFeedScreen(
         cacheBox.addView(Kit.ghostButton(context, "پاک کردن کش فید و رسانه") {
             io.execute { cache.clear() }
             metadata = null
-            profileFeeds = feedProfiles().map { (c, a) -> TfProfileFeed(c, a) }
+            profileFeeds = feedProfiles().map { (c, a) -> TfProfileFeed(c, a) } // enabled only
             status = "کش پاک شد؛ فید بعدی از DNS خوانده می‌شود."
             rebuild()
         }, lp(MATCH, WRAP, 10))
 
-        val cfgBox = card(body, "کانفیگ‌ها", Icon.FILE,
-            "thefeed://<دامنه>/<کلید>?n=&sk=&d=&r= — ریزالورها آخر می‌آیند")
-        if (cfg != null) {
+        val cfgBox = card(body, "کانفیگ‌ها و پروفایل‌ها", Icon.FILE,
+            "هر کانفیگ thefeed:// را اینجا نصب کن. پروفایل‌های پیش‌فرض به‌صورت " +
+                "پیش‌فرض غیرفعال‌اند و همه با هم وصل نیستند؛ هرکدام را جدا فعال/غیرفعال " +
+                "یا برای همیشه حذف کن. فقط پروفایل‌های فعال کانال می‌آورند و سینک می‌شوند.")
+        val managedProfiles = TheFeedStore.profiles(context)
+        if (managedProfiles.isEmpty()) {
             cfgBox.addView(context.tv(
-                "فعال: ${cfg.displayName}\nدامنه: ${cfg.domain}\n" +
-                    "کلید سرور (sk): ${cfg.serverKeyState}" +
-                    (if (cfg.serverKeyState == "ok") " (امضای محتوا بررسی می‌شود)" else "") + "\n" +
-                    "دامنه‌های اضافه: ${cfg.extraDomains.joinToString(", ").ifBlank { "—" }}\n" +
-                    "دامنه چت: ${cfg.chatDomains.joinToString(", ").ifBlank { "—" }}\n" +
-                    "دامنه تلگرام: ${cfg.mtprotoDomains.joinToString(", ").ifBlank { "—" }}\n" +
-                    "ریزالورهای کانفیگ: ${cfg.resolvers.joinToString(", ").ifBlank { "— (بانک مشترک)" }}",
-                12.5f, Palette.muted, 0
-            ).apply { setLineSpacing(0f, 1.3f) }, lp(MATCH, WRAP, 10))
-            cfgBox.addView(Kit.ghostButton(context, "کپی کانفیگ فعال") {
-                copy("thefeed config", TheFeedStore.activeConfigRaw(context))
-            }, lp(MATCH, WRAP, 10))
-            cfgBox.addView(Kit.ghostButton(context, "اتصال و خواندن فید همین کانفیگ") {
+                "هیچ پروفایلی نمانده؛ کانفیگ thefeed:// خودت را پایین نصب کن.",
+                12.5f, Palette.muted, 0), lp(MATCH, WRAP, 10))
+        }
+        for (profile in managedProfiles) {
+            val pcfg = profile.config
+            val desc = buildString {
+                append(pcfg.domain)
+                append(if (profile.isDefault) " • پیش‌فرض" else " • نصب‌شده")
+                if (profile.isPrimary) append(" • اصلی (چت/تلگرام/مدیریت)")
+                append("\nکلید سرور (sk): ${pcfg.serverKeyState}")
+                if (pcfg.extraDomains.isNotEmpty()) {
+                    append(" • دامنه‌های اضافه: ${pcfg.extraDomains.joinToString(", ")}")
+                }
+                if (pcfg.chatDomains.isNotEmpty()) {
+                    append(" • دامنه چت: ${pcfg.chatDomains.joinToString(", ")}")
+                }
+                if (pcfg.mtprotoDomains.isNotEmpty()) {
+                    append(" • دامنه تلگرام: ${pcfg.mtprotoDomains.joinToString(", ")}")
+                }
+                append("\nریزالورها: " +
+                    if (pcfg.resolvers.isNotEmpty()) "${pcfg.resolvers.size} تای خود کانفیگ (r=)"
+                    else "بانک مشترک")
+                append("\n").append(scanLine(scanOf(profile)))
+            }
+            val toggle = Kit.switchRow(context, cfgBox, pcfg.displayName, desc, profile.enabled)
+            toggle.setOnCheckedChangeListener { _, checked ->
+                if (checked == profile.enabled) return@setOnCheckedChangeListener
+                TheFeedStore.setProfileEnabled(context, profile.id, checked)
+                pendingDeleteId = null
+                closeClients()
+                if (!checked && openConfig?.let {
+                        TheFeedProfileCatalog.idOf(it) == profile.id
+                    } == true) {
+                    openInfo = null; openConfig = null
+                }
+                loadCachedMetadata()
+                status = if (checked)
+                    "پروفایل ${pcfg.displayName} فعال شد؛ اول ریزالورهایش اسکن، بعد فقط با سالم‌ها سینک می‌شود."
+                else "پروفایل ${pcfg.displayName} غیرفعال شد؛ دیگر کانال نمی‌آورد و سینک نمی‌شود."
+                if (checked) refreshFeed() else rebuild()
+            }
+            val actions = LinearLayout(context).apply { orientation = HORIZONTAL }
+            actions.addView(Kit.ghostButton(context, "کپی کانفیگ") {
+                copy("thefeed config", TheFeedStore.rawOf(context, profile))
+            }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = context.dpi(8) })
+            if (profile.enabled && !profile.isPrimary) {
+                actions.addView(Kit.ghostButton(context, "اصلی کن") {
+                    TheFeedStore.setPrimaryProfile(context, profile.id)
+                    status = "پروفایل ${pcfg.displayName} اصلی شد."
+                    loadCachedMetadata()
+                    rebuild()
+                }, LinearLayout.LayoutParams(0, WRAP, 1f).apply { rightMargin = context.dpi(8) })
+            }
+            val confirming = pendingDeleteId == profile.id
+            actions.addView(Kit.ghostButton(context,
+                if (confirming) "حذف دائمی؟ دوباره بزن" else "حذف دائمی") {
+                if (!confirming) {
+                    pendingDeleteId = profile.id
+                    status = "حذف ${pcfg.displayName} دائمی است و با ری‌استارت برنمی‌گردد؛ " +
+                        "برای تأیید دوباره «حذف دائمی» را بزن."
+                    rebuild()
+                    return@ghostButton
+                }
+                pendingDeleteId = null
+                TheFeedStore.deleteProfile(context, profile.id)
+                scanResultsByProfile.remove(profile.id)
+                closeClients()
+                if (openConfig?.let { TheFeedProfileCatalog.idOf(it) == profile.id } == true) {
+                    openInfo = null; openConfig = null
+                }
+                // Drop its cached channels too, unless another surviving
+                // profile reads the same domain.
+                if (TheFeedStore.profiles(context).none { it.config.domain == pcfg.domain }) {
+                    io.execute { cache.deleteDomain(pcfg.domain) }
+                }
+                loadCachedMetadata()
+                status = "پروفایل ${pcfg.displayName} برای همیشه حذف شد و با ری‌استارت برنمی‌گردد."
+                rebuild()
+            }, LinearLayout.LayoutParams(0, WRAP, 1f))
+            cfgBox.addView(actions, lp(MATCH, WRAP, 8))
+        }
+        if (cfg != null) {
+            cfgBox.addView(Kit.ghostButton(context,
+                "اسکن ریزالورها و خواندن فید پروفایل‌های فعال") {
                 section = "feed"
                 refreshFeed()
-            }, lp(MATCH, WRAP, 10))
+            }, lp(MATCH, WRAP, 12))
         }
+        cfgBox.addView(Kit.eyebrow(context, "نصب کانفیگ تازه"), lp(MATCH, WRAP, 14))
         cfgBox.addView(context.tv(
-            "پروفایل‌های پیش‌فرض TheFeed (همیشه با کانفیگ فعال شما ادغام می‌شوند، " +
-                "جایگزینش نمی‌شوند):\n" +
-                TheFeedDefaultProfiles.configs().joinToString("\n") {
-                    "• ${it.displayName} — ${it.domain}"
-                },
-            12.5f, Palette.muted, 0
-        ).apply { setLineSpacing(0f, 1.3f) }, lp(MATCH, WRAP, 12))
+            "thefeed://<دامنه>/<کلید>?n=&sk=&d=&r= — ریزالورها آخر می‌آیند. " +
+                "کانفیگ نصب‌شده فعال نصب می‌شود و پروفایل اصلی می‌شود.",
+            12f, Palette.muted, 0), lp(MATCH, WRAP, 6))
         val importInput = input("thefeed://…", multiline = true)
         cfgBox.addView(importInput, lp(MATCH, WRAP, 12))
-        cfgBox.addView(Kit.primaryButton(context, "ایمپورت و اتصال") {
+        cfgBox.addView(Kit.primaryButton(context, "نصب، فعال‌سازی و اتصال") {
             val raw = importInput.text.toString().trim()
-            val parsed = TheFeedConfig.parse(raw)
+            val parsed = TheFeedStore.installConfig(context, raw)
             if (parsed == null) {
                 onToast("کانفیگ معتبر نیست؛ باید thefeed://دامنه/کلید?… باشد.")
                 return@primaryButton
             }
-            TheFeedStore.setActiveConfig(context, raw)
             onImportConfig(raw)
+            closeClients()
             metadata = null
             loadCachedMetadata()
             section = "feed"
-            status = "کانفیگ ${parsed.displayName} فعال شد؛ فید همه پروفایل‌ها از DNS خوانده می‌شود."
+            status = "کانفیگ ${parsed.displayName} نصب و فعال شد؛ اول ریزالورهایش اسکن، " +
+                "بعد فید پروفایل‌های فعال فقط با ریزالورهای سالم خوانده می‌شود."
             refreshFeed()
         }, lp(MATCH, WRAP, 10))
 
@@ -1875,7 +2192,7 @@ class TheFeedScreen(
         cfgBox.addView(manualSk, lp(MATCH, context.dpi(52), 10))
         cfgBox.addView(manualExtra, lp(MATCH, context.dpi(52), 10))
         cfgBox.addView(manualResolvers, lp(MATCH, context.dpi(52), 10))
-        cfgBox.addView(Kit.ghostButton(context, "ساخت، فعال‌سازی و اتصال دستی") {
+        cfgBox.addView(Kit.ghostButton(context, "ساخت، نصب، فعال‌سازی و اتصال دستی") {
             val domain = manualDomain.text.toString().trim().lowercase()
             val key = manualKey.text.toString().trim()
             if (!domain.contains('.') || key.isBlank()) {
@@ -1889,8 +2206,9 @@ class TheFeedScreen(
                 extraDomains = splitList(manualExtra.text.toString()).map { it.lowercase() },
                 resolvers = splitList(manualResolvers.text.toString())
             ).build()
-            TheFeedStore.setActiveConfig(context, raw)
+            TheFeedStore.installConfig(context, raw)
             onImportConfig(raw)
+            closeClients()
             metadata = null
             loadCachedMetadata()
             section = "feed"

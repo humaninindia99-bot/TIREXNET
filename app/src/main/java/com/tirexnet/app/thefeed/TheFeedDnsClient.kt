@@ -65,6 +65,8 @@ class TheFeedDnsClient(
     private val settings: TfClientSettings,
     private val onStats: ((Map<String, TfResolverStat>) -> Unit)? = null,
     private val log: ((String) -> Unit)? = null,
+    /** Called with every completed scan so the result can be persisted/shown. */
+    private val onScan: ((TfPersistedScan) -> Unit)? = null,
     /** Test hook: replaces UDP transport (resolver, qname) -> block bytes. */
     private val transportOverride: ((String, String) -> ByteArray)? = null
 ) {
@@ -77,7 +79,15 @@ class TheFeedDnsClient(
         .map { it.trim().lowercase().trimEnd('.') }.filter { it.isNotEmpty() }.distinct()
 
     private val allResolvers: List<String> = resolvers.map { normalizeResolver(it) }.distinct()
-    @Volatile private var activeResolvers: List<String> = allResolvers
+    /**
+     * Scan-first rule: nothing is usable until a resolver scan has run,
+     * and afterwards only the resolvers that scan proved healthy are
+     * used — never the whole list, never unscanned ones. Starts empty.
+     */
+    @Volatile private var activeResolvers: List<String> = emptyList()
+    @Volatile private var scanned: Boolean = false
+    @Volatile private var lastScan: TfPersistedScan? = null
+    private val scanLock = Object()
     private val stats = ConcurrentHashMap<String, TfResolverStat>()
     private val lastExtraTs = ConcurrentHashMap<Int, Long>()
     private val random = SecureRandom()
@@ -102,16 +112,25 @@ class TheFeedDnsClient(
 
     fun scoreboard(): List<TfResolverInfo> = allResolvers.map { addr ->
         val stat = stats[addr] ?: TfResolverStat()
+        val scan = lastScan
         TfResolverInfo(
             address = addr, score = stat.score(), success = stat.success,
             failure = stat.failure, avgLatencyMs = stat.avgLatencyMs,
-            healthy = if (addr in activeResolvers && (stat.success + stat.failure) > 0) stat.success > 0
-            else if (addr in activeResolvers) null else false
+            // From the last scan only: healthy / scanned-dead / untested.
+            healthy = when {
+                scan == null -> null
+                addr in scan.healthy -> true
+                addr in scan.probed -> false
+                else -> null
+            }
         )
     }.sortedByDescending { it.score }
 
     fun activeCount(): Int = activeResolvers.size
     fun resolverCount(): Int = allResolvers.size
+    fun hasScanned(): Boolean = scanned
+    fun lastScanResult(): TfPersistedScan? = lastScan
+    fun healthyResolvers(): List<String> = activeResolvers
 
     private fun recordSuccess(resolver: String, latencyMs: Long) {
         val stat = stats.getOrPut(resolver) { TfResolverStat() }
@@ -129,7 +148,8 @@ class TheFeedDnsClient(
     private fun resolverScore(resolver: String): Double = stats[resolver]?.score() ?: 1.0
 
     private fun pickWeighted(n: Int): List<String> {
-        val poolList = activeResolvers.ifEmpty { allResolvers }
+        // Only scan-proven healthy resolvers; no fallback to the full list.
+        val poolList = activeResolvers
         if (poolList.isEmpty()) return emptyList()
         if (n >= poolList.size) return poolList.sortedByDescending { resolverScore(it) }
         val weights = poolList.map { maxOf(resolverScore(it), 0.001) }.toMutableList()
@@ -238,7 +258,7 @@ class TheFeedDnsClient(
 
     private fun scatterQuery(qname: String): ByteArray {
         val picked = pickWeighted(settings.scatter)
-        if (picked.isEmpty()) throw TfDnsException("no active resolvers")
+        if (picked.isEmpty()) throw TfDnsException("no healthy resolvers after scan")
         if (picked.size == 1) return queryResolver(picked[0], qname)
         val futures = picked.mapIndexed { idx, resolver ->
             pool.submit(Callable<ByteArray> {
@@ -267,8 +287,13 @@ class TheFeedDnsClient(
         throw lastError ?: TfDnsException("scatter query timed out")
     }
 
-    /** Fetch one block with the upstream retry budget (20 attempts). */
+    /**
+     * Fetch one block with the upstream retry budget (20 attempts).
+     * Scan-first: the first read on this client scans the resolvers and
+     * afterwards only scan-proven healthy ones are queried.
+     */
     fun fetchBlock(channel: Int, block: Int, maxAttempts: Int = 20): ByteArray {
+        ensureScanned()
         var lastError: Exception? = null
         for (attempt in 0 until maxAttempts) {
             if (attempt > 0) Thread.sleep(attempt * 500L)
@@ -299,42 +324,103 @@ class TheFeedDnsClient(
         return TfResolverInfo(addr, stat.score(), stat.success, stat.failure, stat.avgLatencyMs, ok)
     }
 
-    /** Probe the whole bank (shuffled, bounded concurrency, batch pauses). */
-    fun probeAll(
-        timeoutMs: Int = 6000, concurrency: Int = 6,
+    /**
+     * Scan this config's resolvers first, then work only with the ones
+     * that answered healthy. Light by default (weak phones): at most
+     * [TfResolverScanPolicy.MAX_CONCURRENCY] probes at once, short
+     * timeout, batch by batch, stopping once enough healthy resolvers
+     * are known and never probing more than
+     * [TfResolverScanPolicy.MAX_PROBED] in one automatic scan.
+     * [fullScan] probes every resolver (explicit user action).
+     * The result replaces the usable set: unscanned and dead resolvers
+     * are not used afterwards. Returns per-resolver info for the probed
+     * ones, healthy first.
+     */
+    fun scanResolvers(
+        fullScan: Boolean = false,
+        timeoutMs: Int = TfResolverScanPolicy.timeoutMs(settings.timeoutMs),
         onProgress: ((done: Int, total: Int, healthy: Int) -> Unit)? = null,
         onFirstHealthy: (() -> Unit)? = null
     ): List<TfResolverInfo> {
-        val shuffled = allResolvers.shuffled()
-        val exec = Executors.newFixedThreadPool(maxOf(1, concurrency))
-        val healthy = java.util.Collections.synchronizedList(ArrayList<String>())
-        var done = 0
-        try {
-            val futures = shuffled.mapIndexed { idx, resolver ->
-                if (idx > 0 && idx % 50 == 0) Thread.sleep(3000L + random.nextInt(7000))
-                exec.submit(Callable {
-                    val info = probeResolver(resolver, timeoutMs)
-                    synchronized(healthy) {
-                        done++
+        synchronized(scanLock) {
+            val ordered = TfResolverScanPolicy.order(allResolvers, HashMap(stats))
+            val probeTimeout = timeoutMs.coerceIn(300, TfResolverScanPolicy.TIMEOUT_MS)
+            val results = ArrayList<TfResolverInfo>()
+            val healthy = ArrayList<String>()
+            val exec = Executors.newFixedThreadPool(TfResolverScanPolicy.MAX_CONCURRENCY)
+            try {
+                var index = 0
+                while (TfResolverScanPolicy.shouldContinue(
+                        results.size, healthy.size, ordered.size, fullScan)) {
+                    val batch = ordered.subList(
+                        index, minOf(index + TfResolverScanPolicy.BATCH_SIZE, ordered.size))
+                    index += batch.size
+                    val futures = batch.map { resolver ->
+                        exec.submit(Callable { probeResolver(resolver, probeTimeout) })
+                    }
+                    for (future in futures) {
+                        val info = runCatching { future.get() }.getOrNull() ?: continue
+                        results.add(info)
                         if (info.healthy == true) {
-                            healthy.add(resolver)
+                            healthy.add(info.address)
                             if (healthy.size == 1) onFirstHealthy?.invoke()
                         }
-                        onProgress?.invoke(done, shuffled.size, healthy.size)
+                        onProgress?.invoke(results.size, ordered.size, healthy.size)
                     }
-                    info
-                })
+                }
+            } finally {
+                exec.shutdown()
             }
-            val results = futures.map { it.get() }
-            activeResolvers = healthy.toList()
-            return results.sortedByDescending { it.score }
-        } finally {
-            exec.shutdown()
+            activeResolvers = healthy.distinct()
+            scanned = true
+            val scan = TfPersistedScan(
+                healthy = activeResolvers,
+                probed = results.map { it.address },
+                total = ordered.size,
+                atMs = System.currentTimeMillis()
+            )
+            lastScan = scan
+            log?.invoke(
+                "resolver scan ${config.displayName}: ${scan.healthyCount} healthy / " +
+                    "${scan.probedCount} probed / ${scan.total} total")
+            runCatching { onScan?.invoke(scan) }
+            return results.sortedWith(
+                compareByDescending<TfResolverInfo> { it.healthy == true }
+                    .thenByDescending { it.score })
+        }
+    }
+
+    /** Probe every resolver (explicit full scan); same bounded pool. */
+    fun probeAll(
+        timeoutMs: Int = TfResolverScanPolicy.TIMEOUT_MS, concurrency: Int = 6,
+        onProgress: ((done: Int, total: Int, healthy: Int) -> Unit)? = null,
+        onFirstHealthy: (() -> Unit)? = null
+    ): List<TfResolverInfo> = scanResolvers(
+        fullScan = true, timeoutMs = timeoutMs,
+        onProgress = onProgress, onFirstHealthy = onFirstHealthy
+    )
+
+    /**
+     * Scan-first gate for every DNS read/send: scan once, then require
+     * at least one proven-healthy resolver. Never falls back to the
+     * unscanned/full list.
+     */
+    fun ensureScanned() {
+        if (!scanned) scanResolvers()
+        if (activeResolvers.isEmpty()) {
+            val scan = lastScan
+            throw TfDnsException(
+                "no healthy resolvers after scan" +
+                    if (scan != null) " (0/${scan.probedCount} probed of ${scan.total})" else ""
+            )
         }
     }
 
     fun setActiveResolvers(list: List<String>) {
-        activeResolvers = list.map { normalizeResolver(it) }.distinct()
+        synchronized(scanLock) {
+            activeResolvers = list.map { normalizeResolver(it) }.distinct()
+            scanned = true
+        }
     }
 
     // ---------------------------------------------------------- verification
@@ -619,9 +705,11 @@ class TheFeedDnsClient(
 
     // ---------------------------------------------------------- send / admin
     private fun queryUpload(qname: String): ByteArray {
+        ensureScanned()
         rateWait()
-        val resolvers = activeResolvers.ifEmpty { allResolvers }.shuffled()
-        if (resolvers.isEmpty()) throw TfDnsException("no active resolvers")
+        // Only scan-proven healthy resolvers; no fallback to the full list.
+        val resolvers = activeResolvers.shuffled()
+        if (resolvers.isEmpty()) throw TfDnsException("no healthy resolvers after scan")
         var last: Exception? = null
         for (resolver in resolvers) {
             try {
@@ -957,6 +1045,22 @@ class TheFeedCache(private val ctx: Context) {
     fun clear() {
         dir.listFiles()?.forEach { it.delete() }
         mediaDir.listFiles()?.forEach { it.delete() }
+    }
+
+    /**
+     * Drop one profile's cached metadata + channel messages (profile
+     * deletion). Media blobs are keyed without the domain and age out
+     * through the cache cap. Call off the main thread.
+     */
+    fun deleteDomain(domain: String) {
+        runCatching { File(dir, keyHash(domain, "@metadata") + ".json").delete() }
+        val files = dir.listFiles()?.filter { it.name.endsWith(".json") } ?: return
+        for (file in files) {
+            val owner = runCatching {
+                JSONObject(file.readText()).optString("domain")
+            }.getOrNull()
+            if (owner == domain) runCatching { file.delete() }
+        }
     }
 
     /** LRU eviction down to the configured cap (media first, then channels). */
