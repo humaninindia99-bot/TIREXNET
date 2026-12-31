@@ -32,10 +32,10 @@ import javax.crypto.spec.SecretKeySpec
  * additionally carries c= (chat domains), m= (MTProto domains) and api=
  * (HTTP API base). Unknown query parameters are preserved verbatim.
  *
- * Data comes from the TirexNet Feed server (default: the user's own server,
- * configurable in Settings) over its HTTP JSON API; public-channel reads can
- * fall back to the public t.me/s/<channel> preview. Nothing is fabricated:
- * when the server cannot be reached the UI says so.
+ * A config feed is read over DNS TXT through the config's own resolvers
+ * (TheFeedDnsClient) — never through a silent HTTP/t.me fallback. The
+ * TirexNet Feed HTTP API remains only for the separately-labelled Mirror
+ * (public HTTPS preview) and the existing encrypted chat mailbox.
  */
 data class TheFeedConfig(
     val scheme: String,                 // "thefeed" or "tirexnet-feed"
@@ -161,14 +161,122 @@ object TheFeedStore {
     fun setActiveConfig(ctx: Context, raw: String) {
         val cfg = TheFeedConfig.parse(raw)
         val e = prefs(ctx).edit().putString("thefeed_active_config", raw.trim())
-        if (cfg != null) {
-            if (cfg.apiBase.isNotBlank()) e.putString("thefeed_api_base", cfg.apiBase)
-            if (cfg.resolvers.isNotEmpty()) {
-                val merged = (resolvers(ctx) + cfg.resolvers).distinct()
-                e.putString("thefeed_resolvers", merged.joinToString(","))
+        if (cfg != null && cfg.apiBase.isNotBlank()) {
+            e.putString("thefeed_api_base", cfg.apiBase)
+        }
+        // Config resolvers (r=) stay bound to the config: they are NOT
+        // merged into the shared bank, so switching configs switches the
+        // resolver set exactly like the upstream client.
+        e.apply()
+    }
+
+    /**
+     * Resolvers a config feed must use: the config's own r= list when it
+     * has one, otherwise the shared bank. Returns (list, fromConfig).
+     * There is deliberately no silent public-resolver fallback.
+     */
+    fun effectiveResolvers(ctx: Context, cfg: TheFeedConfig?): Pair<List<String>, Boolean> {
+        if (cfg != null && cfg.resolvers.isNotEmpty()) return cfg.resolvers to true
+        return resolvers(ctx) to false
+    }
+
+    // ---- client settings (upstream Settings > Connection / Media / Cache)
+    fun clientSettings(ctx: Context): TfClientSettings {
+        val p = prefs(ctx)
+        return TfClientSettings(
+            queryMode = if (p.getString("thefeed_query_mode", "single") == "double")
+                TfQueryMode.MULTI_LABEL else TfQueryMode.SINGLE_LABEL,
+            scatter = p.getInt("thefeed_scatter", 4).coerceIn(1, 16),
+            rateLimitQps = p.getFloat("thefeed_rate_qps", 0f).toDouble(),
+            timeoutMs = p.getInt("thefeed_timeout_ms", 10000).coerceIn(1000, 60000),
+            cacheShare = p.getBoolean("thefeed_cache_share", false),
+            mediaDnsRelay = p.getBoolean("thefeed_media_dns", true),
+            mediaGitHubRelay = p.getBoolean("thefeed_media_github", false),
+            cacheCapMb = p.getInt("thefeed_cache_cap_mb", 64).coerceIn(8, 1024)
+        )
+    }
+
+    fun setClientSettings(ctx: Context, settings: TfClientSettings) {
+        prefs(ctx).edit()
+            .putString("thefeed_query_mode",
+                if (settings.queryMode == TfQueryMode.MULTI_LABEL) "double" else "single")
+            .putInt("thefeed_scatter", settings.scatter)
+            .putFloat("thefeed_rate_qps", settings.rateLimitQps.toFloat())
+            .putInt("thefeed_timeout_ms", settings.timeoutMs)
+            .putBoolean("thefeed_cache_share", settings.cacheShare)
+            .putBoolean("thefeed_media_dns", settings.mediaDnsRelay)
+            .putBoolean("thefeed_media_github", settings.mediaGitHubRelay)
+            .putInt("thefeed_cache_cap_mb", settings.cacheCapMb)
+            .apply()
+    }
+
+    // ---- resolver scoreboard persistence (success/failure/latency)
+    fun resolverStats(ctx: Context): Map<String, TfResolverStat> {
+        val saved = prefs(ctx).getString("thefeed_resolver_stats", "{}") ?: "{}"
+        val out = HashMap<String, TfResolverStat>()
+        runCatching {
+            val json = JSONObject(saved)
+            for (key in json.keys()) {
+                val o = json.optJSONObject(key) ?: continue
+                out[key] = TfResolverStat(
+                    o.optLong("s"), o.optLong("f"), o.optLong("ms")
+                )
             }
         }
-        e.apply()
+        return out
+    }
+
+    fun setResolverStats(ctx: Context, stats: Map<String, TfResolverStat>) {
+        val json = JSONObject()
+        for ((addr, stat) in stats) {
+            json.put(addr, JSONObject()
+                .put("s", stat.success).put("f", stat.failure).put("ms", stat.totalMs))
+        }
+        prefs(ctx).edit().putString("thefeed_resolver_stats", json.toString()).apply()
+    }
+
+    fun clearResolverStats(ctx: Context) {
+        prefs(ctx).edit().remove("thefeed_resolver_stats").apply()
+    }
+
+    // ---- named resolver lists (upstream: bank + named lists)
+    fun resolverLists(ctx: Context): Map<String, List<String>> {
+        val saved = prefs(ctx).getString("thefeed_resolver_lists", "{}") ?: "{}"
+        val out = LinkedHashMap<String, List<String>>()
+        runCatching {
+            val json = JSONObject(saved)
+            for (key in json.keys()) {
+                val arr = json.optJSONArray(key) ?: continue
+                out[key] = (0 until arr.length()).map { arr.optString(it) }
+                    .filter { it.isNotBlank() }
+            }
+        }
+        return out
+    }
+
+    fun setResolverList(ctx: Context, name: String, list: List<String>?) {
+        val lists = resolverLists(ctx).toMutableMap()
+        if (list == null) lists.remove(name) else lists[name] = list.distinct()
+        val json = JSONObject()
+        for ((key, value) in lists) json.put(key, JSONArray(value))
+        prefs(ctx).edit().putString("thefeed_resolver_lists", json.toString()).apply()
+    }
+
+    // ---- unread tracking per config domain + channel
+    fun lastSeenMsgId(ctx: Context, domain: String, channel: String): Long =
+        prefs(ctx).getLong("thefeed_seen_${domain}_$channel", 0L)
+
+    fun setLastSeenMsgId(ctx: Context, domain: String, channel: String, id: Long) {
+        if (id > lastSeenMsgId(ctx, domain, channel)) {
+            prefs(ctx).edit().putLong("thefeed_seen_${domain}_$channel", id).apply()
+        }
+    }
+
+    fun relayRepo(ctx: Context, domain: String): String =
+        prefs(ctx).getString("thefeed_relay_repo_$domain", "") ?: ""
+
+    fun setRelayRepo(ctx: Context, domain: String, repo: String) {
+        prefs(ctx).edit().putString("thefeed_relay_repo_$domain", repo).apply()
     }
 
     fun resolvers(ctx: Context): List<String> {

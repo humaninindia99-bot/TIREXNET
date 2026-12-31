@@ -3519,10 +3519,12 @@ private fun buildLogin(): View {
             return
         }
         if (engine == ConfigEngine.THEFEED) {
-            // A TheFeed config is a feed profile, not a tunnel: activate it and
-            // open the Telegram section where Feed/Mirror/Chat live.
+            // A TheFeed config is a feed profile, not a tunnel: activate it,
+            // open the Telegram section and read the feed over DNS through
+            // the config's own resolvers (TheFeedScreen init does the fetch).
             TheFeedStore.setActiveConfig(this, raw)
-            toast("کانفیگ TheFeed فعال شد.")
+            toast("در حال اتصال به فید TheFeed از مسیر DNS…")
+            currentTab = 3
             render()
             showTab(3)
             return

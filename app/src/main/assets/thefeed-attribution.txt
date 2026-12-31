@@ -22,6 +22,8 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
-The TirexNet implementation is original; no upstream code is copied. The
-thefeed:// import-URI format is implemented from its public description so
-TheFeed configs import into TirexNet profiles.
+The TirexNet implementation is an original Kotlin port of the TheFeed
+wire protocol (thefeed://<domain>/<passphrase>?n=&sk=&d=&r=, DNS TXT
+blocks, signed ExtraBlock verification, media relays), compatible with
+TheFeed servers and configs. Protocol behaviour follows TheFeed
+commit 97372e4.
