@@ -68,12 +68,19 @@ class TheFeedScreen(
     private val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
     private val api = TheFeedApi(ctx)
     private val cache = TheFeedCache(ctx)
-    private val io = Executors.newCachedThreadPool()
+    // Bounded: a cached pool spawned one thread per channel row/avatar and
+    // OOM-crashed weak phones (Galaxy M10) while the feed loaded.
+    private val io = Executors.newFixedThreadPool(3)
     private val main = Handler(Looper.getMainLooper())
     // Bounded bitmap caches (weak phones): oldest entries evicted first.
     private val imageCache = LinkedHashMap<String, Bitmap>()
     private val mediaBitmaps = LinkedHashMap<String, Bitmap>()
     private val mediaBusy = HashSet<String>()
+    // In-flight dedupe so rebuilds never re-queue the same avatar/image.
+    private val avatarInFlight = HashSet<String>()
+    private val imageInFlight = HashSet<String>()
+    /** Channel rows built at once; the rest load from a button (no removal). */
+    private var feedChannelsShown = 30
     private val logLines = ArrayDeque<String>()
 
     private var section = "feed"
@@ -350,23 +357,40 @@ class TheFeedScreen(
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 720) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 640) sample *= 2
         return BitmapFactory.decodeByteArray(
             bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample }
         )
     }
 
     private fun trimBitmaps(map: LinkedHashMap<String, Bitmap>) {
-        while (map.size > 24) map.remove(map.keys.first())
+        while (map.size > 16) map.remove(map.keys.first())
     }
 
     private fun loadImage(url: String, target: ImageView) {
         if (url.isBlank()) { target.visibility = View.GONE; return }
         imageCache[url]?.let { target.setImageBitmap(it); return }
+        synchronized(imageInFlight) { if (!imageInFlight.add(url)) return }
         io.execute {
             val bmp = runCatching {
-                URL(url).openStream().use { decodeDownsampled(it.readBytes()) }
+                val conn = URL(url).openConnection() as java.net.HttpURLConnection
+                conn.connectTimeout = 12000; conn.readTimeout = 20000
+                try {
+                    if (conn.contentLengthLong > 6L * 1024 * 1024) null
+                    else conn.inputStream.use { input ->
+                        val buf = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(16384)
+                        while (true) {
+                            val n = input.read(chunk); if (n < 0) break
+                            buf.write(chunk, 0, n)
+                            if (buf.size() > 6 * 1024 * 1024) break
+                        }
+                        if (buf.size() > 6 * 1024 * 1024) null
+                        else decodeDownsampled(buf.toByteArray())
+                    }
+                } finally { conn.disconnect() }
             }.getOrNull()
+            synchronized(imageInFlight) { imageInFlight.remove(url) }
             if (bmp != null) main.post {
                 imageCache[url] = bmp; trimBitmaps(imageCache)
                 target.setImageBitmap(bmp)
@@ -401,7 +425,7 @@ class TheFeedScreen(
     private fun refreshFeed() {
         val profiles = feedProfiles()
         runIo({
-            val pool = Executors.newFixedThreadPool(minOf(6, profiles.size).coerceAtLeast(1))
+            val pool = Executors.newFixedThreadPool(minOf(3, profiles.size).coerceAtLeast(1))
             try {
                 val futures = profiles.map { (cfg, isActive) ->
                     pool.submit<TfProfileFeed> { fetchProfileFeed(cfg, isActive) }
@@ -518,7 +542,17 @@ class TheFeedScreen(
                 else "دکمه تازه‌سازی را بزن تا کانال‌های همه پروفایل‌ها از DNS خوانده شوند."
             ), lp(MATCH, WRAP, 10))
         }
-        for (item in merged) inner.addView(feedChannelRow(item), lp(MATCH, WRAP, 10))
+        // Build only the first rows (views + avatars); more load on tap so
+        // a long channel list cannot crash weak phones. Nothing is removed.
+        for (item in merged.take(feedChannelsShown)) {
+            inner.addView(feedChannelRow(item), lp(MATCH, WRAP, 10))
+        }
+        if (merged.size > feedChannelsShown) {
+            inner.addView(Kit.ghostButton(
+                context,
+                "کانال‌های بیشتر (${merged.size - feedChannelsShown} مانده)"
+            ) { feedChannelsShown += 30; rebuild() }, lp(MATCH, WRAP, 10))
+        }
         inner.addView(Kit.primaryButton(context, "تازه‌سازی همه پروفایل‌ها از DNS") { refreshFeed() },
             lp(MATCH, WRAP, 14))
         if (TheFeedStore.activeConfig(context) != null) {
@@ -588,6 +622,7 @@ class TheFeedScreen(
         val key = "avatar:${cfg.domain}:${ch.name}"
         mediaBitmaps[key]?.let { target.setImageBitmap(it); return }
         if (entry.size > 300_000) return
+        synchronized(avatarInFlight) { if (!avatarInFlight.add(key)) return }
         io.execute {
             val bytes = runCatching {
                 val meta = TfMediaMeta(
@@ -598,7 +633,9 @@ class TheFeedScreen(
                     cache.putMedia(cfg.domain, meta, it,
                         TheFeedStore.clientSettings(context).cacheCapMb)
                 }
-            }.getOrNull() ?: return@execute
+            }.getOrNull()
+            synchronized(avatarInFlight) { avatarInFlight.remove(key) }
+            if (bytes == null) return@execute
             val bmp = decodeDownsampled(bytes) ?: return@execute
             main.post {
                 mediaBitmaps[key] = bmp; trimBitmaps(mediaBitmaps)
@@ -1036,7 +1073,8 @@ class TheFeedScreen(
             main.post {
                 mediaBusy.remove(key)
                 if (result != null) {
-                    val bmp = decodeDownsampled(result)
+                    val bmp = if (result.size <= 12 * 1024 * 1024)
+                        decodeDownsampled(result) else null
                     if (bmp != null) { mediaBitmaps[key] = bmp; trimBitmaps(mediaBitmaps) }
                     status = "رسانه دانلود و کش شد (${TheFeedMessages.formatSize(result.size.toLong())})."
                     if (bmp == null) openMediaFile(cfg, meta)

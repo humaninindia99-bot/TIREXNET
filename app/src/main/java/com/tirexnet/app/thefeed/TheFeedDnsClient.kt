@@ -81,7 +81,8 @@ class TheFeedDnsClient(
     private val stats = ConcurrentHashMap<String, TfResolverStat>()
     private val lastExtraTs = ConcurrentHashMap<Int, Long>()
     private val random = SecureRandom()
-    private val pool = Executors.newCachedThreadPool()
+    // Bounded pool: unbounded threads + parallel profiles crashed weak phones.
+    private val pool = Executors.newFixedThreadPool(4)
     private val rateLock = Object()
     private var nextRateSlotMs = 0L
     @Volatile var cacheEpoch: Long = 0
@@ -300,7 +301,7 @@ class TheFeedDnsClient(
 
     /** Probe the whole bank (shuffled, bounded concurrency, batch pauses). */
     fun probeAll(
-        timeoutMs: Int = 6000, concurrency: Int = 10,
+        timeoutMs: Int = 6000, concurrency: Int = 6,
         onProgress: ((done: Int, total: Int, healthy: Int) -> Unit)? = null,
         onFirstHealthy: (() -> Unit)? = null
     ): List<TfResolverInfo> {
@@ -358,7 +359,7 @@ class TheFeedDnsClient(
         if (count <= 0) throw TfDnsException("invalid block count $count")
         val blocks = arrayOfNulls<ByteArray>(count)
         var extraRaw: ByteArray? = null
-        val exec = Executors.newFixedThreadPool(5)
+        val exec = Executors.newFixedThreadPool(3)
         try {
             val futures = (0 until count).map { idx ->
                 exec.submit(Callable { blocks[idx] = fetchBlock(channel, idx); idx })
@@ -389,7 +390,7 @@ class TheFeedDnsClient(
         val blocks = arrayOfNulls<ByteArray>(count)
         blocks[0] = block0
         var extraRaw: ByteArray? = null
-        val exec = Executors.newFixedThreadPool(5)
+        val exec = Executors.newFixedThreadPool(3)
         try {
             val futures = (1 until count).map { idx ->
                 exec.submit(Callable { blocks[idx] = fetchBlock(channel, idx); idx })
@@ -549,7 +550,7 @@ class TheFeedDnsClient(
             throw TfDnsException("media channel ${meta.channel} out of range")
         if (meta.blocks <= 0) throw TfDnsException("media has no DNS blocks")
         val blocks = arrayOfNulls<ByteArray>(meta.blocks)
-        val exec = Executors.newFixedThreadPool(5)
+        val exec = Executors.newFixedThreadPool(3)
         var completed = 0
         try {
             val futures = (0 until meta.blocks).map { idx ->
