@@ -60,3 +60,18 @@ Apache License 2.0 — https://github.com/micjahn/ZXing.Net. Used to decode QR c
 
 ## FlashCap 1.14.0
 MIT License — https://github.com/kekyo/FlashCap. Used to capture webcam frames for QR scanning (no frames leave the device).
+
+## Telegram · TheFeed
+
+The Telegram page runs the TheFeed client (feed channels, Mirror, end-to-end
+chat and Telegram over DNS) built unmodified from the pinned upstream commit
+in `scripts/engines.lock.json` and started as a local child process bound to
+127.0.0.1. TheFeed is MIT-licensed: Copyright (c) 2026 Sarto —
+https://github.com/sartoopjj/thefeed (full license text ships in the
+`licenses` folder as `TheFeed-LICENSE`). TheFeed is not affiliated with
+Telegram; "Telegram" is a trademark of Telegram Messenger Inc.
+
+## Microsoft.Web.WebView2 1.0.4402.50
+
+Used to embed the local TheFeed client UI inside the Telegram page. The
+WebView2 Runtime itself is provided by Microsoft Edge / Windows.

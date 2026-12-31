@@ -148,6 +148,7 @@ namespace TIREXNET.UI
             _exiting = true;
             _timer.Stop();
             try { AppServices.Manager.ShutdownBlocking(); } catch (Exception ex) { Log.Error("Shutdown: " + ex.Message); }
+            try { TheFeedService.Shared.Stop(); } catch (Exception ex) { Log.Error("Telegram shutdown: " + ex.Message); }
             if (_tray != null) { _tray.Visible = false; _tray.Dispose(); _tray = null; }
             System.Windows.Application.Current.Shutdown();
         }
@@ -221,12 +222,14 @@ namespace TIREXNET.UI
             var tag = (sender as RadioButton)?.Tag as string;
             PageDashboard.Visibility = tag == "Dashboard" ? Visibility.Visible : Visibility.Collapsed;
             PageProfiles.Visibility = tag == "Profiles" ? Visibility.Visible : Visibility.Collapsed;
+            PageTelegram.Visibility = tag == "Telegram" ? Visibility.Visible : Visibility.Collapsed;
             PageAccount.Visibility = tag == "Account" ? Visibility.Visible : Visibility.Collapsed;
             PageSettings.Visibility = tag == "Settings" ? Visibility.Visible : Visibility.Collapsed;
             PageLogs.Visibility = tag == "Logs" ? Visibility.Visible : Visibility.Collapsed;
-            var page = tag switch { "Dashboard" => (UIElement)PageDashboard, "Profiles" => PageProfiles, "Account" => PageAccount, "Settings" => PageSettings, _ => PageLogs };
+            var page = tag switch { "Dashboard" => (UIElement)PageDashboard, "Profiles" => PageProfiles, "Telegram" => PageTelegram, "Account" => PageAccount, "Settings" => PageSettings, _ => PageLogs };
             page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             if (tag == "Settings") RefreshEngineStatus();
+            if (tag == "Telegram") OnTelegramPageOpened();
             if (tag == "Logs") LogBox.ScrollToEnd();
         }
 
@@ -269,6 +272,12 @@ namespace TIREXNET.UI
                 return;
             }
             AppServices.Settings.Current.LastProfileId = profile.Id;
+            if (profile.Engine == EngineKind.TheFeed)
+            {
+                NavTelegram.IsChecked = true;   // opens the Telegram page (auto-start)
+                await StartTelegramAsync(syncDefaultConfig: false, configUri: profile.Raw);
+                return;
+            }
             await AppServices.Manager.ConnectAsync(profile, settings);
         }
 
@@ -641,7 +650,7 @@ namespace TIREXNET.UI
 
         private void OnImportUri(object sender, RoutedEventArgs e)
         {
-            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Every profile stays fully editable.", "", true);
+            var text = Dialogs.Prompt(this, "Add link", "Paste one or more configs (one per line): vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, thefeed:// (Telegram / TheFeed), tirexnet://…#tirexnet (TIREXNET DNS), tirexnet://share/v1/…. Each line is a separate profile. Every profile stays fully editable.", "", true);
             if (text != null) ImportText(text, null);
         }
 
@@ -1093,6 +1102,9 @@ namespace TIREXNET.UI
             SetSortPing.IsChecked = s.SortByPing;
             SetSlipMode.SelectedIndex = s.SlipResolverMode == "fast" ? 1 : s.SlipResolverMode == "reliable" ? 2 : 0;
             SetSlipTimeout.Text = s.SlipTimeoutSec.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            SetTheFeedConfig.Text = s.TheFeedServerConfig ?? "";
+            SetTheFeedApiBase.Text = string.IsNullOrWhiteSpace(s.TheFeedApiBase) ? TheFeedProfile.DefaultApiBase : s.TheFeedApiBase;
+            SetTheFeedAutoStart.IsChecked = s.TheFeedAutoStart;
             LoadTirexDnsSettingsToUi(s);
             LoadUpdateSettings(s);
             // Xray / SlipNet now always run as a local proxy plus the Windows system proxy (VPN mode was removed from the UI).
@@ -1270,6 +1282,9 @@ namespace TIREXNET.UI
                 TirexDnsMode = (SetTirexMode.SelectedItem as ComboBoxItem)?.Tag as string ?? "nin",
                 TirexDnsParallel = int.TryParse(SetTirexParallel.Text.Trim(), out var tirexPar) ? tirexPar : 0,
                 LastUpdateCheckUtc = cur.LastUpdateCheckUtc,
+                TheFeedServerConfig = SetTheFeedConfig.Text.Trim(),
+                TheFeedApiBase = SetTheFeedApiBase.Text.Trim(),
+                TheFeedAutoStart = SetTheFeedAutoStart.IsChecked == true,
             };
             if (!ReadUpdateSettings(next, out var updateError))
             {

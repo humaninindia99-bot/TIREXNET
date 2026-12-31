@@ -39,6 +39,12 @@ public static class AppPaths
     public static string CottenDnsExe => Path.Combine(CottenDnsDir, "cottendns-client.exe");
     public static string StormDnsDir => Path.Combine(EnginesDir, "stormdns");
     public static string StormDnsExe => Path.Combine(StormDnsDir, "stormdns-client.exe");
+    public static string TheFeedDir => Path.Combine(EnginesDir, "thefeed");
+    public static string TheFeedExe => Path.Combine(TheFeedDir, "thefeed-client.exe");
+    /// <summary>Per-user TheFeed client data (configs, chat identity, Telegram sessions, caches).</summary>
+    public static string TheFeedDataDir => Ensure(Path.Combine(DataDir, "thefeed"));
+    public static string TheFeedWebViewDir => Ensure(Path.Combine(DataDir, "thefeed-webview"));
+
     /// <summary>Where the TIREXNET installer places the official OpenVPN Community build (INSTALLDIR).</summary>
     public static string OpenVpnBundledExe => Path.Combine(EnginesDir, "openvpn", "bin", "openvpn.exe");
 

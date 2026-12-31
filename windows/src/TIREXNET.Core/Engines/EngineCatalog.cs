@@ -32,6 +32,8 @@ public static class EngineCatalog
             "Built-in (Windows netsh)", "Adapter DNS settings"),
         new EngineInfo(EngineKind.TirexNetDns, "TIREXNET DNS", "Encrypted DNS tunnel · tirexnet:// (built-in engine)", true, false,
             "Built-in TIREXNET DNS engine (no external runtime)", "Local SOCKS5 proxy"),
+        new EngineInfo(EngineKind.TheFeed, "Telegram", "TheFeed: feed channels, Mirror, chat and Telegram over DNS (thefeed://)", false, false,
+            "TheFeed client (MIT, sartoopjj/thefeed, built from a pinned commit)", "Encrypted DNS TXT via resolver bank"),
     };
 
     public static EngineInfo Get(EngineKind kind) =>
@@ -51,6 +53,7 @@ public static class EngineCatalog
         EngineKind.StormDns => File.Exists(AppPaths.StormDnsExe),
         EngineKind.TirexNetDns => true, // built into the app: TirexNet.Dns.TirexNetDnsEngine
         EngineKind.DnsChanger => DnsChangerEngine.IsRuntimeAvailable,
+        EngineKind.TheFeed => File.Exists(AppPaths.TheFeedExe),
         _ => false,
     };
 
@@ -58,11 +61,12 @@ public static class EngineCatalog
 
     /// <summary>Engines with a native tunnel always run as a full-device VPN; Xray and SlipNet follow the selected mode.</summary>
     public static ConnectionMode EffectiveMode(Profile p, AppSettings s) =>
-        p.Engine is EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns or EngineKind.TirexNetDns
+        p.Engine is EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns or EngineKind.TirexNetDns or EngineKind.TheFeed
             ? ConnectionMode.Proxy
             : p.Engine is EngineKind.Xray or EngineKind.SlipNet or EngineKind.Mhrv ? s.Mode : ConnectionMode.Vpn;
 
-    public static bool NeedsAdmin(Profile p, AppSettings s) => EffectiveMode(p, s) == ConnectionMode.Vpn;
+    public static bool NeedsAdmin(Profile p, AppSettings s) =>
+        p.Engine != EngineKind.TheFeed && EffectiveMode(p, s) == ConnectionMode.Vpn;
 
     /// <summary>A readable reason why this profile cannot be connected with the current installation, or null.</summary>
     public static string? UnavailableReason(Profile p, AppSettings s)
@@ -80,6 +84,7 @@ public static class EngineCatalog
     public static string Describe(Profile p, AppSettings s)
     {
         var info = Get(p.Engine);
+        if (p.Engine == EngineKind.TheFeed) return "Telegram · TheFeed over DNS";
         var mode = EffectiveMode(p, s);
         return mode == ConnectionMode.Vpn ? $"{info.Name} VPN" : $"Proxy mode · SOCKS5 127.0.0.1:{s.SocksPort}";
     }
@@ -94,6 +99,7 @@ public static class EngineCatalog
         EngineKind.MasterDns or EngineKind.CottenDns or EngineKind.StormDns => new DnsTunnelEngine(kind),
         EngineKind.TirexNetDns => new TirexNetDnsAuxEngine(),
         EngineKind.DnsChanger => new DnsChangerEngine(),
+        EngineKind.TheFeed => new TheFeedEngine(),
         _ => new XrayEngine(),
     };
 
@@ -103,7 +109,7 @@ public static class EngineCatalog
         foreach (var e in All)
         {
             var ok = IsRuntimeAvailable(e.Kind);
-            var modes = e.SupportsProxy ? (e.SupportsVpn ? "Proxy + VPN" : "Proxy") : "VPN";
+            var modes = e.Kind == EngineKind.TheFeed ? "Telegram page" : e.SupportsProxy ? (e.SupportsVpn ? "Proxy + VPN" : "Proxy") : "VPN";
             yield return $"• {e.Name} ({e.Protocols}) · {modes}: {(ok ? "available" : "not installed")}";
         }
         yield return $"• VPN mode for Xray, SlipNet and MHRV (tun2socks + Wintun): {(IsTun2SocksAvailable ? "available" : "not installed")}";

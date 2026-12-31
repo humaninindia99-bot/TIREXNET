@@ -13,7 +13,7 @@ public sealed class ParseResult
 
 public static class ProfileParser
 {
-    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://", "dnschanger://", "soar://", "snispoof://", "mhrv-rs://", "slipnet://", "slipnet-enc://", "slipnet-bundle-enc://" };
+    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://", "dnschanger://", "thefeed://", "soar://", "snispoof://", "mhrv-rs://", "slipnet://", "slipnet-enc://", "slipnet-bundle-enc://" };
 
     /// <summary>Parses pasted text, a subscription body (plain or base64), an Xray JSON document or a WireGuard .conf.</summary>
     public static ParseResult ParseText(string? text, string? fileName = null)
@@ -93,7 +93,7 @@ public static class ProfileParser
             else result.Errors.Add(error);
         }
         if (result.Profiles.Count == 0 && result.Errors.Count == 0)
-            result.Errors.Add("No supported profile found. Supported: vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet:// (TIREXNET DNS), tirexnet://share/v1/…, Xray JSON, WireGuard/AmneziaWG .conf and OpenVPN .ovpn.");
+            result.Errors.Add("No supported profile found. Supported: vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet:// (TIREXNET DNS), thefeed:// (Telegram / TheFeed), tirexnet://share/v1/…, Xray JSON, WireGuard/AmneziaWG .conf and OpenVPN .ovpn.");
         return result;
     }
 
@@ -175,6 +175,8 @@ public static class ProfileParser
             error = androidOnlyMsg;
             return false;
         }
+        if (TheFeedProfile.IsScheme(uri))
+            return TheFeedProfile.TryCreate(uri, out profile, out error);
         if (TirexNetDnsProfile.IsScheme(uri))
             return TirexNetDnsProfile.TryCreate(uri, out profile, out error);
         if (DnsChangerProfile.IsScheme(uri))

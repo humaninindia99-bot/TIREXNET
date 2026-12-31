@@ -114,6 +114,14 @@
         "configs/examples/wrong-seq-strict.json"
       ],
       "extraLicenses": []
+    },
+    "TheFeed": {
+      "repo": "https://github.com/sartoopjj/thefeed",
+      "commit": "97372e4730aa5c0eaaaba6e81732e94d65e93c2a",
+      "package": "./cmd/client",
+      "executable": "thefeed-client.exe",
+      "assets": [],
+      "extraLicenses": []
     }
   },
   "mhrv": {
@@ -122,6 +130,6 @@
     "sha256": "36fce2bc0977e3d123bb01f61649496fd7d59c0867bed3ebfe5d83b852a21c5c",
     "repo": "https://github.com/therealaleph/MasterHttpRelayVPN-RUST"
   },
-  "_windows_runtime_pack_note": "MasterDNS, CottenDNS, StormDNS and SNISPF are built from immutable upstream commits. MHRV is downloaded from the official v1.9.38 Windows release and checked against its published SHA-256. CottenDNS includes its optional CottenMax/Soar implementation; it is not a standalone Soar client binary. These staged runtimes do not automatically imply TIREXNET EngineCatalog, profile parser, UI or ConnectionManager integration.",
+  "_windows_runtime_pack_note": "MasterDNS, CottenDNS, StormDNS, SNISPF and TheFeed (Telegram over DNS, MIT) are built from immutable upstream commits. MHRV is downloaded from the official v1.9.38 Windows release and checked against its published SHA-256. CottenDNS includes its optional CottenMax/Soar implementation; it is not a standalone Soar client binary. These staged runtimes do not automatically imply TIREXNET EngineCatalog, profile parser, UI or ConnectionManager integration.",
   "_multiarch_note": "fetch-engines.ps1 -Arch x64|x86|arm64 derives per-architecture asset names from the amd64 asset below (xray: windows-64/32/arm64-v8a, tun2socks: amd64/386/arm64, wireguard/amneziawg/openvpn: amd64/x86/arm64 token). Pinned sha256 values are the x64 ones; amneziawg also pins x86/arm64 (official 3.1.0 release checksums). xray non-x64 is verified against the upstream .dgst; tun2socks uses the official windows-386/windows-arm64 release assets with SHA-256 pinned above (measured from the official assets; the v2.5.2 source no longer compiles with current Go). mhrv has no official non-x64 Windows asset, so it is built from the pinned upstream tag."
 }

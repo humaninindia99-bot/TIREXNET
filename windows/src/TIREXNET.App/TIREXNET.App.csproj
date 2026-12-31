@@ -28,6 +28,8 @@
   <ItemGroup>
     <PackageReference Include="QRCoder" Version="1.6.0" />
     <PackageReference Include="FlashCap" Version="1.14.0" />
+    <!-- Embeds the local TheFeed (Telegram) client UI inside the Telegram page. -->
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
     <ProjectReference Include="..\TIREXNET.Core\TIREXNET.Core.csproj" />
   </ItemGroup>
 </Project>

@@ -16,9 +16,10 @@ backend contract, the profile formats and the visual identity.
 | OpenVPN | **Not shipped** (by decision): profiles are recognised and explained; no OpenVPN runtime is downloaded, bundled, installed or started |
 | SlipNet | Real: upstream CLI (DNSTT, NoizDNS, VayDNS, SSH, SOCKS5, VLESS, DoH) as local SOCKS5, optionally full VPN via tun2socks |
 | Profiles | Import from clipboard, link, file (`.conf`, `.json`, `.txt`, subscription bodies) or **QR scan** (image file, clipboard image, webcam); rename, edit, export, delete, select. Stored with Windows DPAPI (current user) |
-| Structured decoder | Every format (VLESS, VMess, Trojan, Shadowsocks, WireGuard/AmneziaWG, SlipNet, Soar, MasterDNS, StormDNS, CottenDNS, MHRV, Patterniha, DNS Changer, TIREXNET DNS, `tirexnet://share/`, OpenVPN, Xray JSON) opens as separate editable fields; unknown/extra parts are preserved under "Advanced / Preserved fields" and survive a rebuild (round-trip tests) |
+| Structured decoder | Every format (VLESS, VMess, Trojan, Shadowsocks, WireGuard/AmneziaWG, SlipNet, Soar, MasterDNS, StormDNS, CottenDNS, MHRV, Patterniha, DNS Changer, TIREXNET DNS, TheFeed (`thefeed://`), `tirexnet://share/`, OpenVPN, Xray JSON) opens as separate editable fields; unknown/extra parts are preserved under "Advanced / Preserved fields" and survive a rebuild (round-trip tests) |
 | Account | Login / account / subscription / config sync with the existing backend (see below) |
 | DNS, MTU, bypass networks | DNS (Xray resolver, WireGuard `DNS`, tunnel adapter DNS), MTU (tun2socks adapter, WireGuard `MTU`), bypass IPv4 CIDRs in Xray VPN mode |
+| Telegram (TheFeed) | Real: **Telegram** button in the navigation opens the bundled TheFeed client (MIT, sartoopjj/thefeed, pinned commit) inside TIREXNET — feed channels, Mirror, end-to-end chat, your own Telegram account over DNS, resolver bank, settings. `thefeed://` configs import as profiles (decoder + manual entry + share) and activate in the Telegram page; the default server config is editable in Settings. See [`docs/THEFEED.md`](docs/THEFEED.md) |
 | Tray | Minimize-to-tray, tray connect/disconnect, clean shutdown |
 | Logs | In-app log, diagnostics, secrets redacted |
 

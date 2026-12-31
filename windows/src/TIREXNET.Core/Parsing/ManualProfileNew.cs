@@ -413,4 +413,36 @@ public static partial class ManualProfile
         if (!string.IsNullOrWhiteSpace(remarks)) root["remarks"] = remarks.Trim();
         return root;
     }
+
+    // ------------------------------------------------------------------ Telegram · TheFeed
+
+    internal static IReadOnlyList<FieldSpec> TheFeedFields() => new[]
+    {
+        new FieldSpec { Key = "name", Label = "Profile name", Hint = "Shown in your profile list", Default = "Telegram" },
+        new FieldSpec { Key = "domain", Label = "Server domain", Required = true, Hint = "Feed domain delegated to the TheFeed server, e.g. t.example.com" },
+        new FieldSpec { Key = "key", Label = "Passphrase", Required = true, Kind = FieldKind.Secret, Hint = "Encryption passphrase shared with the server" },
+        new FieldSpec { Key = "serverKey", Label = "Pinned server key (sk=)", Hint = "Base64url ed25519 public key from the server config; empty = unverified" },
+        new FieldSpec { Key = "extraDomains", Label = "Extra domains (d=)", Kind = FieldKind.Multiline, Advanced = true, Hint = "One extra feed sub-domain per line" },
+        new FieldSpec { Key = "resolvers", Label = "DNS resolvers (r=)", Kind = FieldKind.Multiline, Advanced = true,
+            Hint = "One resolver IP or IP:port per line; merged into the resolver bank", Default = "1.1.1.1\n8.8.8.8" },
+        new FieldSpec { Key = "apiBase", Label = "TirexNet Feed API base (api=)", Advanced = true,
+            Hint = "Server HTTP API, when it has one", Default = TheFeedProfile.DefaultApiBase },
+    };
+
+    private static ManualResult BuildTheFeed(IReadOnlyDictionary<string, string> v)
+    {
+        var cfg = new TheFeedConfig
+        {
+            Name = Get(v, "name"),
+            Domain = Get(v, "domain").TrimEnd('.'),
+            Key = v.TryGetValue("key", out var k) ? k ?? "" : "",
+            ServerKey = Get(v, "serverKey"),
+            ExtraDomains = Lines(Get(v, "extraDomains")),
+            Resolvers = Lines(Get(v, "resolvers")),
+            ApiBase = Get(v, "apiBase"),
+        };
+        var uri = cfg.BuildUri();
+        if (!TheFeedProfile.TryDecode(uri, out _, out var err)) return Fail(err);
+        return new ManualResult { Raw = uri };
+    }
 }

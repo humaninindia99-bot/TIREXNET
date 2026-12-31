@@ -34,6 +34,10 @@ public static class ConfigValidator
         {
             if (!DnsChangerProfile.TryDecode(p.Raw, out _, out var dcError)) errors.Add(dcError);
         }
+        else if (p.Engine == EngineKind.TheFeed)
+        {
+            if (!TheFeedProfile.TryDecode(p.Raw, out _, out var feedError)) errors.Add(feedError);
+        }
         else if (p.Engine == EngineKind.TirexNetDns)
         {
             if (!TirexNetDnsProfile.TryDecode(p.Raw, out _, out var tirexError)) errors.Add(tirexError);
@@ -250,6 +254,13 @@ public static class ConfigValidator
             errors.Add("TIREXNET DNS dns_tcp must be auto, on, only, off or doh.");
         if (s.TirexDnsMode is not ("nin" or "global")) errors.Add("TIREXNET DNS mode must be nin or global.");
         if (s.TirexDnsParallel is < 1 or > 8) errors.Add("TIREXNET DNS parallel workers must be between 1 and 8.");
+        if ((s.TheFeedApiBase ?? "").Trim().Length > 0 &&
+            (!Uri.TryCreate((s.TheFeedApiBase ?? "").Trim(), UriKind.Absolute, out var feedApi) ||
+             feedApi.Scheme is not ("http" or "https")))
+            errors.Add("Telegram / TheFeed server address must start with http:// or https://.");
+        if ((s.TheFeedServerConfig ?? "").Trim().Length > 0 &&
+            !TheFeedProfile.TryDecode((s.TheFeedServerConfig ?? "").Trim(), out _, out var feedCfgError))
+            errors.Add("Telegram / TheFeed server config: " + feedCfgError);
         foreach (var r in SplitList(s.TirexDnsResolvers))
             if (!NetUtil.TryParseIp(r.Split(':')[0].Trim('[', ']'), out _) && !NetUtil.IsValidHostName(r.Split(':')[0]))
                 errors.Add($"TIREXNET DNS: invalid resolver {r}.");

@@ -12,7 +12,7 @@ public static partial class ManualProfile
     private static readonly string[] SlipNetModes = { "ss", "ss_ssh", "dnstt", "dnstt_ssh", "vaydns", "vaydns_ssh", "soar", "soar_ssh" };
 
     public static bool IsExtra(string protocol) =>
-        protocol.StartsWith("slipnet-", StringComparison.Ordinal) || protocol is "masterdns" or "stormdns" or "cottendns" or "patterniha" or "mhrv" or "tirexnetdns" or "dnschanger" or "openvpn" or "xray-json";
+        protocol.StartsWith("slipnet-", StringComparison.Ordinal) || protocol is "masterdns" or "stormdns" or "cottendns" or "patterniha" or "mhrv" or "tirexnetdns" or "dnschanger" or "thefeed" or "openvpn" or "xray-json";
 
     private static string SlipMode(string protocol) => protocol["slipnet-".Length..].Replace('-', '_');
 
@@ -22,6 +22,7 @@ public static partial class ManualProfile
         if (protocol.StartsWith("slipnet-", StringComparison.Ordinal)) return SlipNetFields(SlipMode(protocol), name);
         if (protocol == "tirexnetdns") return TirexNetDnsFields();
         if (protocol == "dnschanger") return DnsChangerFields();
+        if (protocol == "thefeed") return TheFeedFields();
         if (protocol == "openvpn") return OpenVpnFields();
         if (protocol == "xray-json") return XrayJsonFields();
         var resolvers = new FieldSpec { Key = "resolvers", Label = "DNS resolvers", Kind = FieldKind.Multiline, Required = true, Hint = "One IP, IP:port or CIDR per line", Default = "1.1.1.1:53\n8.8.8.8:53" };
@@ -140,6 +141,7 @@ public static partial class ManualProfile
         {
             "tirexnetdns" => BuildTirexNetDns(v),
             "dnschanger" => BuildDnsChanger(v),
+            "thefeed" => BuildTheFeed(v),
             "openvpn" => BuildOpenVpn(v),
             "xray-json" => BuildXrayJson(v),
             "masterdns" => BuildMasterDns(v),

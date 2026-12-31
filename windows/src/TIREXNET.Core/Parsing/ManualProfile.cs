@@ -68,6 +68,7 @@ public static partial class ManualProfile
         new ManualProtocol("patterniha", "Patterniha (rootless SNI)", "Other"),
         new ManualProtocol("mhrv", "MHRV", "Other"),
         new ManualProtocol("dnschanger", "DNS Changer", "Other"),
+        new ManualProtocol("thefeed", "Telegram · TheFeed", "Telegram"),
         new ManualProtocol("openvpn", "OpenVPN", "VPN"),
         new ManualProtocol("xray-json", "Xray JSON", "Xray"),
     };

@@ -36,6 +36,7 @@ public static class ShareExport
             EngineKind.Mhrv => "MHRV",
             EngineKind.TirexNetDns => "TIREXNET_DNS",
             EngineKind.DnsChanger => "DNS_CHANGER",
+            EngineKind.TheFeed => "THEFEED",
             _ => p.Protocol == SniSpoofProfile.ProtocolName ? "SNI_SPOOF" : "XRAY",
         };
     }

@@ -52,6 +52,7 @@ public static partial class StructuredDecoder
         {
             decoded =
                 TirexShare.IsShare(text) ? DecodeShare(text) :
+                TheFeedProfile.IsScheme(text) ? DecodeTheFeed(text) :
                 TirexNetDnsProfile.IsScheme(text) ? DecodeTirexNetDns(text) :
                 DnsChangerProfile.IsScheme(text) ? DecodeDnsChanger(text) :
                 SoarProfile.IsScheme(text) ? DecodeSoar(text) :
@@ -82,7 +83,7 @@ public static partial class StructuredDecoder
         {
             error = "This format is not recognised. Supported: vless://, vmess://, trojan://, ss://, " +
                     "WireGuard/AmneziaWG .conf, slipnet://, soar://, masterdns://, stormdns://, cottendns://, " +
-                    "mhrv-rs://, snispoof://, dnschanger://, tirexnet:// (TIREXNET DNS), tirexnet://share/v1/…, " +
+                    "mhrv-rs://, snispoof://, dnschanger://, thefeed:// (Telegram / TheFeed), tirexnet:// (TIREXNET DNS), tirexnet://share/v1/…, " +
                     "Xray JSON and OpenVPN .ovpn.";
             return false;
         }
@@ -109,6 +110,7 @@ public static partial class StructuredDecoder
             "wireguard" or "amneziawg" => RebuildWireGuard(d, values),
             "tirexnetdns" => ManualProfile.Build("tirexnetdns", values),
             "dnschanger" => ManualProfile.Build("dnschanger", values),
+            "thefeed" => RebuildTheFeed(d, values),
             "tirexnet-share" => RebuildShare(d, values),
             "soar" => RebuildSoar(d, values),
             _ when d.ProtocolId.StartsWith("slipnet", StringComparison.Ordinal) => RebuildSlipNet(d, values),
