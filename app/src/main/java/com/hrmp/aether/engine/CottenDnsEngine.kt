@@ -33,9 +33,8 @@ object CottenDnsEngine {
             .map { it.trim() }.filter { it.isNotEmpty() && EngineProfiles.isResolverEndpoint(it) }.distinct()
         val effectiveResolvers = if (customResolvers.isNotEmpty()) customResolvers.joinToString("\n") else profile.resolvers
         return try {
-            val executable = File(context.applicationInfo.nativeLibraryDir, "libcottendns.so")
-            if (!executable.isFile) return "CottenDNS engine is missing from this APK."
-            executable.setExecutable(true, false)
+            val located = NativeEngineLocator.locate(context, "libcottendns.so")
+                ?: return NativeEngineLocator.missingMessage("CottenDNS", "libcottendns.so")
             val dir = File(context.filesDir, "cottendns").apply { if (!exists() && !mkdirs()) throw IllegalStateException("storage") }
             val configFile = File(dir, "client_config.toml")
             val resolversFile = File(dir, "client_resolvers.txt")
@@ -44,9 +43,9 @@ object CottenDnsEngine {
             resolversFile.writeText(effectiveResolvers + "\n")
             activePort = profile.port
             val p = ProcessBuilder(
-                executable.absolutePath,
-                "--config", configFile.absolutePath,
-                "--resolvers", resolversFile.absolutePath
+                NativeEngineLocator.command(located,
+                    "--config", configFile.absolutePath,
+                    "--resolvers", resolversFile.absolutePath)
             ).directory(dir).redirectErrorStream(true).redirectOutput(logFile).apply {
                 environment()["HOME"] = dir.absolutePath
                 environment()["TMPDIR"] = dir.absolutePath

@@ -498,7 +498,7 @@ object WhiteDnsProfiles {
 
     /**
      * The raw the existing connect path understands, without changing what
-     * is stored: Soar stays a soar:// link (SlipNet runtime), CottenDNS
+     * is stored: Soar becomes an official SlipNet soar profile (SlipNet runtime), CottenDNS
      * becomes the flat TOML wrapper, MasterDNS the flat JSON wrapper.
      * Returns null + fills [error] when conversion is impossible.
      */
@@ -510,7 +510,7 @@ object WhiteDnsProfiles {
         val v = decoded.values
         val resolvers = decoded.resolvers.ifEmpty { DEFAULT_RESOLVERS }
         return when (decoded.scheme) {
-            "soar" -> rebuild(decoded.scheme, v, decoded.preserved)
+            "soar" -> soarDecodedToSlipNet(decoded, error)
             "cottendns" -> {
                 val method = v["encryptionMethod"].orEmpty().toIntOrNull()
                 if (method == null || method !in 0..5) {
@@ -566,6 +566,74 @@ object WhiteDnsProfiles {
             }
             else -> null
         }
+    }
+
+    /**
+     * Converts a Soar profile (whitedns.profile or flat soar://domain?pk=)
+     * into an official SlipNet v30 soar profile, which the bundled SlipNet
+     * runtime actually imports and connects. Previously the raw soar:// link
+     * was handed to the SlipNet importer, which does not accept that scheme,
+     * so Soar profiles imported into the list but could never connect.
+     */
+    fun soarToSlipNet(raw: String): String? {
+        val decoded = decode(raw)
+        if (decoded != null && decoded.scheme == "soar") {
+            if (decoded.errors.isNotEmpty()) return null
+            return soarDecodedToSlipNet(decoded, null)
+        }
+        val parsed = SoarProfile.parse(raw)
+        if (parsed !is SoarProfile.Result.Ok) return null
+        val data = parsed.data
+        val values = linkedMapOf(
+            "name" to data.name,
+            "domain" to data.domain,
+            "publicKey" to data.publicKey,
+            "resolvers" to data.resolvers.joinToString("\n") {
+                if (it.contains(':')) it else "$it:53"
+            },
+            "soarDiscovery" to if (data.settings["discovery"]?.lowercase() in
+                setOf("true", "on", "1", "auto")) "on" else "off",
+            "soarCountry" to data.country.uppercase(),
+            "soarDiscoveryList" to "soar",
+            "soarTcpMode" to "auto"
+        )
+        return when (val out = SlipNetManualProfile.build(
+            ManualProtocol.SLIPNET_SOAR, withSoarDefaults(values), data.name)) {
+            is ManualOutcome.Ok -> out.raw
+            is ManualOutcome.Invalid -> null
+        }
+    }
+
+    private fun soarDecodedToSlipNet(decoded: Decoded, error: StringBuilder?): String? {
+        val v = decoded.values
+        val discovery = v["soar.discovery"].orEmpty().lowercase()
+        val values = linkedMapOf(
+            "name" to decoded.name,
+            "domain" to decoded.domain,
+            "publicKey" to v["publicKey"].orEmpty(),
+            "resolvers" to decoded.resolvers.joinToString("\n") {
+                if (it.contains(':')) it else "$it:53"
+            },
+            "soarDiscovery" to if (discovery in setOf("true", "on", "1", "auto")) "on" else "off",
+            "soarCountry" to v["country"].orEmpty().uppercase(),
+            "soarDiscoveryList" to "soar",
+            "soarTcpMode" to "auto"
+        )
+        return when (val out = SlipNetManualProfile.build(
+            ManualProtocol.SLIPNET_SOAR, withSoarDefaults(values), decoded.name)) {
+            is ManualOutcome.Ok -> out.raw
+            is ManualOutcome.Invalid -> {
+                error?.append("Soar profile could not be converted for the SlipNet engine: ${out.message}")
+                null
+            }
+        }
+    }
+
+    private fun withSoarDefaults(values: LinkedHashMap<String, String>): LinkedHashMap<String, String> {
+        val defaults = ManualProfile.defaultsFor(ManualProtocol.SLIPNET_SOAR)
+        val merged = LinkedHashMap(defaults)
+        merged.putAll(values)
+        return merged
     }
 
     fun label(scheme: String): String = when (scheme) {

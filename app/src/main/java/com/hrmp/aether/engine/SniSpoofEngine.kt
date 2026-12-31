@@ -31,10 +31,8 @@ object SniSpoofEngine {
         stopLocked()
 
         return try {
-            val binary = File(context.applicationInfo.nativeLibraryDir, "libsnispf.so")
-            if (!binary.isFile || !binary.canRead()) {
-                return "Patterniha engine is missing from this APK. Rebuild with the SNISPF native step enabled."
-            }
+            val located = NativeEngineLocator.locate(context, "libsnispf.so")
+                ?: return NativeEngineLocator.missingMessage("Patterniha SNI", "libsnispf.so")
 
             val preferences = context.getSharedPreferences("tirexnet", Context.MODE_PRIVATE)
             val fragmentDelay = preferences.getString("sni_fragment_delay", "0.08")
@@ -67,10 +65,10 @@ object SniSpoofEngine {
             // The Go binary is built as an Android ARM64 PIE and packaged in
             // jniLibs. Android extracts native libraries as executable files.
             val process = ProcessBuilder(
-                binary.absolutePath,
-                "--config", configFile.absolutePath,
-                "--no-raw",
-                "--quiet"
+                NativeEngineLocator.command(located,
+                    "--config", configFile.absolutePath,
+                    "--no-raw",
+                    "--quiet")
             )
                 .directory(app.filesDir)
                 .redirectErrorStream(true)

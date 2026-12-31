@@ -152,7 +152,14 @@ class TirexSlipNetRuntime(context: Context) {
     }
 
     suspend fun importAndSave(raw: String, bundlePassword: String? = null): TirexSlipNetImportResult {
-        return when (val parsed = parseWithFallback(raw, bundlePassword)) {
+        // Soar whitedns.profile / soar:// links are converted to an official
+        // SlipNet soar profile first; the importer does not accept soar://.
+        val effectiveRaw = if (raw.trim().startsWith("soar://", true)) {
+            com.tirexnet.app.engine.WhiteDnsProfiles.soarToSlipNet(raw)
+                ?: return TirexSlipNetImportResult.Failure(
+                    "Soar profile is invalid or incomplete. Check its domain, public key and resolvers in the decoder.")
+        } else raw
+        return when (val parsed = parseWithFallback(effectiveRaw, bundlePassword)) {
             ImportResult.NeedsPassword -> TirexSlipNetImportResult.NeedsPassword
             is ImportResult.Error -> TirexSlipNetImportResult.Failure(parsed.message)
             is ImportResult.Success -> {

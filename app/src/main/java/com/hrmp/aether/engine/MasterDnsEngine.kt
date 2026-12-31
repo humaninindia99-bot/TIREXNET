@@ -34,9 +34,8 @@ object MasterDnsEngine {
         val effectiveResolvers = if (customResolvers.isNotEmpty()) customResolvers.joinToString("\n") else profile.resolvers
 
         return try {
-            val executable = File(context.applicationInfo.nativeLibraryDir, "libmasterdnsvpn.so")
-            if (!executable.isFile) return "MasterDNS engine is missing from this APK. Rebuild TIREXNET with the MasterDNS runtime."
-            executable.setExecutable(true, false)
+            val located = NativeEngineLocator.locate(context, "libmasterdnsvpn.so")
+                ?: return NativeEngineLocator.missingMessage("MasterDNS", "libmasterdnsvpn.so")
 
             val workDir = File(context.filesDir, "masterdns").apply {
                 if (!exists() && !mkdirs()) throw IllegalStateException("Cannot create MasterDNS workspace")
@@ -49,9 +48,9 @@ object MasterDnsEngine {
             activePort = profile.listenPort
 
             val child = ProcessBuilder(
-                executable.absolutePath,
-                "--config", configFile.absolutePath,
-                "--resolvers", resolversFile.absolutePath
+                NativeEngineLocator.command(located,
+                    "--config", configFile.absolutePath,
+                    "--resolvers", resolversFile.absolutePath)
             ).directory(workDir)
                 .redirectErrorStream(true)
                 .redirectOutput(consoleFile)

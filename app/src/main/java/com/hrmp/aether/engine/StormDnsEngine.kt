@@ -24,9 +24,8 @@ object StormDnsEngine {
             .map { it.trim() }.filter { it.isNotEmpty() && EngineProfiles.isResolverEndpoint(it) }.distinct()
         val effectiveResolvers = if (customResolvers.isNotEmpty()) customResolvers.joinToString("\n") else profile.resolvers
         return try {
-            val executable = File(context.applicationInfo.nativeLibraryDir, "libstormdns.so")
-            if (!executable.isFile) return "StormDNS engine is missing from this APK."
-            executable.setExecutable(true, false)
+            val located = NativeEngineLocator.locate(context, "libstormdns.so")
+                ?: return NativeEngineLocator.missingMessage("StormDNS", "libstormdns.so")
             val dir = File(context.filesDir, "stormdns").apply { if (!exists() && !mkdirs()) throw IllegalStateException("storage") }
             val configFile = File(dir, "client_config.toml")
             val resolversFile = File(dir, "client_resolvers.txt")
@@ -35,9 +34,9 @@ object StormDnsEngine {
             resolversFile.writeText(effectiveResolvers + "\n")
             activePort = profile.port
             val p = ProcessBuilder(
-                executable.absolutePath,
-                "--config", configFile.absolutePath,
-                "--resolvers", resolversFile.absolutePath
+                NativeEngineLocator.command(located,
+                    "--config", configFile.absolutePath,
+                    "--resolvers", resolversFile.absolutePath)
             ).directory(dir).redirectErrorStream(true).redirectOutput(logFile).apply {
                 environment()["HOME"] = dir.absolutePath
                 environment()["TMPDIR"] = dir.absolutePath
