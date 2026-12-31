@@ -466,6 +466,14 @@ try {
     try {
       # Builds picotls+picoquic with CMake/MSVC, stages static OpenSSL and
       # exports PICOQUIC_INCLUDE_DIR/PICOQUIC_LIB_DIR/PICOTLS_INCLUDE_DIR.
+      # Upstream helper hardcodes the VS2022 CMake generator; windows-latest
+      # may ship a newer Visual Studio. Detect it and patch the generator.
+      $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+      $vsVersion = if (Test-Path $vswhere) { & $vswhere -latest -property installationVersion } else { '' }
+      $cmakeGenerator = if ("$vsVersion" -like '18.*') { 'Visual Studio 18 2026' } else { 'Visual Studio 17 2022' }
+      Write-Host "Slipstream: Visual Studio $vsVersion, CMake generator $cmakeGenerator"
+      $helper = Join-Path $ssSrc 'scripts\build_picoquic_windows.ps1'
+      (Get-Content $helper -Raw).Replace('Visual Studio 17 2022', $cmakeGenerator) | Set-Content $helper
       try { . .\scripts\build_picoquic_windows.ps1 -Platform $vsPlatform }
       catch { throw "build_picoquic_windows.ps1 -Platform $vsPlatform failed: $($_.Exception.Message)" }
       if ($LASTEXITCODE -ne 0) { throw "build_picoquic_windows.ps1 exited $LASTEXITCODE" }
