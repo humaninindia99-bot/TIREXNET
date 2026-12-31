@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.IO;
 using System.Threading.Tasks;
 using System.Windows;
@@ -77,36 +79,53 @@ namespace TIREXNET.UI
             {
                 TelegramStatus.Text = "Starting the local TheFeed client…";
                 var uri = await TheFeedService.Shared.EnsureRunningAsync();
-                // Page open / Start / Connect all activate the chosen config:
-                // an explicit one (Connect, import, use-selected), else the
-                // selected profile, else the Settings/built-in default.
+                // Page open / Start / Connect reconcile the managed configs:
+                // only enabled ones sync (defaults are off until enabled,
+                // deleted ones never return), resolvers are scanned first
+                // and only healthy ones work. An explicit config (Connect,
+                // import, use-selected) is installed enabled; otherwise the
+                // selected profile / Settings default is chosen when enabled.
                 var config = (configUri ?? "").Trim();
                 if (config.Length == 0 && syncDefaultConfig) config = ChosenTheFeedConfig();
                 string? probeDomain = null;
-                if (config.Length > 0)
+                var scanSummary = "";
+                if (config.Length > 0 && configUri != null)
                 {
-                    TelegramStatus.Text = "Importing the server config and probing its resolvers…";
-                    var probe = await TheFeedService.Shared.SyncConfigAsync(config);
-                    probeDomain = probe.Domain;
-                    TelegramStatus.Text = probe.Summary;
+                    var result = await TheFeedService.Shared.SyncConfigAsync(
+                        config, UserTheFeedConfigUris(),
+                        text => Dispatcher.Invoke(() => TelegramStatus.Text = text));
+                    probeDomain = result.ActiveDomain;
+                    scanSummary = result.Scan?.Summary ?? "";
+                    TelegramStatus.Text = result.Summary;
                 }
                 else if (syncDefaultConfig)
                 {
-                    // No chosen config: seed every built-in default profile
-                    // (and activate the news one on a fresh client) so the
-                    // feed is not a single announcement channel.
-                    TelegramStatus.Text = "Seeding the built-in TheFeed profiles…";
-                    var probe = await TheFeedService.Shared.EnsureDefaultProfilesAsync();
-                    probeDomain = probe.Domain;
-                    TelegramStatus.Text = probe.Summary;
+                    string? chosenDomain = null;
+                    if (config.Length > 0 &&
+                        TheFeedProfile.TryDecode(config, out var chosen, out _) && chosen != null)
+                    {
+                        var entry = TheFeedCatalog().FirstOrDefault(c => c.Key ==
+                            TheFeedConfigManager.KeyFor(chosen.Domain));
+                        if (entry is { Enabled: true }) chosenDomain = chosen.Domain;
+                        else TelegramStatus.Text =
+                            $"{chosen.Domain} is disabled/deleted, so it brings no channels. " +
+                            "Enable it in Settings → Telegram · TheFeed.";
+                    }
+                    var result = await TheFeedService.Shared.ReconcileAsync(
+                        UserTheFeedConfigUris(), chosenDomain,
+                        text => Dispatcher.Invoke(() => TelegramStatus.Text = text));
+                    probeDomain = result.ActiveDomain;
+                    scanSummary = result.Scan?.Summary ?? "";
+                    TelegramStatus.Text = result.Summary;
                 }
+                RefreshTheFeedManagementUi();
                 await EnsureTelegramWebViewAsync();
                 TelegramWebView.Source = uri;
                 TelegramWebView.Visibility = Visibility.Visible;
                 TelegramPlaceholder.Visibility = Visibility.Collapsed;
                 Log.Info("Telegram page ready.");
-                if (probeDomain != null) _ = WatchTheFeedProbeAsync(probeDomain);
-                else _ = WatchTheFeedProbeAsync("");
+                if (probeDomain != null) _ = WatchTheFeedProbeAsync(probeDomain, scanSummary);
+                else _ = WatchTheFeedProbeAsync("", scanSummary);
             }
             catch (Exception ex)
             {
@@ -129,7 +148,7 @@ namespace TIREXNET.UI
         /// <summary>Shows the real probe outcome (checking → connected with
         /// resolver count/latency and channel count) in the status line.
         /// Bounded: after the wait the last honest reading stays shown.</summary>
-        private async Task WatchTheFeedProbeAsync(string domain)
+        private async Task WatchTheFeedProbeAsync(string domain, string prefix = "")
         {
             _telegramProbeCts?.Cancel();
             var cts = new System.Threading.CancellationTokenSource();
@@ -139,10 +158,11 @@ namespace TIREXNET.UI
                 var probe = await TheFeedService.Shared.ProbeAsync(
                     domain, TimeSpan.FromMinutes(3),
                     p => Dispatcher.Invoke(() => TelegramStatus.Text =
-                        p.Summary + " Feed · Mirror · Chat · Telegram · Resolvers · Settings are in the bar below."),
+                        (prefix.Length > 0 ? prefix + " " : "") + p.Summary +
+                        " Feed · Mirror · Chat · Telegram · Resolvers · Settings are in the bar below."),
                     cts.Token);
                 if (probe.State != TheFeedProbeState.Connected)
-                    TelegramStatus.Text = probe.Summary +
+                    TelegramStatus.Text = (prefix.Length > 0 ? prefix + " " : "") + probe.Summary +
                         " Feed channels load from cache meanwhile; check Resolvers inside Telegram.";
             }
             catch (OperationCanceledException) { /* superseded or stopped */ }
@@ -255,5 +275,326 @@ namespace TIREXNET.UI
                 "Telegram sessions stay saved on this PC. Press Start Telegram to continue.";
             TelegramStatus.Text = "Telegram is stopped.";
         }
+        // -------------------------------------------------- config management
+        // Settings → Telegram · TheFeed: install any thefeed:// config,
+        // enable/disable each config separately, delete for good
+        // (tombstone), resolver groups per config, bounded scan first.
+
+        private bool _theFeedManageBusy;
+
+        private System.Collections.Generic.List<string?> UserTheFeedConfigUris()
+        {
+            var uris = new System.Collections.Generic.List<string?>();
+            foreach (var p in AppServices.Profiles.All())
+                if (p.Engine == EngineKind.TheFeed) uris.Add(p.Raw);
+            uris.Add(AppServices.Settings.Current.TheFeedServerConfig);
+            return uris;
+        }
+
+        private System.Collections.Generic.List<TheFeedManagedConfig> TheFeedCatalog() =>
+            TheFeedConfigManager.Catalog(
+                TheFeedManagementStore.Default.Load(), UserTheFeedConfigUris());
+
+        private void RefreshTheFeedManagementUi()
+        {
+            if (TheFeedConfigList == null) return;
+            var state = TheFeedManagementStore.Default.Load();
+            var catalog = TheFeedCatalog();
+            TheFeedConfigList.Children.Clear();
+            TheFeedResolverGroups.Children.Clear();
+
+            foreach (var entry in catalog)
+            {
+                var scan = state.Scans.GetValueOrDefault(entry.Key);
+                var row = new System.Windows.Controls.Grid { Margin = new Thickness(0, 0, 0, 8) };
+                row.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new System.Windows.Controls.ColumnDefinition { Width = GridLength.Auto });
+
+                var toggle = new System.Windows.Controls.CheckBox
+                {
+                    Content = "Enabled",
+                    IsChecked = entry.Enabled,
+                    Tag = entry.Domain,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0),
+                };
+                toggle.Checked += OnTheFeedToggle;
+                toggle.Unchecked += OnTheFeedToggle;
+                row.Children.Add(toggle);
+
+                var source = entry.Source switch
+                {
+                    TheFeedConfigSource.Default => "Built-in default",
+                    TheFeedConfigSource.Adopted => "Installed in Telegram settings",
+                    _ => "Installed by you",
+                };
+                var detail = new System.Windows.Controls.StackPanel();
+                detail.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = entry.Name,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = (System.Windows.Media.Brush)FindResource("TextBrush"),
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                detail.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = $"{entry.Domain} · {source} · {(entry.Enabled ? "enabled" : "disabled — brings no channels")}" +
+                           (scan == null ? "" : $"\n{scan.Summary}"),
+                    Style = (Style)FindResource("Caption"),
+                    TextWrapping = TextWrapping.Wrap,
+                });
+                System.Windows.Controls.Grid.SetColumn(detail, 1);
+                row.Children.Add(detail);
+
+                var scanButton = new System.Windows.Controls.Button
+                {
+                    Content = "Scan & use",
+                    Style = (Style)FindResource("GhostButton"),
+                    Tag = entry.Domain,
+                    IsEnabled = entry.Enabled && !_theFeedManageBusy,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                scanButton.Click += OnTheFeedScanConfig;
+                System.Windows.Controls.Grid.SetColumn(scanButton, 2);
+                row.Children.Add(scanButton);
+
+                var deleteButton = new System.Windows.Controls.Button
+                {
+                    Content = "Delete",
+                    Style = (Style)FindResource("GhostButton"),
+                    Tag = entry.Domain,
+                    IsEnabled = !_theFeedManageBusy,
+                    Margin = new Thickness(8, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                deleteButton.Click += OnTheFeedDeleteConfig;
+                System.Windows.Controls.Grid.SetColumn(deleteButton, 3);
+                row.Children.Add(deleteButton);
+
+                TheFeedConfigList.Children.Add(row);
+
+                // Resolver group under this config's name.
+                var healthy = scan?.HealthyResolvers ?? new System.Collections.Generic.List<string>();
+                var ordered = entry.Resolvers
+                    .OrderByDescending(r => healthy.Contains(r, StringComparer.OrdinalIgnoreCase))
+                    .ToList();
+                var lines = ordered.Take(40).Select(r =>
+                    (healthy.Contains(r, StringComparer.OrdinalIgnoreCase) ? "✓ healthy  " : "·  ") + r);
+                var body = entry.Resolvers.Count == 0
+                    ? "No resolvers in this config — the shared resolver bank is scanned (bounded) when it connects."
+                    : string.Join("\n", lines) +
+                      (ordered.Count > 40
+                          ? $"\n… and {ordered.Count - 40} more (full group: named list \"{entry.ResolverGroupName}\" in Resolvers)"
+                          : "");
+                var expander = new System.Windows.Controls.Expander
+                {
+                    Header = $"{entry.Name} — {entry.Resolvers.Count} resolver(s)" +
+                             (scan == null ? " · not scanned yet"
+                                 : $" · scan: {scan.HealthyCount}/{scan.ScannedCount} healthy"),
+                    Margin = new Thickness(0, 0, 0, 6),
+                    Content = new System.Windows.Controls.TextBlock
+                    {
+                        Text = body,
+                        Style = (Style)FindResource("Caption"),
+                        TextWrapping = TextWrapping.Wrap,
+                        Margin = new Thickness(4, 4, 0, 0),
+                    },
+                };
+                TheFeedResolverGroups.Children.Add(expander);
+            }
+
+            if (catalog.Count == 0)
+                TheFeedConfigList.Children.Add(new System.Windows.Controls.TextBlock
+                {
+                    Text = "No TheFeed configs. Install one above.",
+                    Style = (Style)FindResource("Caption"),
+                });
+        }
+
+        private void SetTheFeedManageStatus(string text) =>
+            Dispatcher.Invoke(() => TheFeedManageStatus.Text = text);
+
+        private async void OnTheFeedInstallConfig(object sender, RoutedEventArgs e)
+        {
+            if (_theFeedManageBusy) return;
+            var text = (SetTheFeedInstallConfig.Text ?? "").Trim();
+            var line = text.Split('\n')[0].Trim();
+            if (!TheFeedProfile.TryDecode(line, out var cfg, out var error) || cfg == null)
+            {
+                Dialogs.Error(this, error.Length > 0 ? error : "Paste a thefeed:// config first.");
+                return;
+            }
+            var enabled = SetTheFeedInstallEnabled.IsChecked == true;
+            _theFeedManageBusy = true;
+            try
+            {
+                TheFeedManagementStore.Default.Update(state =>
+                    TheFeedConfigManager.Install(state, line, enabled, out _));
+                // Keep it as a normal encrypted profile too (Profiles /
+                // Connect / decoder / share all keep working).
+                var existing = AppServices.Profiles.All().FirstOrDefault(p =>
+                    p.Engine == EngineKind.TheFeed &&
+                    TheFeedProfile.TryDecode(p.Raw, out var old, out _) && old != null &&
+                    TheFeedConfigManager.KeyFor(old.Domain) == TheFeedConfigManager.KeyFor(cfg.Domain));
+                if (existing != null)
+                {
+                    existing.Raw = cfg.BuildUri();
+                    existing.Name = cfg.Name.Length > 0 ? cfg.Name : cfg.Domain;
+                    existing.Server = cfg.Domain;
+                    AppServices.Profiles.Update(existing);
+                    AppServices.Profiles.SelectedId = existing.Id;
+                }
+                else if (TheFeedProfile.TryCreate(line, out var profile, out _) && profile != null)
+                {
+                    AppServices.Profiles.Add(profile);
+                    AppServices.Profiles.SelectedId = profile.Id;
+                }
+                SetTheFeedInstallConfig.Text = "";
+                RefreshTheFeedManagementUi();
+                if (!enabled)
+                {
+                    SetTheFeedManageStatus(
+                        $"Installed {cfg.Domain} disabled. Enable it here when you want its channels.");
+                    return;
+                }
+                if (!TheFeedService.Shared.IsRunning)
+                {
+                    SetTheFeedManageStatus(
+                        $"Installed {cfg.Domain} enabled. Its resolvers are scanned first when Telegram opens; only healthy ones will work.");
+                    return;
+                }
+                SetTheFeedManageStatus($"Installed {cfg.Domain} enabled. Scanning its resolvers…");
+                var result = await TheFeedService.Shared.ReconcileAsync(
+                    UserTheFeedConfigUris(), cfg.Domain, SetTheFeedManageStatus);
+                SetTheFeedManageStatus(result.Summary);
+            }
+            catch (Exception ex)
+            {
+                SetTheFeedManageStatus("Install failed: " + ex.Message);
+                Log.Warn("TheFeed install: " + ex.Message);
+            }
+            finally
+            {
+                _theFeedManageBusy = false;
+                RefreshTheFeedManagementUi();
+            }
+        }
+
+        private async void OnTheFeedToggle(object sender, RoutedEventArgs e)
+        {
+            if (_theFeedManageBusy) return;
+            if (sender is not System.Windows.Controls.CheckBox box ||
+                box.Tag is not string domain) return;
+            var enabled = box.IsChecked == true;
+            _theFeedManageBusy = true;
+            try
+            {
+                var result = await TheFeedService.Shared.SetEnabledAsync(
+                    domain, enabled, UserTheFeedConfigUris(), SetTheFeedManageStatus);
+                SetTheFeedManageStatus(result?.Summary ??
+                    $"{domain} is now {(enabled ? "enabled" : "disabled")}. " +
+                    (enabled
+                        ? "It syncs (after a resolver scan) when Telegram opens."
+                        : "It brings no channels and is removed from the client on the next start."));
+                if (result != null) TelegramStatus.Text = result.Summary;
+            }
+            catch (Exception ex)
+            {
+                SetTheFeedManageStatus("Could not change " + domain + ": " + ex.Message);
+                Log.Warn("TheFeed toggle: " + ex.Message);
+            }
+            finally
+            {
+                _theFeedManageBusy = false;
+                RefreshTheFeedManagementUi();
+            }
+        }
+
+        private async void OnTheFeedDeleteConfig(object sender, RoutedEventArgs e)
+        {
+            if (_theFeedManageBusy) return;
+            if (sender is not System.Windows.Controls.Button button ||
+                button.Tag is not string domain) return;
+            var entry = TheFeedCatalog().FirstOrDefault(c => c.Key == TheFeedConfigManager.KeyFor(domain));
+            if (!Dialogs.Confirm(this,
+                    $"Delete \"{entry?.Name ?? domain}\" ({domain}) for good?\n\n" +
+                    "It is removed from the Telegram client and never comes back after a restart" +
+                    (entry?.IsDefault == true ? " — built-in defaults included." : ".") +
+                    "\nInstall the config again if you want it back."))
+                return;
+            _theFeedManageBusy = true;
+            try
+            {
+                // Remove the stored profile(s) and the Settings default too,
+                // so nothing re-installs it behind the tombstone's back.
+                foreach (var p in AppServices.Profiles.All().Where(p =>
+                             p.Engine == EngineKind.TheFeed &&
+                             TheFeedProfile.TryDecode(p.Raw, out var old, out _) && old != null &&
+                             TheFeedConfigManager.KeyFor(old.Domain) == TheFeedConfigManager.KeyFor(domain))
+                             .ToList())
+                    AppServices.Profiles.Remove(p.Id);
+                var settings = AppServices.Settings.Current;
+                if (TheFeedProfile.TryDecode(settings.TheFeedServerConfig, out var def, out _) &&
+                    def != null &&
+                    TheFeedConfigManager.KeyFor(def.Domain) == TheFeedConfigManager.KeyFor(domain))
+                {
+                    settings.TheFeedServerConfig = "";
+                    AppServices.Settings.Save();
+                    SetTheFeedConfig.Text = "";
+                }
+                var result = await TheFeedService.Shared.DeleteConfigAsync(
+                    domain, UserTheFeedConfigUris(), SetTheFeedManageStatus);
+                SetTheFeedManageStatus(
+                    $"Deleted {domain} for good; it will not return after a restart." +
+                    (result == null ? "" : " " + result.Summary));
+                if (result != null) TelegramStatus.Text = result.Summary;
+            }
+            catch (Exception ex)
+            {
+                SetTheFeedManageStatus("Delete failed: " + ex.Message);
+                Log.Warn("TheFeed delete: " + ex.Message);
+            }
+            finally
+            {
+                _theFeedManageBusy = false;
+                RefreshTheFeedManagementUi();
+            }
+        }
+
+        private async void OnTheFeedScanConfig(object sender, RoutedEventArgs e)
+        {
+            if (_theFeedManageBusy) return;
+            if (sender is not System.Windows.Controls.Button button ||
+                button.Tag is not string domain) return;
+            _theFeedManageBusy = true;
+            try
+            {
+                SetTheFeedManageStatus($"Scanning resolvers for {domain} (bounded)…");
+                var result = await TheFeedService.Shared.ReconcileAsync(
+                    UserTheFeedConfigUris(), domain, SetTheFeedManageStatus);
+                SetTheFeedManageStatus(result.Summary);
+                TelegramStatus.Text = result.Summary;
+            }
+            catch (Exception ex)
+            {
+                SetTheFeedManageStatus("Scan failed: " + ex.Message);
+                Log.Warn("TheFeed scan: " + ex.Message);
+            }
+            finally
+            {
+                _theFeedManageBusy = false;
+                RefreshTheFeedManagementUi();
+            }
+        }
+
+        private void OnTelegramOpenConfigSettings(object sender, RoutedEventArgs e)
+        {
+            NavSettings.IsChecked = true;
+            RefreshTheFeedManagementUi();
+        }
+
     }
 }

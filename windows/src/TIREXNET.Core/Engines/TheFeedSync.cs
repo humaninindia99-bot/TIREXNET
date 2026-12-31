@@ -108,9 +108,33 @@ public static class TheFeedSync
         };
     }
 
-    /// <summary>Activating a profile also runs the real resolver check.</summary>
-    public static JsonObject BuildSwitchPayload(string profileId) =>
-        new() { ["id"] = profileId, ["skipCheck"] = false };
+    /// <summary>Activating a profile also runs the real resolver check,
+    /// unless the caller already scanned first and put only the healthy
+    /// resolvers to work (skipCheck then reuses exactly that healthy list
+    /// instead of rescanning the whole shared bank).</summary>
+    public static JsonObject BuildSwitchPayload(string profileId, bool skipCheck = false) =>
+        new() { ["id"] = profileId, ["skipCheck"] = skipCheck };
+
+    /// <summary>True when the client already stores exactly this config
+    /// (domain, passphrase, pinned key, extra domains, nickname), so a
+    /// reconcile can skip the update POST — updating the active profile
+    /// re-initialises the fetcher and could reuse saved resolvers before
+    /// the bounded scan has run.</summary>
+    public static bool ProfileMatches(JsonObject? existingProfile, TheFeedConfig cfg)
+    {
+        if (existingProfile?["config"] is not JsonObject config) return false;
+        string Str(string key) => config[key]?.GetValue<string>() ?? "";
+        List<string> Arr(string key) => config[key] is JsonArray a
+            ? a.Select(n => n?.GetValue<string>() ?? "").ToList()
+            : new List<string>();
+        var nickname = existingProfile["nickname"]?.GetValue<string>() ?? "";
+        var expectedName = cfg.Name.Length > 0 ? cfg.Name : cfg.Domain;
+        return string.Equals(Str("domain"), cfg.Domain, StringComparison.OrdinalIgnoreCase)
+               && Str("key") == cfg.Key
+               && Str("serverKey") == cfg.ServerKey
+               && Arr("extraDomains").SequenceEqual(cfg.ExtraDomains, StringComparer.OrdinalIgnoreCase)
+               && nickname == expectedName;
+    }
 
     /// <summary>Finds the client's stored profile for a server domain.</summary>
     public static JsonObject? FindProfile(string? profilesJson, string domain)

@@ -9,7 +9,8 @@ the complete TheFeed experience inside TIREXNET — not a link to another app:
 - **Telegram** — sign in with your own Telegram account; MTProto carried
   inside DNS queries (chats, groups, channels, bots, media up to the
   upstream limits)
-- **Resolvers** — shared resolver bank, named lists and scanner
+- **Resolvers** — shared resolver bank, named lists (each config's
+  resolvers grouped under its name) and scanner
 - **Settings** — display, connection, storage, backup, configs (including
   the built-in public configs)
 
@@ -39,31 +40,53 @@ configs are first-class TIREXNET profiles:
 - manual entry ("Telegram · TheFeed", including `c=`/`m=` and extra
   parameters) and share/export
 - opening the Telegram page, **Start Telegram**, **Reload** and **Connect**
-  all sync the chosen config into the client and activate it — the selected
-  TheFeed profile first, then the Settings default, then the built-in
-  default. The sync payload carries every field (`n/sk/d/c/m/api/r` plus
-  unknown parameters) and keeps client-stored fields (auto-update list,
-  pinned channels, query mode, rate limit, timeout, scatter, auto-scan)
-- sync runs the client's real resolver check (`skipCheck=false`): the
-  status line shows checking → connected only when a resolver actually
-  answered the config's encrypted metadata probe or channels loaded, with
-  healthy/total resolvers, best resolver latency and channel count. A
-  saved-but-unanswered config is never shown as connected; Connect waits
-  (bounded) for that answer and fails honestly if none comes
-- **Refresh feed** re-fetches channel metadata/messages; the client's
-  on-disk cache keeps serving channels, messages and media meanwhile
-- Settings → Telegram · TheFeed sets the default server config and
-  auto-start. Empty default = the built-in public TheFeed configs offered
-  inside the Telegram page, until the TIREXNET server config is set there
-- every sync also seeds all built-in upstream default profiles (news,
-  VPN/configs, Twitter/X, messenger, telegram proxy) with their shared
-  resolver preset into the client, stored without probing; the user's
-  chosen config is synced and activated last and stays active. A profile
-  that carries a single announcement channel (telegram proxy) therefore
-  never looks like the whole feed — the other profiles and their many
-  channels are already there to switch to. With no chosen config, the
-  defaults are seeded and, on a fresh client only, the news profile is
-  activated; an already-active profile is never switched away from
+  all reconcile the managed configs and activate the chosen one — the
+  selected TheFeed profile first, then the Settings default — but only
+  when it is enabled. The sync payload carries every field
+  (`n/sk/d/c/m/api/r` plus unknown parameters) and keeps client-stored
+  fields (auto-update list, pinned channels, query mode, rate limit,
+  timeout, scatter, auto-scan)
+
+## Config management (Settings → Telegram · TheFeed)
+
+- **Install** any `thefeed://` config in Settings (also import / manual
+  entry / QR / Connect as before); a config you install can start
+  enabled, and is kept as a normal encrypted profile. Configs installed
+  inside the client's own Settings are adopted by domain.
+- **Built-in defaults are OFF by default** — they are never all seeded,
+  connected or active. Each config (default, installed, adopted) has
+  its own persistent **Enabled** toggle; the choice survives restarts.
+- **Only enabled configs sync** into the client or bring channels.
+  Disabling a config removes it (and its resolver lists) from the
+  client; chat/Telegram servers follow the same rule.
+- **Delete is real and permanent**, built-in defaults included: the
+  config is removed from the client, its resolver lists and its
+  exclusive bank resolvers are removed, and a tombstone
+  (`thefeed-management.json`, domains only — no secrets) stops it from
+  ever being re-seeded after a restart. Installing the config again is
+  the only way back.
+- **Resolvers are grouped by config name**: in Settings under
+  "Resolvers by config", and in the client's Resolvers section as a
+  named list per enabled config, plus a `<name> · سالم` list holding
+  only that config's scan-healthy resolvers.
+- **Scan first, then only healthy resolvers work.** Before a config
+  connects, its resolvers are scanned in light bounded batches
+  (32 per batch, at most 96, concurrency 8, 4 s probes, stopping once
+  4 healthy answered; previously healthy first). IPv4:53 resolvers go
+  through the client's real scanner (decodable-metadata probe for that
+  profile); custom-port/IPv6 resolvers get a bounded DNS probe so they
+  are not lost. The scan result (`healthy/scanned`, best latency) is
+  shown in Settings and on the Telegram page and stored per config.
+  Only the healthy list is selected/activated — with no healthy
+  resolver the config is honestly not connected, never shown as such.
+  While reconciling/scanning, an empty "off" list is selected so no
+  unscanned resolver pool is put to work.
+- **Refresh feed** re-fetches channel metadata/messages for the enabled
+  active config; the client's on-disk cache keeps serving meanwhile.
+  A disabled/deleted active config is never refreshed.
+- Settings → Telegram · TheFeed also sets the optional default server
+  config and auto-start. Empty default = no default chosen; enable a
+  built-in config or install your own.
 
 ## Compact messages
 
@@ -71,8 +94,8 @@ The upstream feed renders every cached message of a channel at once.
 TIREXNET injects a small layer over that unmodified UI (feed messages
 only; Mirror, chat, Telegram, resolvers and settings are untouched):
 
-- newest 30 messages first, «پیام‌های قدیمی‌تر» reveals older ones
-  30 at a time without losing scroll position
+- newest 20 messages first, «۲۰ پیام قبلی‌تر» reveals older ones
+  20 at a time without losing scroll position
 - search/filter inside the open channel (Persian/Arabic letter and ZWNJ
   tolerant), with a result count
 - long posts collapsed behind «ادامه» / «بستن»

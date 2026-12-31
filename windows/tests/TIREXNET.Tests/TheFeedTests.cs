@@ -290,10 +290,10 @@ public class TheFeedTests
     }
 
     [Fact]
-    public void DefaultProfiles_AllSeededExceptChosen()
+    public void DefaultProfiles_ExistButStayOffUntilEnabled()
     {
-        // The "only one channel" fix: every upstream default profile is
-        // seeded into the client, not just the single-channel proxy one.
+        // The built-in profiles are all available to enable, each with the
+        // shared resolver preset — but none is seeded/connected by default.
         var defaults = TheFeedDefaults.Profiles();
         Assert.Equal(5, defaults.Count);
         Assert.Equal(5, defaults.Select(c => c.Domain).Distinct().Count());
@@ -309,17 +309,285 @@ public class TheFeedTests
         });
         Assert.True(TheFeedDefaults.Resolvers.Length > 100);
 
-        // Seed plan: everything except the user's chosen domain.
-        var chosen = defaults[0].Domain;
-        var plan = TheFeedDefaults.SeedPlan(chosen);
-        Assert.Equal(4, plan.Count);
-        Assert.DoesNotContain(plan, c => c.Domain == chosen);
-        Assert.Equal(5, TheFeedDefaults.SeedPlan(null).Count);
+        var state = new TheFeedManagementState();
+        Assert.Empty(TheFeedConfigManager.SyncPlan(
+            TheFeedConfigManager.Catalog(state, null)));
 
-        // Seeding stores without probing (skipCheck); chosen sync probes.
-        var seedPayload = TheFeedSync.BuildProfilePayload(plan[0], null, skipCheck: true);
+        // Storing a profile in the client still does not probe it
+        // (skipCheck); activation is gated by the bounded resolver scan.
+        var seedPayload = TheFeedSync.BuildProfilePayload(defaults[0], null, skipCheck: true);
         Assert.True(seedPayload["skipCheck"]!.GetValue<bool>());
-        var chosenPayload = TheFeedSync.BuildProfilePayload(defaults[0], null);
-        Assert.False(chosenPayload["skipCheck"]!.GetValue<bool>());
     }
+
+    // ---- config management: enable/disable/delete/scan-first ----
+
+    [Fact]
+    public void Defaults_AreOffByDefault_UntilEnabled()
+    {
+        var state = new TheFeedManagementState();
+        var catalog = TheFeedConfigManager.Catalog(state, null);
+        Assert.Equal(5, catalog.Count);
+        Assert.All(catalog, c =>
+        {
+            Assert.True(c.IsDefault);
+            Assert.False(c.Enabled); // never all connected/active by default
+        });
+        Assert.Empty(TheFeedConfigManager.SyncPlan(catalog));
+        Assert.Null(TheFeedConfigManager.ActiveConfig(catalog, null));
+
+        // Enabling one default enables only that one, persistently.
+        TheFeedConfigManager.SetEnabled(state, catalog[1].Domain, true);
+        var after = TheFeedConfigManager.Catalog(state, null);
+        var sync = TheFeedConfigManager.SyncPlan(after);
+        var only = Assert.Single(sync);
+        Assert.Equal(catalog[1].Domain, only.Domain);
+        Assert.Equal(only.Domain,
+            TheFeedConfigManager.ActiveConfig(after, null)!.Domain);
+
+        // Disabling it again turns it back off.
+        TheFeedConfigManager.SetEnabled(state, catalog[1].Domain, false);
+        Assert.Empty(TheFeedConfigManager.SyncPlan(
+            TheFeedConfigManager.Catalog(state, null)));
+    }
+
+    [Fact]
+    public void Install_UserConfig_EnabledByDefault_AndCanInstallDisabled()
+    {
+        var state = new TheFeedManagementState();
+        var cfg = TheFeedConfigManager.Install(state, Uri, enabled: true, out var error);
+        Assert.NotNull(cfg);
+        Assert.Equal("", error);
+        var entry = TheFeedConfigManager.Catalog(state, new[] { Uri })
+            .Single(c => c.Domain == "t.example.com");
+        Assert.Equal(TheFeedConfigSource.User, entry.Source);
+        Assert.True(entry.Enabled);
+        Assert.Contains(TheFeedConfigManager.SyncPlan(
+            TheFeedConfigManager.Catalog(state, new[] { Uri })),
+            c => c.Domain == "t.example.com");
+
+        var state2 = new TheFeedManagementState();
+        Assert.NotNull(TheFeedConfigManager.Install(state2, Uri, enabled: false, out _));
+        Assert.False(TheFeedConfigManager.Catalog(state2, new[] { Uri })
+            .Single(c => c.Domain == "t.example.com").Enabled);
+
+        Assert.Null(TheFeedConfigManager.Install(
+            new TheFeedManagementState(), "thefeed://bad/", true, out var bad));
+        Assert.NotEmpty(bad);
+    }
+
+    [Fact]
+    public void Delete_Default_Tombstoned_NeverReturns_UntilReinstalled()
+    {
+        var state = new TheFeedManagementState();
+        var victim = TheFeedConfigManager.Catalog(state, null)[0];
+        TheFeedConfigManager.SetEnabled(state, victim.Domain, true);
+        TheFeedConfigManager.Delete(state, victim.Domain);
+
+        // Gone from the catalog and the sync plan, even though the
+        // built-in default still exists in the app.
+        var catalog = TheFeedConfigManager.Catalog(state, null);
+        Assert.Equal(4, catalog.Count);
+        Assert.DoesNotContain(catalog, c => c.Domain == victim.Domain);
+        Assert.True(TheFeedConfigManager.IsDeleted(state, victim.Domain));
+        Assert.False(TheFeedConfigManager.IsEnabled(
+            state, victim.Domain, TheFeedConfigSource.Default));
+
+        // The tombstone survives a save/load round-trip (restart).
+        var dir = Directory.CreateDirectory(
+            Path.Combine(Path.GetTempPath(), "tirexnet-feed-test-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            var store = new TheFeedManagementStore(dir.FullName);
+            store.Save(state);
+            var loaded = store.Load();
+            Assert.True(TheFeedConfigManager.IsDeleted(loaded, victim.Domain));
+            Assert.DoesNotContain(TheFeedConfigManager.Catalog(loaded, null),
+                c => c.Domain == victim.Domain);
+
+            // Installing the same config again is the only way back.
+            var reinstalled = TheFeedConfigManager.Install(
+                loaded, victim.Uri, enabled: true, out _);
+            Assert.NotNull(reinstalled);
+            Assert.Contains(TheFeedConfigManager.Catalog(loaded, new[] { victim.Uri }),
+                c => c.Domain == victim.Domain && c.Enabled);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public void Delete_UserConfig_TombstonedToo()
+    {
+        var state = new TheFeedManagementState();
+        TheFeedConfigManager.Install(state, Uri, enabled: true, out _);
+        TheFeedConfigManager.Delete(state, "t.example.com");
+        Assert.DoesNotContain(TheFeedConfigManager.Catalog(state, new[] { Uri }),
+            c => c.Domain == "t.example.com");
+        Assert.Empty(TheFeedConfigManager.SyncPlan(
+            TheFeedConfigManager.Catalog(state, new[] { Uri })));
+    }
+
+    [Fact]
+    public void OnlyEnabled_SyncAndBecomeActive_ChosenMustBeEnabled()
+    {
+        var state = new TheFeedManagementState();
+        TheFeedConfigManager.Install(state, Uri, enabled: true, out _);
+        var catalog = TheFeedConfigManager.Catalog(state, new[] { Uri });
+        // Chosen default is disabled: the enabled user config wins instead.
+        var aDefault = catalog.First(c => c.IsDefault);
+        var active = TheFeedConfigManager.ActiveConfig(catalog, aDefault.Domain);
+        Assert.Equal("t.example.com", active!.Domain);
+        // Enabling that default and choosing it makes it active.
+        TheFeedConfigManager.SetEnabled(state, aDefault.Domain, true);
+        catalog = TheFeedConfigManager.Catalog(state, new[] { Uri });
+        Assert.Equal(aDefault.Domain,
+            TheFeedConfigManager.ActiveConfig(catalog, aDefault.Domain)!.Domain);
+        Assert.Equal(2, TheFeedConfigManager.SyncPlan(catalog).Count);
+    }
+
+    [Fact]
+    public void ResolverGroups_GroupedByConfigName()
+    {
+        var state = new TheFeedManagementState();
+        var catalog = TheFeedConfigManager.Catalog(state, new[] { Uri });
+        var groups = TheFeedConfigManager.ResolverGroups(catalog);
+        Assert.Equal(catalog.Count, groups.Count);
+        foreach (var (config, resolvers) in groups)
+        {
+            Assert.Equal(config.Name, config.ResolverGroupName);
+            Assert.Equal(config.Resolvers, resolvers);
+            Assert.EndsWith("· سالم", config.HealthyListName);
+            Assert.True(config.HealthyListName.Length <= 32);
+        }
+        var mine = groups.Single(g => g.Config.Domain == "t.example.com");
+        Assert.Equal(new[] { "1.1.1.1:53", "8.8.8.8:5353" }, mine.Resolvers);
+    }
+
+    [Fact]
+    public void ScanPlan_Bounded_PreviousHealthyFirst_BatchesLight()
+    {
+        var state = new TheFeedManagementState();
+        var entry = TheFeedConfigManager.Catalog(state, null)[0];
+        Assert.True(entry.Resolvers.Count > TheFeedConfigManager.ScanMaxCandidates);
+        var previous = new TheFeedScanResult
+        {
+            Domain = entry.Domain,
+            HealthyResolvers = new List<string> { entry.Resolvers[50] },
+        };
+        var candidates = TheFeedConfigManager.ScanCandidates(entry, previous);
+        Assert.Equal(TheFeedConfigManager.ScanMaxCandidates, candidates.Count);
+        Assert.Equal(entry.Resolvers[50], candidates[0]);
+        Assert.Equal(candidates.Count, candidates.Distinct().Count());
+        var batches = TheFeedConfigManager.ScanBatches(candidates);
+        Assert.All(batches, b => Assert.True(b.Count <= TheFeedConfigManager.ScanBatchSize));
+        Assert.Equal(candidates.Count, batches.Sum(b => b.Count));
+        Assert.True(TheFeedConfigManager.ScanConcurrency <= 8);
+    }
+
+    [Fact]
+    public void ScanPayloads_BoundedScanner_HealthyOnlyApply_DeleteReal()
+    {
+        var start = TheFeedConfigManager.BuildScannerStartPayload(
+            "p1", new[] { "1.1.1.1", "8.8.8.8" });
+        Assert.Equal(TheFeedConfigManager.ScanBatchSize, start["maxIPs"]!.GetValue<int>());
+        Assert.Equal(TheFeedConfigManager.ScanConcurrency, start["rateLimit"]!.GetValue<int>());
+        Assert.False(start["expandSubnet"]!.GetValue<bool>());
+        Assert.Equal("p1", start["profileId"]!.GetValue<string>());
+
+        var apply = TheFeedConfigManager.BuildScannerApplyPayload(
+            "p1", "Mine · سالم", new[] { "1.1.1.1", "8.8.8.8:5353" });
+        Assert.Equal("overwrite", apply["mode"]!.GetValue<string>());
+        Assert.Equal("Mine · سالم", apply["listName"]!.GetValue<string>());
+        Assert.Equal(new[] { "1.1.1.1:53", "8.8.8.8:5353" },
+            apply["resolvers"]!.AsArray().Select(n => n!.GetValue<string>()));
+
+        var delete = TheFeedConfigManager.BuildDeleteProfilePayload("p1");
+        Assert.Equal("delete", delete["action"]!.GetValue<string>());
+        Assert.Equal("p1", delete["profile"]!["id"]!.GetValue<string>());
+
+        // After a scan, switching reuses the healthy list (no bank rescan);
+        // the plain switch still runs the client's real check.
+        Assert.True(TheFeedSync.BuildSwitchPayload("p1", skipCheck: true)["skipCheck"]!.GetValue<bool>());
+        Assert.False(TheFeedSync.BuildSwitchPayload("p1")["skipCheck"]!.GetValue<bool>());
+    }
+
+    [Fact]
+    public void ScannerProgress_ParsesHealthyBestFirst()
+    {
+        var (state, scanned, total, healthy) = TheFeedConfigManager.ParseScannerProgress(
+            @"{""state"":""done"",""scanned"":32,""total"":32,""found"":2,""results"":[
+                {""ip"":""8.8.8.8"",""latencyMs"":120},{""ip"":""1.1.1.1"",""latencyMs"":40}]}");
+        Assert.Equal("done", state);
+        Assert.Equal(32, scanned);
+        Assert.Equal(32, total);
+        Assert.Equal(new[] { "1.1.1.1:53", "8.8.8.8:53" }, healthy.Select(h => h.Resolver));
+        Assert.Equal(40, healthy[0].LatencyMs);
+
+        var result = new TheFeedScanResult
+        {
+            Domain = "t.example.com", ScannedCount = 32,
+            HealthyResolvers = healthy.Select(h => h.Resolver).ToList(),
+            BestLatencyMs = 40,
+        };
+        Assert.Contains("2/32 healthy", result.Summary);
+        Assert.Contains("only the healthy resolvers are active", result.Summary);
+    }
+
+    [Fact]
+    public void ScannerProbeable_OnlyIpv4Port53_CustomPortUsesDnsProbe()
+    {
+        Assert.True(TheFeedConfigManager.IsScannerProbeable("1.1.1.1:53", out var ip));
+        Assert.Equal("1.1.1.1", ip);
+        Assert.False(TheFeedConfigManager.IsScannerProbeable("8.8.8.8:5353", out _));
+        Assert.False(TheFeedConfigManager.IsScannerProbeable("[2001:db8::1]:53", out _));
+
+        Assert.True(TheFeedDnsProbe.TryParseEndpoint("8.8.8.8:5353", out var ep));
+        Assert.Equal(5353, ep.Port);
+        Assert.True(TheFeedDnsProbe.TryParseEndpoint("[2001:db8::1]:53", out var ep6));
+        Assert.Equal(53, ep6.Port);
+        Assert.False(TheFeedDnsProbe.TryParseEndpoint("not-an-ip", out _));
+
+        var query = TheFeedDnsProbe.BuildQuery(0x1234, "t.example.com");
+        Assert.Equal(0x12, query[0]);
+        Assert.Equal(0x34, query[1]);
+        var response = (byte[])query.Clone();
+        response[2] = 0x81;
+        Assert.True(TheFeedDnsProbe.IsResponse(response, 0x1234));
+        Assert.False(TheFeedDnsProbe.IsResponse(query, 0x1234));
+        Assert.False(TheFeedDnsProbe.IsResponse(response, 0x9999));
+    }
+
+    [Fact]
+    public void Adopted_ClientInstalledConfig_EnabledAndDeletable()
+    {
+        var state = new TheFeedManagementState();
+        TheFeedConfigManager.Adopt(state, "mine.example.com", "Mine");
+        var entry = TheFeedConfigManager.Catalog(state, null)
+            .Single(c => c.Domain == "mine.example.com");
+        Assert.Equal(TheFeedConfigSource.Adopted, entry.Source);
+        Assert.True(entry.Enabled);
+        TheFeedConfigManager.Delete(state, "mine.example.com");
+        Assert.DoesNotContain(TheFeedConfigManager.Catalog(state, null),
+            c => c.Domain == "mine.example.com");
+        // A tombstoned domain is never re-adopted from the client.
+        TheFeedConfigManager.Adopt(state, "mine.example.com", "Mine");
+        Assert.DoesNotContain(TheFeedConfigManager.Catalog(state, null),
+            c => c.Domain == "mine.example.com");
+    }
+
+    [Fact]
+    public void ClientProfiles_AndLists_Parse()
+    {
+        var profiles = TheFeedConfigManager.ParseClientProfiles(
+            @"{""active"":""p2"",""profiles"":[
+                {""id"":""p1"",""nickname"":""A"",""config"":{""domain"":""a.example.com""}},
+                {""id"":""p2"",""nickname"":""B"",""config"":{""domain"":""b.example.com""}}]}");
+        Assert.Equal(2, profiles.Count);
+        Assert.Equal("b.example.com", profiles[1].Domain);
+        Assert.Equal("p2", TheFeedConfigManager.ParseClientActiveId(
+            @"{""active"":""p2"",""profiles"":[]}"));
+        Assert.Equal(new[] { "Default", "Mine" },
+            TheFeedConfigManager.ParseClientListNames(
+                @"{""selected"":""Mine"",""lists"":[{""name"":""Default""},{""name"":""Mine""}]}"));
+    }
+
 }

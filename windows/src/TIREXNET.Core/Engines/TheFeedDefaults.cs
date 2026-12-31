@@ -7,11 +7,10 @@ namespace TIREXNET.Core.Engines;
 /// Built-in starter profiles, mirroring upstream TheFeed's public default
 /// configs (internal/web/defaultconfigs.go, MIT, Copyright (c) 2026 Sarto):
 /// same nicknames, domains/keys (base64-encoded like upstream), pinned
-/// server keys and shared resolver preset. The bundled client shows one
-/// active profile at a time, so TIREXNET seeds every default profile into
-/// it (the user's chosen config stays active and is never replaced):
-/// a single-announcement-channel profile can no longer look like the
-/// whole feed — every profile and its channels are one switch away.
+/// server keys and shared resolver preset. These are OFF by default:
+/// they are never seeded, connected or active until the user enables
+/// one in Settings (see TheFeedConfigManager), and deleting one is
+/// permanent (tombstone) until the user installs it again.
 /// </summary>
 public static class TheFeedDefaults
 {
@@ -117,11 +116,4 @@ public static class TheFeedDefaults
             Resolvers = Resolvers.ToList(),
         }).Where(c => c.Domain.Length > 0 && c.Key.Length > 0).ToList();
 
-    /// <summary>
-    /// Defaults to seed into the client: all of them except the domain the
-    /// user chose (that one is synced and activated separately, last).
-    /// </summary>
-    public static List<TheFeedConfig> SeedPlan(string? chosenDomain) =>
-        Profiles().Where(c => !string.Equals(
-            c.Domain, chosenDomain, StringComparison.OrdinalIgnoreCase)).ToList();
 }

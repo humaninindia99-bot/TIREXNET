@@ -182,8 +182,9 @@ public sealed class AppSettings
     public string LastUpdateCheckUtc { get; set; } = "";
 
     // Telegram / TheFeed (feed, Mirror, chat, Telegram over DNS).
-    /// <summary>Default thefeed:// server config for the Telegram page. Empty = the built-in
-    /// TheFeed public configs (offered inside the Telegram page) until a config is imported.</summary>
+    /// <summary>Optional default thefeed:// server config for the Telegram page.
+    /// Empty = no default chosen; built-in configs stay off until enabled in
+    /// Settings (management state lives in thefeed-management.json).</summary>
     public string TheFeedServerConfig { get; set; } = "";
     /// <summary>TirexNet Feed server API base shown/checked on the Telegram page.</summary>
     public string TheFeedApiBase { get; set; } = "http://116.203.60.242:2088";

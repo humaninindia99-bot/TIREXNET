@@ -228,7 +228,7 @@ namespace TIREXNET.UI
             PageLogs.Visibility = tag == "Logs" ? Visibility.Visible : Visibility.Collapsed;
             var page = tag switch { "Dashboard" => (UIElement)PageDashboard, "Profiles" => PageProfiles, "Telegram" => PageTelegram, "Account" => PageAccount, "Settings" => PageSettings, _ => PageLogs };
             page.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
-            if (tag == "Settings") RefreshEngineStatus();
+            if (tag == "Settings") { RefreshEngineStatus(); RefreshTheFeedManagementUi(); }
             if (tag == "Telegram") OnTelegramPageOpened();
             if (tag == "Logs") LogBox.ScrollToEnd();
         }
@@ -692,6 +692,10 @@ namespace TIREXNET.UI
                 if (v.Count == 0) good.Add(p); else problems.Add($"{p.Name}: {v[0]}");
             }
             var added = AppServices.Profiles.Import(good);
+            foreach (var p in good.Where(p => p.Engine == EngineKind.TheFeed))
+                TheFeedManagementStore.Default.Update(state =>
+                    TheFeedConfigManager.Install(state, p.Raw, enabled: true, out _));
+            if (good.Any(p => p.Engine == EngineKind.TheFeed)) RefreshTheFeedManagementUi();
             var sb = new StringBuilder();
             if (added > 0) sb.AppendLine($"Imported {added} profile(s).");
             else if (good.Count > 0) sb.AppendLine("Those profiles are already in your list.");
@@ -909,8 +913,12 @@ namespace TIREXNET.UI
             }
             if (r.Country.Length > 0)
                 foreach (var np in parsed.Profiles) np.Country = r.Country;
+            foreach (var np in parsed.Profiles.Where(np => np.Engine == EngineKind.TheFeed))
+                TheFeedManagementStore.Default.Update(state =>
+                    TheFeedConfigManager.Install(state, np.Raw, enabled: true, out _));
             if (AppServices.Profiles.Import(parsed.Profiles) == 0)
                 Dialogs.Info(this, "That profile is already in your list.");
+            RefreshTheFeedManagementUi();
         }
 
         private void ShowProtectedInfo(Profile p)
@@ -966,7 +974,17 @@ namespace TIREXNET.UI
                 Dialogs.Info(this, "Disconnect before deleting the active profile.");
                 return;
             }
-            if (Dialogs.Confirm(this, $"Delete \"{p.Name}\"?")) AppServices.Profiles.Remove(p.Id);
+            if (!Dialogs.Confirm(this, $"Delete \"{p.Name}\"?")) return;
+            AppServices.Profiles.Remove(p.Id);
+            if (p.Engine == EngineKind.TheFeed &&
+                TheFeedProfile.TryDecode(p.Raw, out var feedCfg, out _) && feedCfg != null)
+            {
+                // Tombstone + remove from the running client, so the config
+                // (and a same-domain built-in default) never returns.
+                _ = TheFeedService.Shared.DeleteConfigAsync(
+                    feedCfg.Domain, UserTheFeedConfigUris());
+                RefreshTheFeedManagementUi();
+            }
         }
 
         // ------------------------------------------------------------------ account
@@ -1117,6 +1135,7 @@ namespace TIREXNET.UI
             SetTheFeedConfig.Text = s.TheFeedServerConfig ?? "";
             SetTheFeedApiBase.Text = string.IsNullOrWhiteSpace(s.TheFeedApiBase) ? TheFeedProfile.DefaultApiBase : s.TheFeedApiBase;
             SetTheFeedAutoStart.IsChecked = s.TheFeedAutoStart;
+            RefreshTheFeedManagementUi();
             LoadTirexDnsSettingsToUi(s);
             LoadUpdateSettings(s);
             // Xray / SlipNet now always run as a local proxy plus the Windows system proxy (VPN mode was removed from the UI).
@@ -1311,7 +1330,13 @@ namespace TIREXNET.UI
                 SettingsMessage.Foreground = (Brush)FindResource("RedBrush");
                 return;
             }
+            if (!string.Equals(cur.TheFeedServerConfig?.Trim(), next.TheFeedServerConfig,
+                    StringComparison.Ordinal) &&
+                TheFeedProfile.TryDecode(next.TheFeedServerConfig, out _, out _))
+                TheFeedManagementStore.Default.Update(state =>
+                    TheFeedConfigManager.Install(state, next.TheFeedServerConfig, enabled: true, out _));
             AppServices.Settings.Save(next);
+            RefreshTheFeedManagementUi();
             SettingsMessage.Text = "Settings saved. They apply the next time you connect.";
             SettingsMessage.Foreground = (Brush)FindResource("MintBrush");
             UpdateModeHint();

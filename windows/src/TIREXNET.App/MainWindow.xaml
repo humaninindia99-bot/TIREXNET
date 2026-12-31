@@ -296,6 +296,7 @@
               <Button Content="Reload" Style="{StaticResource GhostButton}" Click="OnTelegramReload" />
               <Button Content="Refresh feed" Style="{StaticResource GhostButton}" Click="OnTelegramRefresh" />
               <Button Content="Check TirexNet server" Style="{StaticResource GhostButton}" Click="OnTelegramCheckServer" />
+              <Button Content="Configs &amp; resolvers…" Style="{StaticResource GhostButton}" Click="OnTelegramOpenConfigSettings" />
               <Button Content="Stop" Style="{StaticResource GhostButton}" Click="OnTelegramStop" />
             </WrapPanel>
           </Border>
@@ -305,7 +306,7 @@
               <StackPanel x:Name="TelegramPlaceholder" HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="520">
                 <TextBlock x:Name="TelegramPlaceholderTitle" Text="Telegram over DNS" FontSize="20" FontWeight="SemiBold" HorizontalAlignment="Center" Foreground="{DynamicResource TextBrush}" />
                 <TextBlock x:Name="TelegramPlaceholderText" Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" Margin="0,8,0,0"
-                           Text="Open this page and TIREXNET starts the bundled TheFeed client locally: read feed channels and Mirror, chat end-to-end, and sign in to your own Telegram account — all through encrypted DNS, no VPN needed. Import a thefeed:// config or use the built-in public configs inside." />
+                           Text="Open this page and TIREXNET starts the bundled TheFeed client locally: read feed channels and Mirror, chat end-to-end, and sign in to your own Telegram account — all through encrypted DNS, no VPN needed. Built-in configs are off until you enable them in Settings → Telegram · TheFeed; only enabled configs sync, after a bounded resolver scan." />
               </StackPanel>
             </Grid>
           </Border>
@@ -479,8 +480,20 @@
             <Border Style="{StaticResource GlassCard}" Margin="0,0,0,14">
               <StackPanel>
                 <TextBlock Text="Telegram · TheFeed" Style="{StaticResource CardTitle}" />
-                <TextBlock Text="Default server config for the Telegram page (thefeed://domain/passphrase?sk=…&amp;d=…&amp;r=…). Empty uses the built-in public TheFeed configs offered inside the Telegram page. Imported thefeed:// profiles also work from Profiles / Connect." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,10" />
-                <TextBlock Text="Default TheFeed server config" Style="{StaticResource Caption}" />
+                <TextBlock Text="Install any thefeed:// config here, enable or disable each config separately, and delete configs for good (built-in defaults included — a deleted config never comes back after a restart). Built-in defaults are OFF until you enable them; a config you install can start enabled. Only enabled configs sync or bring channels. Before a config connects, its resolvers are scanned (bounded, light) and only the healthy ones are put to work." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,10" />
+                <TextBlock Text="Install a TheFeed config (thefeed://domain/passphrase?sk=…&amp;d=…&amp;r=…)" Style="{StaticResource Caption}" />
+                <TextBox x:Name="SetTheFeedInstallConfig" Margin="0,5,0,8" TextWrapping="Wrap" AcceptsReturn="True" MinHeight="54" />
+                <WrapPanel Margin="0,0,0,10">
+                  <CheckBox x:Name="SetTheFeedInstallEnabled" Content="Enabled after install" IsChecked="True" VerticalAlignment="Center" Margin="0,0,12,0" />
+                  <Button Content="Install config" Style="{StaticResource NeonButton}" Click="OnTheFeedInstallConfig" />
+                </WrapPanel>
+                <TextBlock Text="Configs" Style="{StaticResource Caption}" FontWeight="SemiBold" />
+                <StackPanel x:Name="TheFeedConfigList" Margin="0,6,0,6" />
+                <TextBlock x:Name="TheFeedManageStatus" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                <TextBlock Text="Resolvers by config" Style="{StaticResource Caption}" FontWeight="SemiBold" />
+                <TextBlock Text="Each config's resolvers are grouped under its name here and as a named list in the Telegram page's Resolvers section. The scan result shows how many answered; only those healthy resolvers are active." Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6" />
+                <StackPanel x:Name="TheFeedResolverGroups" Margin="0,0,0,10" />
+                <TextBlock Text="Default TheFeed server config (optional; empty = no default chosen)" Style="{StaticResource Caption}" />
                 <TextBox x:Name="SetTheFeedConfig" Margin="0,5,0,10" TextWrapping="Wrap" />
                 <TextBlock Text="TirexNet Feed server address (API)" Style="{StaticResource Caption}" />
                 <TextBox x:Name="SetTheFeedApiBase" Margin="0,5,0,10" />
