@@ -478,8 +478,11 @@ try {
       catch { throw "build_picoquic_windows.ps1 -Platform $vsPlatform failed: $($_.Exception.Message)" }
       if ($LASTEXITCODE -ne 0) { throw "build_picoquic_windows.ps1 exited $LASTEXITCODE" }
       rustup target add $rustTarget
-      cargo build -p slipstream-client --release --target $rustTarget
-      if ($LASTEXITCODE -ne 0) { throw 'cargo build slipstream-client failed' }
+      cargo build -p slipstream-client --release --target $rustTarget *> slipstream-cargo.log
+      if ($LASTEXITCODE -ne 0) {
+        Get-Content slipstream-cargo.log -Tail 25 | ForEach-Object { Write-Host "::error::cargo ${Arch}: $_" }
+        throw 'cargo build slipstream-client failed'
+      }
       $built = Join-Path $ssSrc "target\$rustTarget\release\slipstream-client.exe"
       if (-not (Test-Path $built)) { throw 'slipstream-client.exe not found after cargo build' }
       Copy-Item $built (Join-Path $snDir 'slipstream-client.exe') -Force
