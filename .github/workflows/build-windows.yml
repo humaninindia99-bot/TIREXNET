@@ -179,6 +179,8 @@ jobs:
             'engines/cottendns/cottendns-client.exe',
             'engines/stormdns/stormdns-client.exe',
             'engines/snispf/snispf.exe', 'engines/amneziawg/amneziawg.exe',
+            'engines/thefeed/thefeed-client.exe',
+            'engines/slipnet/slipnet.exe', 'engines/slipnet/tirex-soar.exe',
             'engines/openvpn/bin/openvpn.exe',
             'THIRD_PARTY_NOTICES.md'
           )
@@ -271,7 +273,7 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP 'TIREXNET-install-test'
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$dir`"" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Silent install failed with exit code $($p.ExitCode)" }
-          foreach ($f in 'TIREXNET.exe', 'engines\xray\xray.exe', 'engines\wireguard\wireguard.exe', 'engines\tun2socks\wintun.dll', 'licenses') {
+          foreach ($f in 'TIREXNET.exe', 'engines\xray\xray.exe', 'engines\wireguard\wireguard.exe', 'engines\tun2socks\wintun.dll', 'engines\thefeed\thefeed-client.exe', 'engines\slipnet\slipnet.exe', 'engines\slipnet\tirex-soar.exe', 'engines\masterdns\masterdnsvpn-client.exe', 'engines\cottendns\cottendns-client.exe', 'licenses') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "Installed package is missing $f" }
           }
           $un = Get-ChildItem $dir -Filter 'unins*.exe' | Select-Object -First 1
