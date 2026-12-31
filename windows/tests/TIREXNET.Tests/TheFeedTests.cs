@@ -286,4 +286,38 @@ public class TheFeedTests
         Assert.Equal(EngineKind.TheFeed, back.Engine);
         Assert.Equal("t.example.com", back.Server);
     }
+
+    [Fact]
+    public void DefaultProfiles_AllSeededExceptChosen()
+    {
+        // The "only one channel" fix: every upstream default profile is
+        // seeded into the client, not just the single-channel proxy one.
+        var defaults = TheFeedDefaults.Profiles();
+        Assert.Equal(5, defaults.Count);
+        Assert.Equal(5, defaults.Select(c => c.Domain).Distinct().Count());
+        Assert.All(defaults, c =>
+        {
+            Assert.Contains(".", c.Domain);
+            Assert.NotEmpty(c.Key);
+            Assert.True(TheFeedProfile.IsServerKey(c.ServerKey));
+            Assert.Equal(TheFeedDefaults.Resolvers.Length, c.Resolvers.Count);
+            // Each default round-trips as a valid thefeed:// config.
+            Assert.True(TheFeedProfile.TryDecode(c.BuildUri(), out var back, out var error), error);
+            Assert.Equal(c.Domain, back!.Domain);
+        });
+        Assert.True(TheFeedDefaults.Resolvers.Length > 100);
+
+        // Seed plan: everything except the user's chosen domain.
+        var chosen = defaults[0].Domain;
+        var plan = TheFeedDefaults.SeedPlan(chosen);
+        Assert.Equal(4, plan.Count);
+        Assert.DoesNotContain(plan, c => c.Domain == chosen);
+        Assert.Equal(5, TheFeedDefaults.SeedPlan(null).Count);
+
+        // Seeding stores without probing (skipCheck); chosen sync probes.
+        var seedPayload = TheFeedSync.BuildProfilePayload(plan[0], null, skipCheck: true);
+        Assert.True(seedPayload["skipCheck"]!.GetValue<bool>());
+        var chosenPayload = TheFeedSync.BuildProfilePayload(defaults[0], null);
+        Assert.False(chosenPayload["skipCheck"]!.GetValue<bool>());
+    }
 }

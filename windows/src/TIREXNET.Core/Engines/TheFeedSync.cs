@@ -72,7 +72,8 @@ public static class TheFeedSync
     /// must really probe the resolvers against this config's metadata, so a
     /// dead config can never look connected.
     /// </summary>
-    public static JsonObject BuildProfilePayload(TheFeedConfig cfg, JsonObject? existingProfile)
+    public static JsonObject BuildProfilePayload(
+        TheFeedConfig cfg, JsonObject? existingProfile, bool skipCheck = false)
     {
         var profile = existingProfile?.DeepClone() as JsonObject ?? new JsonObject();
         var existingId = profile["id"]?.GetValue<string>() ?? "";
@@ -103,7 +104,7 @@ public static class TheFeedSync
         {
             ["action"] = existingId.Length > 0 ? "update" : "create",
             ["profile"] = profile,
-            ["skipCheck"] = false,
+            ["skipCheck"] = skipCheck,
         };
     }
 

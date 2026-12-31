@@ -90,6 +90,16 @@ namespace TIREXNET.UI
                     probeDomain = probe.Domain;
                     TelegramStatus.Text = probe.Summary;
                 }
+                else if (syncDefaultConfig)
+                {
+                    // No chosen config: seed every built-in default profile
+                    // (and activate the news one on a fresh client) so the
+                    // feed is not a single announcement channel.
+                    TelegramStatus.Text = "Seeding the built-in TheFeed profiles…";
+                    var probe = await TheFeedService.Shared.EnsureDefaultProfilesAsync();
+                    probeDomain = probe.Domain;
+                    TelegramStatus.Text = probe.Summary;
+                }
                 await EnsureTelegramWebViewAsync();
                 TelegramWebView.Source = uri;
                 TelegramWebView.Visibility = Visibility.Visible;

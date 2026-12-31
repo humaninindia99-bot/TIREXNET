@@ -123,6 +123,12 @@ public sealed class TheFeedService
         await EnsureRunningAsync(ct).ConfigureAwait(false);
         using var http = Client(TimeSpan.FromSeconds(30));
 
+        // Seed every built-in default profile first (stored, not probed and
+        // not activated), so the feed is never just the chosen profile's
+        // channels; the chosen config is synced + activated last below and
+        // stays the active one.
+        await SeedDefaultProfilesAsync(http, cfg.Domain, ct).ConfigureAwait(false);
+
         var existing = TheFeedSync.FindProfile(
             await GetTextAsync(http, "api/profiles", ct).ConfigureAwait(false), cfg.Domain);
         await PostJsonAsync(http, "api/profiles",
@@ -138,6 +144,57 @@ public sealed class TheFeedService
             TheFeedSync.BuildSwitchPayload(id), ct).ConfigureAwait(false);
         Log.Info($"Telegram (TheFeed) config for {cfg.Domain} imported and activated; probing resolvers…");
         return await GetProbeAsync(cfg.Domain, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Stores every built-in default profile (upstream public configs with
+    /// their resolver preset) in the client without probing or activating
+    /// them; <paramref name="exceptDomain"/> (the user's chosen config) is
+    /// left to the normal sync. A seeding failure never blocks the chosen
+    /// config — it is logged and the rest still seed.
+    /// </summary>
+    private async Task SeedDefaultProfilesAsync(
+        HttpClient http, string? exceptDomain, CancellationToken ct)
+    {
+        foreach (var seed in TheFeedDefaults.SeedPlan(exceptDomain))
+        {
+            try
+            {
+                Redactor.AddSecret(seed.Key);
+                var existing = TheFeedSync.FindProfile(
+                    await GetTextAsync(http, "api/profiles", ct).ConfigureAwait(false),
+                    seed.Domain);
+                await PostJsonAsync(http, "api/profiles",
+                    TheFeedSync.BuildProfilePayload(seed, existing, skipCheck: true),
+                    ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is EngineException or HttpRequestException
+                                       or TaskCanceledException)
+            {
+                Log.Warn($"Seeding default TheFeed profile {seed.Domain} failed: {ex.Message}");
+            }
+        }
+    }
+
+    /// <summary>
+    /// No user config chosen: seed all default profiles and, only when the
+    /// client has no active profile yet, activate the first default
+    /// (news) instead of leaving an empty/one-channel feed. An already
+    /// active profile is never switched away from.
+    /// </summary>
+    public async Task<TheFeedProbe> EnsureDefaultProfilesAsync(CancellationToken ct = default)
+    {
+        await EnsureRunningAsync(ct).ConfigureAwait(false);
+        using var http = Client(TimeSpan.FromSeconds(30));
+        var probe = await GetProbeAsync("", ct).ConfigureAwait(false);
+        await SeedDefaultProfilesAsync(http, exceptDomain: null, ct).ConfigureAwait(false);
+        if (probe.State == TheFeedProbeState.NotConfigured)
+        {
+            var first = TheFeedDefaults.Profiles().FirstOrDefault();
+            if (first != null)
+                return await SyncConfigAsync(first.BuildUri(), ct).ConfigureAwait(false);
+        }
+        return await GetProbeAsync("", ct).ConfigureAwait(false);
     }
 
     /// <summary>One honest status reading from the running client.</summary>

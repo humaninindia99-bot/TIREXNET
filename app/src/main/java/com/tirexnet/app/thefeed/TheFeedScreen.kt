@@ -44,10 +44,15 @@ import java.util.concurrent.Executors
  * Telegram section: Feed / Mirror / Chat / Telegram / Resolvers / Settings.
  *
  * Feed is the real TheFeed client: metadata, channels and messages are
- * fetched over DNS TXT through the imported config's own resolvers
- * (r=) and domains (domain + d=), verified against sk= when pinned,
- * cached on disk and only refetched when the metadata hash/lastMsgId
- * changed. There is no silent HTTP or t.me fallback for a config feed.
+ * fetched over DNS TXT through each config's own resolvers (r=) and
+ * domains (domain + d=), verified against sk= when pinned, cached on
+ * disk per profile and only refetched when the metadata hash/lastMsgId
+ * changed. The channel list merges every profile — the user's active
+ * config first (never replaced), then the built-in upstream default
+ * profiles with their shared resolver preset — de-duplicated by channel
+ * name, each channel labelled with and opened through its origin
+ * profile. One profile failing never drops the others. There is no
+ * silent HTTP or t.me fallback for a config feed.
  * Mirror is the separately labelled public HTTPS preview (t.me/s).
  * Chat keeps the existing end-to-end encrypted mailbox; Telegram web is
  * the official web client, labelled as such.
@@ -75,16 +80,18 @@ class TheFeedScreen(
     private var status = ""
     private var busy = false
 
-    // Feed (DNS) state
-    private var dnsClient: TheFeedDnsClient? = null
-    private var dnsClientKey = ""
+    // Feed (DNS) state — one client + cache entry per profile.
+    private val dnsClients = HashMap<String, TheFeedDnsClient>()
+    private var profileFeeds: List<TfProfileFeed> = emptyList()
+    /** Active config's metadata (chat/telegram sections read this). */
     private var metadata: TfMetadata? = null
-    private var metadataFromCacheAt = 0L
     private var feedError = ""
-    private var relayRepo = ""
-    private var profilePics: TfProfilePics? = null
+    private val relayRepoByDomain = HashMap<String, String>()
+    private val profilePicsByDomain = HashMap<String, TfProfilePics>()
     private var serverVersion = ""
     private var openInfo: TfChannelInfo? = null
+    /** Origin config of the open channel; its messages/media/send use it. */
+    private var openConfig: TheFeedConfig? = null
     private var openMessages: List<TfDisplayMessage> = emptyList()
     private var openFromCache = false
     private var pagesLoaded = 1
@@ -114,7 +121,7 @@ class TheFeedScreen(
         addView(contentBox, LinearLayout.LayoutParams(MATCH, 0, 1f))
         loadCachedMetadata()
         rebuild()
-        if (TheFeedStore.activeConfig(context) != null) refreshFeed()
+        refreshFeed()
     }
 
     private fun lp(w: Int, h: Int, top: Int = 0, bottom: Int = 0, left: Int = 0, right: Int = 0) =
@@ -173,25 +180,45 @@ class TheFeedScreen(
         onToast("کپی شد.")
     }
 
-    /** Config-bound DNS client; rebuilt when config/settings/resolvers change. */
-    private fun client(): TheFeedDnsClient? {
-        val cfg = TheFeedStore.activeConfig(context) ?: return null
+    /** Every profile in the merged feed: active config first, then defaults. */
+    private fun feedProfiles(): List<Pair<TheFeedConfig, Boolean>> =
+        TheFeedMerge.profiles(
+            TheFeedStore.activeConfig(context), TheFeedDefaultProfiles.configs()
+        )
+
+    /**
+     * DNS client bound to one config (its own r= resolvers, else the shared
+     * bank); rebuilt when config/settings/resolvers change. One per profile,
+     * so a channel is always read through its origin config.
+     */
+    private fun clientFor(cfg: TheFeedConfig): TheFeedDnsClient {
         val settings = TheFeedStore.clientSettings(context)
         val (resolvers, _) = TheFeedStore.effectiveResolvers(context, cfg)
         val key = listOf(
             cfg.domain, cfg.key.hashCode().toString(), cfg.extraDomains.joinToString(","),
             cfg.serverKey, resolvers.joinToString(","), settings.toString()
         ).joinToString("|")
-        if (dnsClient == null || dnsClientKey != key) {
-            dnsClient?.close()
-            dnsClient = TheFeedDnsClient(
+        synchronized(dnsClients) {
+            dnsClients[key]?.let { return it }
+            val created = TheFeedDnsClient(
                 cfg, resolvers, settings,
                 onStats = { stats -> TheFeedStore.setResolverStats(context, stats) },
                 log = { line -> log(line) }
             ).also { it.importStats(TheFeedStore.resolverStats(context)) }
-            dnsClientKey = key
+            dnsClients[key] = created
+            return created
         }
-        return dnsClient
+    }
+
+    /** Active config's client (resolvers/settings/admin/scanner sections). */
+    private fun client(): TheFeedDnsClient? =
+        TheFeedStore.activeConfig(context)?.let { clientFor(it) }
+
+    private fun closeClients() {
+        synchronized(dnsClients) {
+            dnsClients.values.forEach { runCatching { it.close() } }
+            dnsClients.clear()
+        }
     }
 
     // ============================================================ chrome
@@ -249,10 +276,12 @@ class TheFeedScreen(
         val titles = LinearLayout(context).apply { orientation = VERTICAL }
         titles.addView(context.tv("Telegram", 20f, Palette.text, 2))
         val cfg = TheFeedStore.activeConfig(context)
+        val mergedCount = TheFeedMerge.merge(profileFeeds).size
         val subtitle = when {
-            cfg == null -> "TheFeed • اول یک کانفیگ thefeed:// ایمپورت کن"
-            metadata != null -> "TheFeed • ${cfg.displayName} • ${metadata!!.channels.size} کانال از DNS"
-            else -> "TheFeed • ${cfg.displayName} • ${cfg.domain}"
+            mergedCount > 0 ->
+                "TheFeed • $mergedCount کانال از ${profileFeeds.count { it.metadata != null }} پروفایل (DNS)"
+            cfg != null -> "TheFeed • ${cfg.displayName} • ${cfg.domain}"
+            else -> "TheFeed • پروفایل‌های پیش‌فرض"
         }
         titles.addView(context.tv(subtitle, 11.5f, Palette.muted, 0), lp(MATCH, WRAP, 3))
         row.addView(titles, LinearLayout.LayoutParams(0, WRAP, 1f))
@@ -277,7 +306,7 @@ class TheFeedScreen(
         for ((key, label) in items) {
             row.addView(Kit.chip(context, label, section == key) {
                 section = key
-                if (key != "feed") openInfo = null
+                if (key != "feed") { openInfo = null; openConfig = null }
                 if (key != "mirror") mirrorOpen = null
                 if (key == "telegram") loadTelegramStatus()
                 rebuild()
@@ -332,132 +361,165 @@ class TheFeedScreen(
     }
 
     // ============================================================ feed (DNS)
+    /** Per-profile cache first, so the merged list shows before DNS answers. */
     private fun loadCachedMetadata() {
-        val cfg = TheFeedStore.activeConfig(context) ?: return
-        val cached = cache.getMetadata(cfg.domain) ?: return
-        metadata = cached.first
-        metadataFromCacheAt = cached.second
-        relayRepo = TheFeedStore.relayRepo(context, cfg.domain)
+        profileFeeds = feedProfiles().map { (cfg, isActive) ->
+            val cached = cache.getMetadata(cfg.domain)
+            relayRepoByDomain[cfg.domain] = TheFeedStore.relayRepo(context, cfg.domain)
+            TfProfileFeed(
+                config = cfg, isActive = isActive,
+                metadata = cached?.first, fromCacheAt = cached?.second ?: 0L
+            )
+        }
+        metadata = profileFeeds.firstOrNull { it.isActive }?.metadata
     }
 
+    /**
+     * Refresh every profile in parallel, each through its own resolvers.
+     * A failing profile keeps its cache + its own error; the rest still land.
+     */
     private fun refreshFeed() {
-        val cfg = TheFeedStore.activeConfig(context)
-        if (cfg == null) {
-            status = "کانفیگ TheFeed فعال نیست؛ از تنظیمات ایمپورت کن تا فید از DNS خوانده شود."
-            rebuild()
-            return
-        }
-        val (resolvers, fromConfig) = TheFeedStore.effectiveResolvers(context, cfg)
-        if (resolvers.isEmpty()) {
-            status = "این کانفیگ ریزالور ندارد (r= خالی) و بانک ریزالور هم خالی است؛ " +
-                "از بخش ریزالور اضافه کن. فید بدون ریزالور خوانده نمی‌شود."
-            rebuild()
-            return
-        }
+        val profiles = feedProfiles()
         runIo({
-            val dns = client() ?: throw TfDnsException("no active config")
+            val pool = Executors.newFixedThreadPool(minOf(6, profiles.size).coerceAtLeast(1))
+            try {
+                val futures = profiles.map { (cfg, isActive) ->
+                    pool.submit<TfProfileFeed> { fetchProfileFeed(cfg, isActive) }
+                }
+                profileFeeds = futures.map { it.get() }
+            } finally {
+                pool.shutdown()
+            }
+            metadata = profileFeeds.firstOrNull { it.isActive }?.metadata
+            feedError = profileFeeds.firstOrNull { it.error.isNotBlank() }?.error ?: ""
+        }) {
+            val merged = TheFeedMerge.merge(profileFeeds)
+            val total = TheFeedMerge.totalChannels(profileFeeds)
+            val ok = profileFeeds.count { it.metadata != null && it.error.isBlank() }
+            val failed = profileFeeds.filter { it.error.isNotBlank() }
+            status = buildString {
+                append("فید از DNS خوانده شد: ${merged.size} کانال یکتا")
+                if (total != merged.size) append(" (از $total کانال همه پروفایل‌ها)")
+                append(" • $ok از ${profileFeeds.size} پروفایل سالم")
+                for (feed in profileFeeds) {
+                    append("\n${feed.config.displayName}: ")
+                    append(
+                        when {
+                            feed.error.isNotBlank() && feed.metadata != null ->
+                                "${feed.channelCount} کانال از کش (خطا: ${feed.error})"
+                            feed.error.isNotBlank() -> "خوانده نشد (${feed.error})"
+                            else -> "${feed.channelCount} کانال"
+                        }
+                    )
+                }
+                if (failed.isNotEmpty() && merged.isEmpty()) {
+                    append("\nریزالورها را در بخش ریزالور تست کن.")
+                }
+            }
+        }
+    }
+
+    /** One profile's metadata + titles + pics, isolated from the others. */
+    private fun fetchProfileFeed(cfg: TheFeedConfig, isActive: Boolean): TfProfileFeed {
+        val cached = cache.getMetadata(cfg.domain)
+        return try {
+            val dns = clientFor(cfg)
             val meta = dns.fetchMetadata()
             val titles = dns.fetchTitles()
             val withTitles = meta.copy(channels = meta.channels.map { ch ->
                 ch.copy(displayName = titles[ch.name] ?: ch.displayName)
             })
-            metadata = withTitles
-            metadataFromCacheAt = 0
-            feedError = ""
             cache.putMetadata(cfg.domain, withTitles, titles)
-            relayRepo = dns.fetchRelayRepo()
-            if (relayRepo.isNotBlank()) TheFeedStore.setRelayRepo(context, cfg.domain, relayRepo)
-            profilePics = dns.fetchProfilePics()
-            serverVersion = dns.fetchVersion()
-            log("metadata ok: ${withTitles.channels.size} channels via ${resolvers.size} resolvers")
-        }) { error ->
-            status = when {
-                error == null -> {
-                    val meta = metadata!!
-                    "فید از DNS خوانده شد: ${meta.channels.size} کانال • دامنه ${cfg.domain}" +
-                        (if (cfg.extraDomains.isNotEmpty())
-                            " + ${cfg.extraDomains.joinToString(", ")}" else "") +
-                        " • ریزالورها از " + (if (fromConfig) "خود کانفیگ (r=)" else "بانک مشترک") +
-                        (if (client()?.pinned == true) " • امضای سرور (sk) بررسی شد" else "") +
-                        (if (meta.nextFetch > 0)
-                            " • تازه‌سازی بعدی سرور: ${TheFeedMessages.formatTimestamp(meta.nextFetch)}"
-                        else "")
-                }
-                metadata != null ->
-                    "خواندن فید از DNS ناموفق بود ($error). فهرست کش‌شده نشان داده می‌شود؛ " +
-                        "بدون ریزالور سالم داده تازه‌ای نمی‌آید."
-                else ->
-                    "فید از DNS خوانده نشد: $error — ریزالورهای کانفیگ را در بخش ریزالور تست کن."
+            val repo = dns.fetchRelayRepo()
+            if (repo.isNotBlank()) {
+                relayRepoByDomain[cfg.domain] = repo
+                TheFeedStore.setRelayRepo(context, cfg.domain, repo)
             }
-            if (error != null) feedError = error
+            dns.fetchProfilePics()?.let { profilePicsByDomain[cfg.domain] = it }
+            if (isActive) serverVersion = dns.fetchVersion()
+            log("metadata ok: ${cfg.domain} ${withTitles.channels.size} channels")
+            TfProfileFeed(cfg, isActive, metadata = withTitles)
+        } catch (e: Throwable) {
+            log("metadata failed: ${cfg.domain}: ${e.javaClass.simpleName}: ${e.message}")
+            TfProfileFeed(
+                cfg, isActive,
+                metadata = cached?.first,
+                error = friendlyError(e),
+                fromCacheAt = cached?.second ?: 0L
+            )
         }
     }
 
     private fun buildFeed(body: LinearLayout) {
-        val cfg = TheFeedStore.activeConfig(context)
-        if (cfg == null) {
-            val inner = card(body, "فید TheFeed", Icon.FEED,
-                "کانال‌ها از سرور TheFeed و فقط از مسیر DNS خوانده می‌شوند")
-            inner.addView(Kit.stateView(
-                context, Kit.StateKind.EMPTY, "کانفیگی فعال نیست",
-                "یک کانفیگ thefeed:// ایمپورت کن (تنظیمات یا افزودن پروفایل)؛ " +
-                    "دامنه، کلید و ریزالورهای همان کانفیگ استفاده می‌شوند."
-            ), lp(MATCH, WRAP, 10))
-            inner.addView(Kit.primaryButton(context, "رفتن به تنظیمات و ایمپورت") {
-                section = "settings"; rebuild()
-            }, lp(MATCH, WRAP, 12))
-            buildSavedNotes(body)
-            return
-        }
-        val meta = metadata
+        val merged = TheFeedMerge.merge(profileFeeds)
+        val total = TheFeedMerge.totalChannels(profileFeeds)
         val inner = card(
             body, "کانال‌های فید", Icon.FEED,
-            "DNS TXT • ${cfg.domain}" +
-                (if (cfg.extraDomains.isNotEmpty()) " + ${cfg.extraDomains.size} دامنه اضافه" else "") +
-                (if (metadataFromCacheAt > 0)
-                    " • کش ${TheFeedMessages.formatTimestamp(metadataFromCacheAt)}" else "")
+            "DNS TXT • ${merged.size} کانال یکتا از ${profileFeeds.size} پروفایل" +
+                (if (total != merged.size) " ($total با تکراری‌ها)" else "")
         )
-        if (meta == null) {
-            inner.addView(Kit.stateView(
-                context, Kit.StateKind.EMPTY, "هنوز متادیتا نیامده",
-                if (feedError.isNotBlank()) feedError
-                else "دکمه تازه‌سازی را بزن تا کانال‌ها از DNS خوانده شوند."
-            ), lp(MATCH, WRAP, 10))
-        } else {
+        // Per-profile status: channel count, cache age or its own error.
+        for (feed in profileFeeds) {
+            val line = buildString {
+                append(feed.config.displayName)
+                if (feed.isActive) append(" (کانفیگ فعال شما)")
+                append(" • ${feed.config.domain} • ")
+                append(
+                    when {
+                        feed.metadata == null && feed.error.isBlank() -> "در حال خواندن از DNS…"
+                        feed.metadata == null -> "خوانده نشد: ${feed.error}"
+                        feed.error.isNotBlank() ->
+                            "${feed.channelCount} کانال از کش • خطای تازه‌سازی: ${feed.error}"
+                        else -> "${feed.channelCount} کانال"
+                    }
+                )
+                if (feed.fromCacheAt > 0 && feed.metadata != null) {
+                    append(" • کش ${TheFeedMessages.formatTimestamp(feed.fromCacheAt)}")
+                }
+            }
+            inner.addView(context.tv(line, 11.5f, Palette.dim, 0), lp(MATCH, WRAP, 6))
+        }
+        val activeMeta = metadata
+        if (activeMeta != null) {
             val flags = ArrayList<String>()
-            if (meta.telegramLoggedIn) flags.add("سرور به تلگرام وصل است")
-            if (meta.chatAvailable) flags.add("چت روی سرور فعال است")
-            if (meta.mtprotoAvailable) flags.add("تلگرام روی DNS فعال است")
+            if (activeMeta.telegramLoggedIn) flags.add("سرور کانفیگ فعال به تلگرام وصل است")
+            if (activeMeta.chatAvailable) flags.add("چت روی سرور فعال است")
+            if (activeMeta.mtprotoAvailable) flags.add("تلگرام روی DNS فعال است")
             if (serverVersion.isNotBlank()) flags.add("نسخه سرور $serverVersion")
             if (flags.isNotEmpty()) {
                 inner.addView(context.tv(flags.joinToString(" • "), 11.5f, Palette.dim, 0),
                     lp(MATCH, WRAP, 8))
             }
-            if (meta.channels.isEmpty()) {
-                inner.addView(Kit.stateView(
-                    context, Kit.StateKind.EMPTY, "سرور کانالی ندارد",
-                    "متادیتا آمد ولی فهرست کانال خالی است."
-                ), lp(MATCH, WRAP, 10))
-            }
-            for (ch in meta.channels) inner.addView(feedChannelRow(cfg, ch), lp(MATCH, WRAP, 10))
         }
-        inner.addView(Kit.primaryButton(context, "تازه‌سازی فید از DNS") { refreshFeed() },
+        if (merged.isEmpty()) {
+            inner.addView(Kit.stateView(
+                context, Kit.StateKind.EMPTY, "هنوز کانالی نیامده",
+                if (feedError.isNotBlank()) feedError
+                else "دکمه تازه‌سازی را بزن تا کانال‌های همه پروفایل‌ها از DNS خوانده شوند."
+            ), lp(MATCH, WRAP, 10))
+        }
+        for (item in merged) inner.addView(feedChannelRow(item), lp(MATCH, WRAP, 10))
+        inner.addView(Kit.primaryButton(context, "تازه‌سازی همه پروفایل‌ها از DNS") { refreshFeed() },
             lp(MATCH, WRAP, 14))
-        inner.addView(Kit.ghostButton(context, "تست ریزالورهای این کانفیگ") {
-            section = "resolvers"; rebuild(); probeResolvers()
-        }, lp(MATCH, WRAP, 10))
+        if (TheFeedStore.activeConfig(context) != null) {
+            inner.addView(Kit.ghostButton(context, "تست ریزالورهای کانفیگ فعال") {
+                section = "resolvers"; rebuild(); probeResolvers()
+            }, lp(MATCH, WRAP, 10))
+        }
         buildSavedNotes(body)
         buildLog(body)
     }
 
-    private fun feedChannelRow(cfg: TheFeedConfig, ch: TfChannelInfo): View {
+    private fun feedChannelRow(item: TfMergedChannel): View {
+        val cfg = item.config
+        val ch = item.info
         val row = LinearLayout(context).apply {
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
             setPadding(context.dpi(12), context.dpi(9), context.dpi(12), context.dpi(9))
             background = Palette.glass(context, 16f)
             isClickable = true; isFocusable = true
             contentDescription = ch.title
-            setOnClickListener { openFeedChannel(ch) }
+            setOnClickListener { openFeedChannel(item) }
             pressable(0.98f)
         }
         val avatar = FrameLayout(context).apply {
@@ -487,6 +549,10 @@ class TheFeedScreen(
                 (if (ch.lastMsgId > 0) " • آخرین پیام #${ch.lastMsgId}" else ""),
             11.5f, Palette.muted, 0
         ).apply { maxLines = 1 }, lp(MATCH, WRAP, 3))
+        texts.addView(context.tv(
+            "از پروفایل ${item.originLabel}" + (if (item.isActive) " (فعال شما)" else ""),
+            11f, Palette.dim, 0
+        ).apply { maxLines = 1 }, lp(MATCH, WRAP, 2))
         row.addView(texts, LinearLayout.LayoutParams(0, WRAP, 1f))
         if (isNew) {
             row.addView(Kit.pill(context, "جدید", Palette.mint), lp(WRAP, WRAP, right = 8))
@@ -497,7 +563,8 @@ class TheFeedScreen(
     }
 
     private fun loadAvatar(cfg: TheFeedConfig, ch: TfChannelInfo, target: ImageView) {
-        val entry = profilePics?.entries?.firstOrNull { it.username == ch.name } ?: return
+        val entry = profilePicsByDomain[cfg.domain]?.entries
+            ?.firstOrNull { it.username == ch.name } ?: return
         val key = "avatar:${cfg.domain}:${ch.name}"
         mediaBitmaps[key]?.let { target.setImageBitmap(it); return }
         if (entry.size > 300_000) return
@@ -507,7 +574,7 @@ class TheFeedScreen(
                     "[IMAGE]", entry.size, listOf(entry.dnsChannel > 0, false),
                     entry.dnsChannel, entry.dnsBlocks, entry.crc32, ""
                 )
-                cache.getMedia(cfg.domain, meta) ?: client()?.fetchMediaDns(meta)?.also {
+                cache.getMedia(cfg.domain, meta) ?: clientFor(cfg).fetchMediaDns(meta).also {
                     cache.putMedia(cfg.domain, meta, it,
                         TheFeedStore.clientSettings(context).cacheCapMb)
                 }
@@ -520,9 +587,12 @@ class TheFeedScreen(
         }
     }
 
-    private fun openFeedChannel(info: TfChannelInfo) {
-        val cfg = TheFeedStore.activeConfig(context) ?: return
+    /** Open through the channel's origin config, never the active one. */
+    private fun openFeedChannel(item: TfMergedChannel) {
+        val cfg = item.config
+        val info = item.info
         openInfo = info
+        openConfig = cfg
         pagesLoaded = 1
         searchQuery = ""
         mediaOnly = false
@@ -533,12 +603,12 @@ class TheFeedScreen(
             openFromCache = true
             TheFeedStore.setLastSeenMsgId(context, cfg.domain, info.name, info.lastMsgId)
             status = "پیام‌های ${info.title} از کش خوانده شد (بدون کوئری DNS؛ " +
-                "هش و آخرین پیام با متادیتا یکی است)."
+                "هش و آخرین پیام با متادیتای ${cfg.displayName} یکی است)."
             rebuild()
             return
         }
         runIo({
-            val dns = client() ?: throw TfDnsException("no active config")
+            val dns = clientFor(cfg)
             val fresh = dns.fetchChannelMessages(info)
             val merged = cache.putChannel(cfg.domain, info, fresh)
             openMessages = TheFeedMessages.toDisplay(merged)
@@ -553,33 +623,37 @@ class TheFeedScreen(
                     "دریافت تازه ناموفق بود ($error)؛ نسخه کش‌شده نشان داده می‌شود."
                 } else {
                     openInfo = null
+                    openConfig = null
                     "پیام‌های کانال از DNS خوانده نشد: $error"
                 }
             } else {
-                "${openMessages.size} پیام ${info.title} از DNS دانلود و کش شد."
+                "${openMessages.size} پیام ${info.title} از DNS پروفایل ${cfg.displayName} دانلود و کش شد."
             }
         }
     }
 
+    /** Refresh only the open channel's origin profile. */
     private fun refreshOpenChannel() {
         val info = openInfo ?: return
-        val cfg = TheFeedStore.activeConfig(context) ?: return
+        val cfg = openConfig ?: return
+        val isActive = TheFeedStore.activeConfig(context)?.domain == cfg.domain
         runIo({
-            val dns = client() ?: throw TfDnsException("no active config")
-            val meta = dns.fetchMetadata()
-            val titles = dns.fetchTitles()
-            val withTitles = meta.copy(channels = meta.channels.map { ch ->
-                ch.copy(displayName = titles[ch.name] ?: ch.displayName)
-            })
-            metadata = withTitles
-            cache.putMetadata(cfg.domain, withTitles, titles)
-            val freshInfo = withTitles.channels.firstOrNull { it.name == info.name } ?: info
+            val feed = fetchProfileFeed(cfg, isActive)
+            profileFeeds = profileFeeds.map {
+                if (it.config.domain == cfg.domain && it.config.key == cfg.key) feed else it
+            }
+            if (isActive) metadata = feed.metadata
+            if (feed.error.isNotBlank() && feed.metadata == null) {
+                throw TfDnsException(feed.error)
+            }
+            val freshInfo = feed.metadata?.channels
+                ?.firstOrNull { it.name == info.name } ?: info
             openInfo = freshInfo
             if (cache.isCurrent(cfg.domain, freshInfo) != null) {
                 openFromCache = true
                 return@runIo
             }
-            val fresh = dns.fetchChannelMessages(freshInfo)
+            val fresh = clientFor(cfg).fetchChannelMessages(freshInfo)
             val merged = cache.putChannel(cfg.domain, freshInfo, fresh)
             openMessages = TheFeedMessages.toDisplay(merged)
             openFromCache = false
@@ -625,12 +699,13 @@ class TheFeedScreen(
             orientation = HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
         }
         headRow.addView(Kit.ghostButton(context, "بازگشت") {
-            openInfo = null; rebuild()
+            openInfo = null; openConfig = null; rebuild()
         }, lp(WRAP, WRAP, right = 10))
         val titles = LinearLayout(context).apply { orientation = VERTICAL }
         titles.addView(context.tv(info.title, 16f, Palette.text, 2).apply { maxLines = 1 })
         titles.addView(context.tv(
             "@${info.name} • ${openMessages.size} پیام" +
+                (openConfig?.let { " • پروفایل ${it.displayName} (${it.domain})" } ?: "") +
                 (if (openFromCache) " • از کش" else " • تازه از DNS"),
             11.5f, Palette.muted, 0
         ).apply { maxLines = 1 }, lp(MATCH, WRAP, 2))
@@ -700,8 +775,10 @@ class TheFeedScreen(
             root.addView(Kit.primaryButton(context, "ارسال از مسیر DNS") {
                 val text = sendInput.text.toString().trim()
                 if (text.isBlank()) return@primaryButton
+                val origin = openConfig
                 runIo({
-                    val dns = client() ?: throw TfDnsException("no active config")
+                    val dns = origin?.let { clientFor(it) }
+                        ?: throw TfDnsException("no origin config")
                     dns.sendMessage(info.index, text)
                 }) { error ->
                     status = if (error != null) "ارسال نشد: $error"
@@ -781,10 +858,10 @@ class TheFeedScreen(
     }
 
     private fun mediaKey(meta: TfMediaMeta): String =
-        "${TheFeedStore.activeConfig(context)?.domain}:${meta.size}:${meta.crc32}"
+        "${openConfig?.domain}:${meta.size}:${meta.crc32}"
 
     private fun mediaRow(msg: TfDisplayMessage, meta: TfMediaMeta): View {
-        val cfg = TheFeedStore.activeConfig(context)
+        val cfg = openConfig
         val key = mediaKey(meta)
         val bitmap = mediaBitmaps[key]
         val isImage = meta.tag == "[IMAGE]" || meta.tag == "[STICKER]" || meta.tag == "[GIF]"
@@ -862,7 +939,8 @@ class TheFeedScreen(
             var bytes: ByteArray? = cache.getMedia(cfg.domain, meta)
             if (bytes == null) {
                 try {
-                    val dns = client() ?: throw TfDnsException("no active config")
+                    val dns = clientFor(cfg)
+                    val relayRepo = relayRepoByDomain[cfg.domain].orEmpty()
                     bytes = when {
                         meta.hasRelay(0) && settings.mediaDnsRelay ->
                             dns.fetchMediaDns(meta) { done, total ->
@@ -1407,7 +1485,7 @@ class TheFeedScreen(
         }, lp(MATCH, WRAP, 12))
         inner.addView(Kit.ghostButton(context, "پاک کردن آمار امتیازها") {
             TheFeedStore.clearResolverStats(context)
-            dnsClient = null
+            closeClients()
             status = "آمار ریزالورها پاک شد."
             rebuild()
         }, lp(MATCH, WRAP, 10))
@@ -1601,6 +1679,7 @@ class TheFeedScreen(
         cacheBox.addView(Kit.ghostButton(context, "پاک کردن کش فید و رسانه") {
             io.execute { cache.clear() }
             metadata = null
+            profileFeeds = feedProfiles().map { (c, a) -> TfProfileFeed(c, a) }
             status = "کش پاک شد؛ فید بعدی از DNS خوانده می‌شود."
             rebuild()
         }, lp(MATCH, WRAP, 10))
@@ -1626,6 +1705,14 @@ class TheFeedScreen(
                 refreshFeed()
             }, lp(MATCH, WRAP, 10))
         }
+        cfgBox.addView(context.tv(
+            "پروفایل‌های پیش‌فرض TheFeed (همیشه با کانفیگ فعال شما ادغام می‌شوند، " +
+                "جایگزینش نمی‌شوند):\n" +
+                TheFeedDefaultProfiles.configs().joinToString("\n") {
+                    "• ${it.displayName} — ${it.domain}"
+                },
+            12.5f, Palette.muted, 0
+        ).apply { setLineSpacing(0f, 1.3f) }, lp(MATCH, WRAP, 12))
         val importInput = input("thefeed://…", multiline = true)
         cfgBox.addView(importInput, lp(MATCH, WRAP, 12))
         cfgBox.addView(Kit.primaryButton(context, "ایمپورت و اتصال") {
@@ -1640,7 +1727,7 @@ class TheFeedScreen(
             metadata = null
             loadCachedMetadata()
             section = "feed"
-            status = "کانفیگ ${parsed.displayName} فعال شد؛ فید از DNS خوانده می‌شود."
+            status = "کانفیگ ${parsed.displayName} فعال شد؛ فید همه پروفایل‌ها از DNS خوانده می‌شود."
             refreshFeed()
         }, lp(MATCH, WRAP, 10))
 
@@ -1671,6 +1758,7 @@ class TheFeedScreen(
             TheFeedStore.setActiveConfig(context, raw)
             onImportConfig(raw)
             metadata = null
+            loadCachedMetadata()
             section = "feed"
             refreshFeed()
         }, lp(MATCH, WRAP, 10))
