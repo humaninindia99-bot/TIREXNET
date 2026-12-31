@@ -55,8 +55,7 @@ object TirexNetShare {
         MANUAL,
         IMPORTED_TIREXNET,
         LOCAL_DUPLICATE,
-        /** Legacy origin from old "Protected Share" imports. Kept so stored
-         *  profiles still decode; it no longer restricts anything. */
+        /** Imported from a Protected share: recipient cannot view/edit/copy/re-share. */
         PROTECTED_IMPORT,
         UNKNOWN
     }
@@ -72,7 +71,7 @@ object TirexNetShare {
         val customSettings: Map<String, String> = emptyMap(),
         val country: String = "",
         val createdAt: Long = System.currentTimeMillis(),
-        /** Legacy metadata from old shares; ignored (no lock concept). */
+        /** Sender enabled Protected share: recipient copy is locked (no view/edit). */
         val protectedProfile: Boolean = false
     )
 
@@ -92,8 +91,8 @@ object TirexNetShare {
         if (panelId.isNotBlank()) return false
         return when (origin) {
             ProfileOrigin.PANEL -> false
-            // No lock concept: formerly protected imports share like any local profile.
-            ProfileOrigin.PROTECTED_IMPORT -> true
+            // A protected-share copy cannot be re-shared by the recipient.
+            ProfileOrigin.PROTECTED_IMPORT -> false
             // Legacy local profiles (no recorded origin) are the user's own: they are not panel-linked
             // (panelId is blank, checked above), so sharing them is allowed.
             ProfileOrigin.UNKNOWN -> true
@@ -123,8 +122,8 @@ object TirexNetShare {
             .put("selDns", selectedResolver)
             .put("custom", JSONObject(customSettings))
             .put("country", country.take(40))
-            // Never create a locked share again (parameter kept for API compat).
-            .put("prot", false)
+            // Only locked when the sender explicitly enabled Protected share.
+            .put("prot", protectedProfile)
             .put("ts", System.currentTimeMillis())
         val plain = gzip(json.toString().toByteArray(StandardCharsets.UTF_8))
         val iv = ByteArray(IV_BYTES).also { SecureRandom().nextBytes(it) }

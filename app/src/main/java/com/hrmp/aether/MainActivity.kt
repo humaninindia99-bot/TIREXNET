@@ -2388,28 +2388,39 @@ private fun savePanelSession(
         }
         val settings = ProfileSettingsStore(this).get(item.raw)
         val origin = settings.origin
-        // No lock concept: every local profile gets the full menu.
+        val isProtected = origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT
         val canShare = TirexNetShare.canShare(origin, item.local, item.panelId)
         val sheet = Kit.Sheet(
             this, item.name,
-            "${engineName(item.engine)} • Local profile",
+            if (isProtected) "${engineName(item.engine)} • Protected profile" else "${engineName(item.engine)} • Local profile",
             flagBox(44, 14f, item.country, Palette.cyan)
         )
-        sheet.action(Icon.EDIT, "Edit profile", "Change name, fields and DNS resolvers") { editServerDialog(item) }
-        if (item.engine == ConfigEngine.SLIPNET) sheet.action(Icon.INFO, "Profile details", "All decoded fields, nothing locked") { showSlipNetDetails(item) }
-        sheet.action(Icon.COPY, "Duplicate profile", "Create an independent local copy") { duplicateServerProfile(item) }
-        if (canShare) sheet.action(Icon.GLOBE, "Share (TIREXNET)", "Send this profile to another TIREXNET user") { chooseShareMode(item) }
-        if (item.engine == ConfigEngine.XRAY) sheet.action(Icon.SHIELD, "Change TLS serverName", "Set the SNI used for the TLS handshake") { showSniDialog(item) }
+        if (isProtected) {
+            // Sender locked this copy: no view/edit/duplicate/share, only use + delete.
+            sheet.content(Kit.noteCard(this, "Protected profile: the sender locked this config, so it cannot be viewed, edited, copied or re-shared. You can connect, disconnect and delete it."))
+        } else {
+            sheet.action(Icon.EDIT, "Edit profile", "Change name, fields and DNS resolvers") { editServerDialog(item) }
+            if (item.engine == ConfigEngine.SLIPNET) sheet.action(Icon.INFO, "Profile details", "All decoded fields") { showSlipNetDetails(item) }
+            sheet.action(Icon.COPY, "Duplicate profile", "Create an independent local copy") { duplicateServerProfile(item) }
+            if (canShare) sheet.action(Icon.GLOBE, "Share (TIREXNET)", "Send this profile — normal or protected") { chooseShareMode(item) }
+            if (item.engine == ConfigEngine.XRAY) sheet.action(Icon.SHIELD, "Change TLS serverName", "Set the SNI used for the TLS handshake") { showSniDialog(item) }
+        }
         sheet.action(Icon.TRASH, "Remove profile", "Delete this profile from your device", danger = true) { removeServerProfile(item) }
         sheet.show()
     }
 
     private fun chooseShareMode(item: ServerItem) {
-        // No lock concept: one share mode, recipient can edit/duplicate/re-share.
-        shareTirexNetProfile(item)
+        val sheet = Kit.Sheet(this, "Share profile", item.name)
+        sheet.action(Icon.GLOBE, "Normal share — protection OFF", "Recipient can view, edit, duplicate and re-share") {
+            shareTirexNetProfile(item, protectedShare = false)
+        }
+        sheet.action(Icon.SHIELD, "Protected share — protection ON", "Recipient cannot view or edit the config; only connect / disconnect / delete") {
+            shareTirexNetProfile(item, protectedShare = true)
+        }
+        sheet.show()
     }
 
-    private fun shareTirexNetProfile(item: ServerItem) {
+    private fun shareTirexNetProfile(item: ServerItem, protectedShare: Boolean) {
         val store = ProfileSettingsStore(this)
         val settings = store.get(item.raw)
         if (!TirexNetShare.canShare(settings.origin, item.local, item.panelId)) {
@@ -2427,9 +2438,9 @@ private fun savePanelSession(
                 selectedResolver = settings.selectedResolver,
                 customSettings = settings.customSettings,
                 country = item.country,
-                protectedProfile = false
+                protectedProfile = protectedShare
             )
-            showShareSheet(item.name, result.uri)
+            showShareSheet(item.name, result.uri, protectedShare)
         } catch (e: TirexNetShare.ShareError.TooLarge) {
             toast(e.message ?: "URI too large for QR")
         } catch (e: Exception) {
@@ -2437,9 +2448,12 @@ private fun savePanelSession(
         }
     }
 
-    private fun showShareSheet(title: String, uri: String) {
-        val sheet = Kit.Sheet(this, title, "Encrypted TIREXNET share")
-        sheet.content(Kit.noteCard(this, "Sensitive fields are encrypted. Casual readers cannot see host/port/credentials."))
+    private fun showShareSheet(title: String, uri: String, protectedShare: Boolean) {
+        val sheet = Kit.Sheet(this, title, if (protectedShare) "Protected share — ON" else "Normal share — protection OFF")
+        sheet.content(Kit.noteCard(this, if (protectedShare)
+            "PROTECTED: the recipient cannot view or edit this config, copy it or re-share it. The link and its QR code carry the same protection."
+        else
+            "Sensitive fields are encrypted. The recipient can view, edit, duplicate and re-share this profile."))
         val preview = EditText(this).apply {
             setText(uri)
             textSize = 10f
@@ -2465,12 +2479,12 @@ private fun savePanelSession(
             }
             startActivity(Intent.createChooser(intent, "Share profile"))
         }
-        sheet.action(Icon.FILE, "QR", "Show it as a QR code through a QR app") { showShareQrDialog(uri) }
+        sheet.action(Icon.FILE, "QR", if (protectedShare) "Protected QR code" else "Show it as a QR code") { showShareQrDialog(uri, protectedShare) }
         sheet.show()
     }
 
     /** On-device QR (zxing core is already a dependency). No external QR app needed. */
-    private fun showShareQrDialog(uri: String) {
+    private fun showShareQrDialog(uri: String, protectedShare: Boolean = false) {
         if (uri.length > TirexNetShare.QR_MAX_CHARS) {
             toast("This profile is too large for a reliable QR code. Use Copy or Android Share instead.")
             return
@@ -2502,12 +2516,19 @@ private fun savePanelSession(
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(20), dpi(8), dpi(20), dpi(4)) }
         val side = minOf(resources.displayMetrics.widthPixels - dpi(80), dpi(320))
         box.addView(frame, lp(side, side, 6).apply { gravity = Gravity.CENTER_HORIZONTAL })
-        box.addView(Kit.noteCard(this, "Scan this with a camera or QR scanner on a phone that has TIREXNET installed."), lp(MATCH, WRAP, 14))
-        dialogBuilder().setTitle("Share QR").setView(box).setPositiveButton("Close", null).show()
+        box.addView(Kit.noteCard(this, if (protectedShare)
+            "Protected share — ON: whoever scans this can use the profile but cannot view or edit its config."
+        else
+            "Normal share — protection OFF. Scan this with a camera or QR scanner on a phone that has TIREXNET installed."), lp(MATCH, WRAP, 14))
+        dialogBuilder().setTitle(if (protectedShare) "Protected share QR" else "Share QR").setView(box).setPositiveButton("Close", null).show()
     }
 
 
     private fun editServerDialog(item: ServerItem) {
+        if (ProfileSettingsStore(this).get(item.raw).origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT) {
+            toast("Protected profile: the sender locked this config; it cannot be viewed or edited.")
+            return
+        }
         if (!item.local) {
             toast("Subscription profiles cannot be edited. Import or duplicate one as a local profile first.")
             return
@@ -2778,6 +2799,10 @@ private fun savePanelSession(
     }.getOrNull()
 
     private fun duplicateServerProfile(item: ServerItem) {
+        if (ProfileSettingsStore(this).get(item.raw).origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT) {
+            toast("Protected profile: the sender locked this config; it cannot be viewed or edited.")
+            return
+        }
         val newName = (item.name + " (copy)").take(80)
         val copiedRaw = runCatching {
             when (item.engine) {
@@ -4272,8 +4297,10 @@ private fun buildLogin(): View {
                     fromTirex.dnsResolvers,
                     fromTirex.selectedResolver,
                     fromTirex.customSettings,
-                    // No lock concept: old protected shares import as normal profiles.
-                    TirexNetShare.ProfileOrigin.IMPORTED_TIREXNET
+                    // Only the sender's Protected-share choice locks this copy;
+                    // configs the user imports themselves stay fully editable.
+                    if (fromTirex.protectedProfile) TirexNetShare.ProfileOrigin.PROTECTED_IMPORT
+                    else TirexNetShare.ProfileOrigin.IMPORTED_TIREXNET
                 )
             } else {
                 // Mark pasted imports when origin still unknown
@@ -4293,8 +4320,7 @@ private fun buildLogin(): View {
                 custom["slip.locked"] = "0"
                 store.save(
                     c.trim(), cur.dnsResolvers, cur.selectedResolver, custom,
-                    if (cur.origin == TirexNetShare.ProfileOrigin.UNKNOWN ||
-                        cur.origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT)
+                    if (cur.origin == TirexNetShare.ProfileOrigin.UNKNOWN)
                         TirexNetShare.ProfileOrigin.PASTED else cur.origin
                 )
             }
@@ -4322,6 +4348,10 @@ private fun buildLogin(): View {
     private fun slipRestrictionBlock(item: ServerItem?): String? = null
 
     private fun showSlipNetDetails(item: ServerItem) {
+        if (ProfileSettingsStore(this).get(item.raw).origin == TirexNetShare.ProfileOrigin.PROTECTED_IMPORT) {
+            toast("Protected profile: the sender locked this config; it cannot be viewed or edited.")
+            return
+        }
         toast("Reading profile…")
         slipNetScope.launch {
             val result = try {
