@@ -578,16 +578,21 @@ tasks.register('ensureNativeEnginesAllAbis') {
                         'go', 'build', '-trimpath', '-buildmode=pie',
                         '-ldflags=-s -w', '-o', out.absolutePath, pkg
                     ).directory(srcDir).redirectErrorStream(true)
-                    pb.environment().putAll([
-                        GOARCH: abiGoarch[abi], GOARM: '7'
-                    ] + extraEnv)
-                    def proc = pb.start()
-                    def log = proc.inputStream.getText('UTF-8')
-                    if (proc.waitFor() == 0 && out.isFile() && out.length() > 0) {
-                        built = true
-                        println "engine built: ${abi}/${eng.lib} via ${extraEnv}"
-                    } else {
-                        println "engine build attempt failed (${abi}/${eng.lib}, ${extraEnv}):\n${log.take(2000)}"
+                    // ProcessBuilder env values must be plain Strings, not GStrings.
+                    def env = [GOARCH: abiGoarch[abi].toString(), GOARM: '7']
+                    extraEnv.each { k, v -> env[k.toString()] = v.toString() }
+                    pb.environment().putAll(env)
+                    try {
+                        def proc = pb.start()
+                        def log = proc.inputStream.getText('UTF-8')
+                        if (proc.waitFor() == 0 && out.isFile() && out.length() > 0) {
+                            built = true
+                            println "engine built: ${abi}/${eng.lib} via ${env}"
+                        } else {
+                            println "engine build attempt failed (${abi}/${eng.lib}, ${env}):\n${log.take(2000)}"
+                        }
+                    } catch (Throwable t) {
+                        println "engine build attempt error (${abi}/${eng.lib}): ${t}"
                     }
                 }
                 if (!built && eng.lib == 'libcottendns.so') {
@@ -654,7 +659,7 @@ tasks.register('ensureNativeEnginesAllAbis') {
                     'build', '--release', '--lib'
                 ).directory(mhrvSrc).redirectErrorStream(true)
                 pb.environment().put('ANDROID_NDK_HOME',
-                    "${androidHome}/ndk/27.2.12479018")
+                    "${androidHome}/ndk/27.2.12479018".toString())
                 def proc = pb.start()
                 def log = proc.inputStream.getText('UTF-8')
                 println "cargo-ndk ${abi} exit=${proc.waitFor()}"
