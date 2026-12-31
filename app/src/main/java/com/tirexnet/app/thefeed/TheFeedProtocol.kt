@@ -897,7 +897,8 @@ object Ed25519Verify {
     private val D: BigInteger = BigInteger(
         "37095705934669439343138083508754565189542113879843219016388785533085940283555"
     )
-    private val I: BigInteger = BigInteger.TWO.modPow(
+    // BigInteger.TWO does not exist on older Android runtimes (e.g. Galaxy M10).
+    private val I: BigInteger = BigInteger.valueOf(2).modPow(
         P.subtract(BigInteger.ONE).divide(BigInteger.valueOf(4)), P
     )
     private val BX = BigInteger(

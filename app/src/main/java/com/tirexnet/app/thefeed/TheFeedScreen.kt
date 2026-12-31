@@ -130,12 +130,35 @@ class TheFeedScreen(
         }
     }
 
+    /** Never show raw Java/Android exception text to the user. */
+    private fun friendlyError(e: Throwable): String {
+        val raw = (e.message ?: "").lowercase()
+        return when {
+            e is NoSuchFieldError || e is NoSuchMethodError || e is NoClassDefFoundError ->
+                "این نسخه با گوشی شما سازگار نبود؛ برنامه را به آخرین نسخه به‌روز کنید."
+            "no active config" in raw -> "کانفیگ TheFeed فعال نیست؛ از تنظیمات ایمپورت کنید."
+            "no active resolvers" in raw || "no resolver" in raw ->
+                "ریزالور سالمی در دسترس نیست؛ ریزالورهای کانفیگ را در بخش ریزالور تست کنید."
+            "timed out" in raw || "timeout" in raw ->
+                "پاسخ ریزالورها دیر رسید؛ اینترنت را بررسی و دوباره تازه‌سازی کنید."
+            "did not decrypt" in raw || "signature" in raw || "hash mismatch" in raw ->
+                "پاسخ سرور معتبر نبود؛ کانفیگ و کلید آن را بررسی کنید."
+            "no txt record" in raw || "dns error" in raw ->
+                "ریزالورها پاسخ معتبر ندادند؛ ریزالورهای کانفیگ را در بخش ریزالور تست کنید."
+            e.message?.any { it in '\u0600'..'\u06FF' } == true -> e.message!!
+            else -> "اتصال به فید ناموفق بود؛ ریزالورهای کانفیگ را تست و دوباره تلاش کنید."
+        }
+    }
+
     private fun runIo(work: () -> Unit, done: (String?) -> Unit) {
         busy = true
         rebuild()
         io.execute {
             var error: String? = null
-            try { work() } catch (e: Throwable) { error = e.message ?: e.javaClass.simpleName }
+            try { work() } catch (e: Throwable) {
+                log("error: ${e.javaClass.simpleName}: ${e.message}")
+                error = friendlyError(e)
+            }
             main.post {
                 busy = false
                 done(error)
