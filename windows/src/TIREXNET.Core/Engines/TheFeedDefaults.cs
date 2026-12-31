@@ -89,19 +89,19 @@ public static class TheFeedDefaults
     {
         new("اخبار و تحلیل", "bndzLnRoZWZlZWQud2Vic2l0ZQ==", "c2FydG8=",
             "bsxz20Z9FWr1h24ATWHoo9cKwfphLpgLoJDhr-KT_f8",
-            new[] { "bndzLnRoZWZlZWQuYXNpYQ==", "d3MxLmZlZWR0aGVmZWVkLnN0b3Jl", "d3MxLnRoZWZlZWQuYXNpYQ==", "bndzLmZlZWR0aGVmZWVkLnN0b3Jl", "d3MxLnRoZWZlZWQud2Vic2l0ZQ==" }),
+            new string[] { "bndzLnRoZWZlZWQuYXNpYQ==", "d3MxLmZlZWR0aGVmZWVkLnN0b3Jl", "d3MxLnRoZWZlZWQuYXNpYQ==", "bndzLmZlZWR0aGVmZWVkLnN0b3Jl", "d3MxLnRoZWZlZWQud2Vic2l0ZQ==" }),
         new("فیلترشکن", "Y2ZnLnRoZWZlZWQud2Vic2l0ZQ==", "c2FydG8=",
             "z9gH9ZobPhMZFhB7n3aAX3Xvp3J4FZSeHn54DWQPFhE",
-            new[] { "Y2YyLnRoZWZlZWQud2Vic2l0ZQ==", "Y2ZnLnRoZWZlZWQuYXNpYQ==", "Y2YyLnRoZWZlZWQuYXNpYQ==", "Y2ZnLmZlZWR0aGVmZWVkLnN0b3Jl", "Y2cyLmZlZWR0aGVmZWVkLnN0b3Jl" }),
+            new string[] { "Y2YyLnRoZWZlZWQud2Vic2l0ZQ==", "Y2ZnLnRoZWZlZWQuYXNpYQ==", "Y2YyLnRoZWZlZWQuYXNpYQ==", "Y2ZnLmZlZWR0aGVmZWVkLnN0b3Jl", "Y2cyLmZlZWR0aGVmZWVkLnN0b3Jl" }),
         new("توییتر", "dC5oYXBweWxldHMud2lu", "SXJhbmVBemFk",
             "P13ug6RkRVySwdPJY-ba3JYms7HoeWj49YkTLgANG8w",
-            new[] {  }),
+            new string[] {  }),
         new("پیامرسان | messenger", "Y2h0LnNhcnRvLnNicw==", "c2FydG8=",
             "nifmrv8q9YC5iKQl-dc2wnsymscLbqpykNaIdh2PGMI",
-            new[] { "Y2h0LnNhcnRvLndlYnNpdGU=" }),
+            new string[] { "Y2h0LnNhcnRvLndlYnNpdGU=" }),
         new("پروکسی تلگرام | telegram proxy", "dGxnLmZlZWRwcnguc3BhY2U=", "c2FydG8=",
             "YDruZYhR_EtIhTmlUwXSVzWNhLNsOnOrtFaHkfoOjUo",
-            new[] {  }),
+            new string[] {  }),
     };
 
     /// <summary>The built-in profiles as configs, each with the preset resolvers.</summary>
