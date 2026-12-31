@@ -508,3 +508,137 @@ ksp {
         "$projectDir/schemas"
     )
 }
+
+// ======================================================
+// NATIVE ENGINES FOR EVERY ABI (CottenDNS armeabi-v7a fix)
+// CI builds the Go engines best-effort per ABI, which silently dropped
+// libcottendns.so for armeabi-v7a ("engine is missing" on 32-bit phones
+// even in the universal APK). Before jniLibs are merged, build any
+// missing engine for the selected ABIs from the CI source checkouts
+// (CGO-less first, then NDK cgo retry) and fail the build if an engine
+// still cannot be produced. No-op outside CI (no .native-src checkouts).
+// ======================================================
+
+tasks.register('ensureNativeEnginesAllAbis') {
+    doLast {
+        def root = rootProject.projectDir
+        def nativeSrc = new File(root, '.native-src')
+        if (!nativeSrc.isDirectory()) {
+            println 'ensureNativeEnginesAllAbis: no .native-src checkouts, skipping (local build).'
+            return
+        }
+        def abiGoarch = ['arm64-v8a': 'arm64', 'armeabi-v7a': 'arm', 'x86_64': 'amd64']
+        def abiClang = [
+            'arm64-v8a'  : 'aarch64-linux-android24-clang',
+            'armeabi-v7a': 'armv7a-linux-androideabi24-clang',
+            'x86_64'     : 'x86_64-linux-android24-clang'
+        ]
+        def engines = [
+            [lib: 'libcottendns.so',    dir: 'cottendns',    pkg: './cmd/client'],
+            [lib: 'libmasterdnsvpn.so', dir: 'masterdnsvpn', pkg: './cmd/client'],
+            [lib: 'libstormdns.so',     dir: 'stormdns',     pkg: './cmd/client'],
+            [lib: 'libsnispf.so',       dir: 'snispf/engine', pkg: './cmd/snispf']
+        ]
+        def androidHome = System.getenv('ANDROID_HOME') ?: System.getenv('ANDROID_SDK_ROOT') ?: ''
+        def ndkBin = "${androidHome}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
+        def failures = []
+        engines.each { eng ->
+            def srcDir = new File(nativeSrc, eng.dir)
+            if (!srcDir.isDirectory()) {
+                failures << "${eng.lib}: source checkout ${eng.dir} missing"
+                return
+            }
+            // MasterDnsVPN entry point may differ; mirror the CI probe.
+            def pkg = eng.pkg
+            if (eng.dir == 'masterdnsvpn' && !new File(srcDir, 'cmd/client').isDirectory()) {
+                pkg = ['./cmd/masterdnsvpn-client', './client'].find {
+                    new File(srcDir, it.replace('./', '')).isDirectory()
+                } ?: pkg
+            }
+            tirexAbis.each { abi ->
+                def outDir = new File(projectDir, "src/main/jniLibs/${abi}")
+                outDir.mkdirs()
+                def out = new File(outDir, eng.lib)
+                if (out.isFile() && out.length() > 0) {
+                    println "engine OK: ${abi}/${eng.lib} (${out.length()} bytes)"
+                    return
+                }
+                println "engine MISSING: ${abi}/${eng.lib} - building from ${eng.dir} ${pkg}"
+                def attempts = [
+                    [CGO_ENABLED: '0'],
+                    [CGO_ENABLED: '1', CC: "${ndkBin}/${abiClang[abi]}"]
+                ]
+                def built = false
+                attempts.each { extraEnv ->
+                    if (built) return
+                    def pb = new ProcessBuilder(
+                        'go', 'build', '-trimpath', '-buildmode=pie',
+                        '-ldflags=-s -w', '-o', out.absolutePath, pkg
+                    ).directory(srcDir).redirectErrorStream(true)
+                    pb.environment().putAll([
+                        GOOS: 'android', GOARCH: abiGoarch[abi], GOARM: '7'
+                    ] + extraEnv)
+                    def proc = pb.start()
+                    def log = proc.inputStream.getText('UTF-8')
+                    if (proc.waitFor() == 0 && out.isFile() && out.length() > 0) {
+                        built = true
+                        println "engine built: ${abi}/${eng.lib} via ${extraEnv}"
+                    } else {
+                        println "engine build attempt failed (${abi}/${eng.lib}, ${extraEnv}):\n${log.take(2000)}"
+                    }
+                }
+                if (!built) failures << "${abi}/${eng.lib}"
+            }
+        }
+        // MHRV / tun2proxy: build any missing ABI with cargo-ndk, then verify.
+        tirexAbis.each { abi ->
+            def abiDir = new File(projectDir, "src/main/jniLibs/${abi}")
+            def missing = ['libmhrv_rs.so', 'libtun2proxy.so'].any { lib ->
+                def f = new File(abiDir, lib)
+                !(f.isFile() && f.length() > 0)
+            }
+            def mhrvSrc = new File(nativeSrc, 'mhrv')
+            if (missing && mhrvSrc.isDirectory()) {
+                println "engine MISSING: ${abi} MHRV - building with cargo-ndk"
+                abiDir.mkdirs()
+                def pb = new ProcessBuilder(
+                    'cargo', 'ndk', '-t', abi, '-o',
+                    new File(projectDir, 'src/main/jniLibs').absolutePath,
+                    'build', '--release', '--lib'
+                ).directory(mhrvSrc).redirectErrorStream(true)
+                pb.environment().put('ANDROID_NDK_HOME',
+                    "${androidHome}/ndk/27.2.12479018")
+                def proc = pb.start()
+                def log = proc.inputStream.getText('UTF-8')
+                println "cargo-ndk ${abi} exit=${proc.waitFor()}"
+                if (log.length() > 0) println log.take(1500)
+                abiDir.listFiles()?.findAll {
+                    it.name.startsWith('libtun2proxy-') && it.name.endsWith('.so')
+                }?.each { f ->
+                    def dest = new File(abiDir, 'libtun2proxy.so')
+                    if (!dest.isFile()) f.renameTo(dest) else f.delete()
+                }
+            }
+            ['libmhrv_rs.so', 'libtun2proxy.so'].each { lib ->
+                def f = new File(abiDir, lib)
+                if (f.isFile() && f.length() > 0) {
+                    println "engine OK: ${abi}/${lib}"
+                } else {
+                    failures << "${abi}/${lib}"
+                }
+            }
+        }
+        if (!failures.isEmpty()) {
+            throw new GradleException(
+                "Native engines missing for selected ABIs: ${failures.join(', ')}. " +
+                'Refusing to package an APK without its engines.')
+        }
+        println 'All native engines present for ABIs: ' + tirexAbis.join(', ')
+    }
+}
+
+tasks.configureEach { task ->
+    if (task.name in ['mergeDebugJniLibFolders', 'mergeReleaseJniLibFolders']) {
+        task.dependsOn('ensureNativeEnginesAllAbis')
+    }
+}
