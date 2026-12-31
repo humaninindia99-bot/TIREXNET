@@ -54,7 +54,16 @@ configs are first-class TIREXNET profiles:
   on-disk cache keeps serving channels, messages and media meanwhile
 - Settings → Telegram · TheFeed sets the default server config and
   auto-start. Empty default = the built-in public TheFeed configs offered
-  inside the Telegram page, until the TIREXNET server config is set there.
+  inside the Telegram page, until the TIREXNET server config is set there
+- every sync also seeds all built-in upstream default profiles (news,
+  VPN/configs, Twitter/X, messenger, telegram proxy) with their shared
+  resolver preset into the client, stored without probing; the user's
+  chosen config is synced and activated last and stays active. A profile
+  that carries a single announcement channel (telegram proxy) therefore
+  never looks like the whole feed — the other profiles and their many
+  channels are already there to switch to. With no chosen config, the
+  defaults are seeded and, on a fresh client only, the news profile is
+  activated; an already-active profile is never switched away from
 
 ## Compact messages
 
