@@ -544,18 +544,33 @@ public class StructuredDecoderTests
             CustomSettings = new() { ["k"] = "v" },
             Extra = new() { ["vendor"] = "\"keep\"" },
         });
+        // Normal share: every section editable, unknown fields preserved.
         var again = RoundTrip(link, v =>
         {
             v["name"] = "Shared New";
             v["country"] = "DE";
-            v["protected"] = "true";
         });
         Assert.Equal("tirexnet-share", again.ProtocolId);
         Assert.Equal("Shared New", again.Values["name"]);
         Assert.Equal("DE", again.Values["country"]);
-        Assert.Equal("true", again.Values["protected"]);
+        Assert.Equal("false", again.Values["protected"]);
         Assert.Equal(inner, again.Values["innerRaw"]);
         Assert.Equal("\"keep\"", again.Values["preserved:share:vendor"]);
+
+        // Turning Protected on while rebuilding creates a locked share:
+        // the payload carries it (unknown fields included) and the decoder
+        // then refuses to reopen it — the recipient cannot view or edit it.
+        var values = new Dictionary<string, string>(again.Values) { ["protected"] = "true" };
+        var rebuilt = again.Rebuild(values);
+        Assert.True(rebuilt.Ok, rebuilt.Error);
+        var payload = TirexShare.Decode(rebuilt.Raw!);
+        Assert.True(payload.Protected);
+        Assert.Equal("Shared New", payload.Name);
+        Assert.Equal("DE", payload.Country);
+        Assert.Equal(inner, payload.Raw);
+        Assert.Equal("\"keep\"", payload.Extra["vendor"]);
+        Assert.False(StructuredDecoder.TryDecode(rebuilt.Raw, null, out _, out var err));
+        Assert.Contains("protected", err, StringComparison.OrdinalIgnoreCase);
         Assert.True(TirexShare.IsShare(link));
         Assert.False(TirexNetDnsProfile.IsScheme(link));
     }
