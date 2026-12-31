@@ -448,6 +448,8 @@ try {
     $triplet    = @{ x64 = 'x64-windows-static-md'; x86 = 'x86-windows-static-md'; arm64 = 'arm64-windows-static-md' }[$Arch]
 
     $vcpkgRoot = if ($env:VCPKG_INSTALLATION_ROOT) { $env:VCPKG_INSTALLATION_ROOT } else { 'C:\vcpkg' }
+    if (-not (Test-Path (Join-Path $vcpkgRoot 'vcpkg.exe'))) { throw "vcpkg.exe not found under $vcpkgRoot" }
+    if (-not (Test-Path (Join-Path $ssSrc 'scripts\build_picoquic_windows.ps1'))) { throw 'build_picoquic_windows.ps1 missing in slipstream-rust checkout' }
     & (Join-Path $vcpkgRoot 'vcpkg.exe') install 'pkgconf:x64-windows' "openssl:$triplet"
     if ($LASTEXITCODE -ne 0) { throw "vcpkg install openssl:$triplet failed" }
     $opensslRoot = Join-Path $vcpkgRoot "installed\$triplet"
@@ -464,7 +466,9 @@ try {
     try {
       # Builds picotls+picoquic with CMake/MSVC, stages static OpenSSL and
       # exports PICOQUIC_INCLUDE_DIR/PICOQUIC_LIB_DIR/PICOTLS_INCLUDE_DIR.
-      . .\scripts\build_picoquic_windows.ps1 -Platform $vsPlatform
+      try { . .\scripts\build_picoquic_windows.ps1 -Platform $vsPlatform }
+      catch { throw "build_picoquic_windows.ps1 -Platform $vsPlatform failed: $($_.Exception.Message)" }
+      if ($LASTEXITCODE -ne 0) { throw "build_picoquic_windows.ps1 exited $LASTEXITCODE" }
       rustup target add $rustTarget
       cargo build -p slipstream-client --release --target $rustTarget
       if ($LASTEXITCODE -ne 0) { throw 'cargo build slipstream-client failed' }
@@ -477,6 +481,7 @@ try {
   }
   catch {
     # Slipstream is a required engine on every architecture.
+    Write-Host "::error::Slipstream build failed for ${Arch}: $($_.Exception.Message)"
     if (-not $AllowMissingSlipNet) { throw "Slipstream runtime build failed; stopping package build: $_" }
     $global:LASTEXITCODE = 0
     Write-Warning "Slipstream was NOT built: $_"
