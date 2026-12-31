@@ -364,8 +364,18 @@ jobs:
             Write-Host "Release create raced with another matrix job; retry $i/5"
             Start-Sleep -Seconds (5 * $i)
           }
-          gh release upload $tag @files --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'gh release upload failed.' }
+          # Release asset uploads occasionally fail fast (run 38 x86, run 40
+          # x64 -- after --clobber had already deleted the old assets).
+          # Retry the whole upload; --clobber makes re-uploading the files
+          # that already landed safe, so nothing is lost or duplicated.
+          $uploaded = $false
+          for ($i = 1; $i -le 5; $i++) {
+            gh release upload $tag @files --clobber
+            if ($LASTEXITCODE -eq 0) { $uploaded = $true; break }
+            Write-Host "Release upload failed (attempt $i/5); retrying..."
+            Start-Sleep -Seconds (10 * $i)
+          }
+          if (-not $uploaded) { throw 'gh release upload failed after 5 attempts.' }
           gh release edit $tag --prerelease --title "TIREXNET Windows (latest build)" --notes $notes
           if ($LASTEXITCODE -ne 0) { Write-Warning 'gh release edit failed (likely a parallel matrix job); assets are uploaded.' }
           "Windows build: https://github.com/${{ github.repository }}/releases/tag/$tag" | Add-Content $env:GITHUB_STEP_SUMMARY
@@ -483,9 +493,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release upload windows-latest --repo "${{ github.repository }}" `
-            TIREXNET-Windows-Universal-Portable.zip SHA256SUMS-universal.txt --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Universal bundle upload failed.' }
+          $uploaded = $false
+          for ($i = 1; $i -le 5; $i++) {
+            gh release upload windows-latest --repo "${{ github.repository }}" `
+              TIREXNET-Windows-Universal-Portable.zip SHA256SUMS-universal.txt --clobber
+            if ($LASTEXITCODE -eq 0) { $uploaded = $true; break }
+            Write-Host "Universal bundle upload failed (attempt $i/5); retrying..."
+            Start-Sleep -Seconds (10 * $i)
+          }
+          if (-not $uploaded) { throw 'Universal bundle upload failed after 5 attempts.' }
           "Universal bundle: https://github.com/${{ github.repository }}/releases/tag/windows-latest" |
             Add-Content $env:GITHUB_STEP_SUMMARY
 
