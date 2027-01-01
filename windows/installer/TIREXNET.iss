@@ -1,5 +1,5 @@
 ; TIREXNET Windows installer (Inno Setup 6). Compile with:
-;   ISCC.exe /DSourceDir=<stage dir> /DOutputDir=<out dir> /DAppVersion=3.4.1 TIREXNET.iss
+;   ISCC.exe /DSourceDir=<stage dir> /DOutputDir=<out dir> /DAppVersion=3.4.3 TIREXNET.iss
 #ifndef SourceDir
   #error SourceDir must be defined
 #endif
@@ -7,7 +7,7 @@
   #define OutputDir "."
 #endif
 #ifndef AppVersion
-  #define AppVersion "3.4.1"
+  #define AppVersion "3.4.3"
 #endif
 ; Target architecture: x64 (default, unchanged), x86 or arm64.
 ;   ISCC.exe /DArch=x86 ...  /  /DArch=arm64 ...

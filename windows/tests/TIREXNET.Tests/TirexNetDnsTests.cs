@@ -48,6 +48,26 @@ public class TirexNetDnsTests
     }
 
     [Fact]
+    public void ParseText_WrappedAndEmbeddedConfig_Imports()
+    {
+        var uri = ConfigUri();
+        var wrapped = uri.Insert(40, "\n").Insert(90, " \u200f");
+        var text = "کانفیگ:\n`" + wrapped + "`\nموفق باشی";
+        var p = Assert.Single(ProfileParser.ParseText(text).Profiles);
+        Assert.Equal(EngineKind.TirexNetDns, p.Engine);
+        Assert.Equal(uri, p.Raw);
+    }
+
+    [Fact]
+    public void ParseText_UrlEncodedAndStdBase64_Imports()
+    {
+        var uri = ConfigUri();
+        var encoded = "TIREXNET://" + Uri.EscapeDataString(uri["tirexnet://".Length..]);
+        var p = Assert.Single(ProfileParser.ParseText(encoded).Profiles);
+        Assert.Equal(EngineKind.TirexNetDns, p.Engine);
+    }
+
+    [Fact]
     public void SchemeDetection_ShareLinksAreNotDnsConfigs_AndViceVersa()
     {
         Assert.True(TirexNetDnsProfile.IsScheme(ConfigUri()));

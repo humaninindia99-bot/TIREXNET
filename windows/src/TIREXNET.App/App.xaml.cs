@@ -57,6 +57,7 @@ namespace TIREXNET.UI
             };
             SessionEnding += (_, _) => { try { AppServices.Manager?.ShutdownBlocking(); } catch { /* best effort */ } };
 
+            RegisterProtocolHandler();
             AppServices.Initialize();
             ThemeManager.Apply(AppServices.Settings.Current.DarkTheme);
             var window = new MainWindow();
@@ -70,6 +71,24 @@ namespace TIREXNET.UI
             _activation.Start();
             window.StartUpdateChecks();
             if (startupLink != null) Dispatcher.BeginInvoke(new Action(() => window.HandleActivation(startupLink)));
+        }
+
+        /// <summary>Portable builds have no installer, so register tirexnet:// for the current user on startup.</summary>
+        private static void RegisterProtocolHandler()
+        {
+            try
+            {
+                var exe = System.Diagnostics.Process.GetCurrentProcess().MainModule?.FileName;
+                if (string.IsNullOrEmpty(exe)) return;
+                using var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Software\Classes\tirexnet");
+                key.SetValue("", "URL:TIREXNET Link");
+                key.SetValue("URL Protocol", "");
+                using var icon = key.CreateSubKey("DefaultIcon");
+                icon.SetValue("", $"\"{exe}\",0");
+                using var cmd = key.CreateSubKey(@"shell\open\command");
+                cmd.SetValue("", UriActivation.CommandValue(exe));
+            }
+            catch { /* protocol registration is best effort */ }
         }
 
         protected override void OnExit(ExitEventArgs e)

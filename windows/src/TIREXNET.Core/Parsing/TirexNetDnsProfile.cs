@@ -17,8 +17,9 @@ public static class TirexNetDnsProfile
     /// <summary>True for a TIREXNET DNS config link (never for a tirexnet://share/… share link).</summary>
     public static bool IsScheme(string? raw) =>
         raw != null
-        && raw.TrimStart().StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)
-        && !TirexShare.IsShare(raw);
+        && raw.Contains(Scheme, StringComparison.OrdinalIgnoreCase)
+        && !raw.Contains("tirexnet://share/", StringComparison.OrdinalIgnoreCase)
+        && !raw.Contains("tirexnet://feed/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// The engine's URI parser requires the lower-case scheme; chat apps and browsers may
@@ -26,10 +27,26 @@ public static class TirexNetDnsProfile
     /// </summary>
     public static string Normalize(string raw)
     {
-        var trimmed = raw.Trim();
-        return trimmed.StartsWith(Scheme, StringComparison.OrdinalIgnoreCase)
-            ? Scheme + trimmed[Scheme.Length..]
-            : trimmed;
+        // Configs copied from Telegram/browsers arrive mangled: line wraps,
+        // spaces, RTL/zero-width marks, backticks, quotes, angle brackets and
+        // percent-encoding. Clean all of that so the same config that works
+        // on Android also imports on Windows.
+        var cleaned = new string((raw ?? "").Where(c =>
+            !char.IsWhiteSpace(c) && c is not ('\u200b' or '\u200c' or '\u200d' or '\ufeff'
+                or '\u200e' or '\u200f' or '\u202a' or '\u202b' or '\u202c' or '\u2066' or '\u2067' or '\u2069'
+                or '`' or '"' or '\'' or '<' or '>' or '(' or ')' or '[' or ']')).ToArray());
+        var at = cleaned.IndexOf(Scheme, StringComparison.OrdinalIgnoreCase);
+        if (at < 0) return cleaned;
+        var body = cleaned[(at + Scheme.Length)..];
+        var hash = body.IndexOf('#');
+        if (hash >= 0) body = body[..hash];
+        try { body = Uri.UnescapeDataString(body); } catch (UriFormatException) { }
+        body = body.Replace('+', '-').Replace('/', '_').TrimEnd('=');
+        // Keep only base64url payload characters (drops trailing punctuation).
+        var end = 0;
+        while (end < body.Length && (char.IsAsciiLetterOrDigit(body[end]) || body[end] is '-' or '_')) end++;
+        body = body[..end];
+        return Scheme + body + "#tirexnet";
     }
 
     public static bool TryDecode(string raw, out global::TirexNet.Dns.TirexNetDnsConfig? config, out string error)

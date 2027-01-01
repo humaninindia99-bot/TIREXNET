@@ -33,6 +33,50 @@ public static class ProfileParser
             if (result.Profiles.Count > 0 || result.Errors.Count > 0) return result;
         }
 
+        // TIREXNET DNS configs pasted from chat apps are often wrapped across
+        // lines or embedded in surrounding text. Extract every tirexnet://
+        // DNS link (payload may contain whitespace from wrapping) first.
+        if (text.Contains("tirexnet://", StringComparison.OrdinalIgnoreCase)
+            && !text.Contains("tirexnet://share/", StringComparison.OrdinalIgnoreCase)
+            && !text.Contains("tirexnet://feed/", StringComparison.OrdinalIgnoreCase))
+        {
+            var matches = System.Text.RegularExpressions.Regex.Matches(text,
+                @"tirexnet://[A-Za-z0-9\-_+/=\s\u200b\u200c\u200d\ufeff]{20,}(?:#[^\s<>""'`]*)?",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (matches.Count > 0)
+            {
+                var rest = text;
+                foreach (System.Text.RegularExpressions.Match m in matches)
+                {
+                    // The greedy match may swallow the first word of the next
+                    // line; trim trailing whitespace-separated tokens until
+                    // the config decodes.
+                    var candidate = m.Value;
+                    Profile? dns = null;
+                    var dnsErr = "";
+                    while (candidate.Length > 0)
+                    {
+                        if (TirexNetDnsProfile.TryCreate(candidate, out dns, out dnsErr)) break;
+                        var cut = candidate.TrimEnd();
+                        var sp = cut.LastIndexOfAny(new[] { ' ', '\t', '\r', '\n' });
+                        if (sp < 0) { candidate = ""; break; }
+                        candidate = cut[..sp];
+                    }
+                    if (dns != null) result.Profiles.Add(dns);
+                    else result.Errors.Add(dnsErr);
+                    rest = rest.Replace(dns != null && candidate.Length > 0 ? candidate : m.Value, "\n");
+                }
+                var restLines = SplitLines(rest).Where(HasKnownScheme).ToList();
+                foreach (var line in restLines)
+                {
+                    if (TryParseUri(line, out var up, out var upErr)) result.Profiles.Add(up!);
+                    else result.Errors.Add(upErr);
+                }
+                if (result.Profiles.Count > 0) { result.Errors.Clear(); return result; }
+                return result;
+            }
+        }
+
         if (WgConfig.LooksLikeWireGuard(text))
         {
             if (TryParseWireGuard(text, stem, out var wg, out var err)) result.Profiles.Add(wg!);
