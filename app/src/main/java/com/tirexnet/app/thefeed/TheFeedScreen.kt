@@ -1043,7 +1043,24 @@ class TheFeedScreen(
             "#${msg.id}",
             TheFeedMessages.formatTimestamp(msg.timestamp)
         ).filter { it.isNotBlank() }.joinToString(" • ")
-        box.addView(context.tv(meta, 10.5f, Palette.dim, 1))
+        val header = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+        }
+        header.addView(
+            context.tv(meta, 10.5f, Palette.dim, 1),
+            LinearLayout.LayoutParams(0, WRAP, 1f)
+        )
+        if (msg.text.isNotBlank()) {
+            header.addView(
+                Kit.iconButton(context, Icon.COPY, "کپی پیام") {
+                    copy("TheFeed message", msg.text)
+                },
+                lp(context.dpi(40), context.dpi(40), left = 8)
+            )
+        }
+        box.addView(header, lp(MATCH, WRAP))
         for (media in msg.allMedia) {
             box.addView(mediaRow(msg, media), lp(MATCH, WRAP, 8))
         }
