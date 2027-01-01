@@ -11,7 +11,7 @@ public static class EngineCatalog
 {
     public static readonly IReadOnlyList<EngineInfo> All = new[]
     {
-        new EngineInfo(EngineKind.Xray, "Xray", "VLESS, VMess, Trojan, Shadowsocks, Xray JSON (TCP, WebSocket, gRPC, HTTP/2, xhttp, TLS, Reality)", true, true,
+        new EngineInfo(EngineKind.Xray, "Xray", "VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP/HTTPS proxy, Xray JSON (TCP, WebSocket, gRPC, HTTP/2, xhttp, TLS, Reality)", true, true,
             "Xray-core (XTLS)", "Wintun via tun2socks (VPN mode)"),
         new EngineInfo(EngineKind.WireGuard, "WireGuard", "WireGuard", false, true, "wireguard-windows tunnel service", "Wintun (inside wireguard.exe)"),
         new EngineInfo(EngineKind.AmneziaWG, "AmneziaWG", "AmneziaWG (WireGuard + Jc/Jmin/Jmax, S1-S4, H1-H4, I1-I5)", false, true,

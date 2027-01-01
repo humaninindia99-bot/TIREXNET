@@ -103,6 +103,13 @@ public static class XrayConfigBuilder
         node.Remove("api");
         node.Remove("stats");
         node.Remove("log");
+        // Xray-core removed allowInsecure and refuses the whole config when it
+        // is present; drop it from imported JSON (pcs/vcn remain the way to
+        // trust a self-signed certificate).
+        if (node["outbounds"] is JsonArray outs)
+            foreach (var o in outs.OfType<JsonObject>())
+                if ((o["streamSettings"] as JsonObject)?["tlsSettings"] is JsonObject tls)
+                    tls.Remove("allowInsecure");
         return node;
     }
 
@@ -157,10 +164,41 @@ public static class XrayConfigBuilder
                     ["servers"] = new JsonArray(new JsonObject { ["address"] = ep.Host, ["port"] = ep.Port, ["method"] = ep.Method, ["password"] = ep.Id }),
                 };
                 break;
+            case "socks":
+            case "http":
+            {
+                // Real Xray socks/http outbound: the local SOCKS5/HTTP inbounds
+                // (and tun2socks in VPN mode) forward through this proxy server.
+                var server = new JsonObject { ["address"] = ep.Host, ["port"] = ep.Port };
+                if (!string.IsNullOrEmpty(ep.Id) || !string.IsNullOrEmpty(ep.Password))
+                {
+                    server["users"] = new JsonArray(new JsonObject
+                    {
+                        ["user"] = ep.Id ?? "",
+                        ["pass"] = ep.Password ?? "",
+                    });
+                }
+                if (ep.Protocol == "http")
+                {
+                    var headers = new JsonObject();
+                    if (!string.IsNullOrEmpty(ep.HostHeader)) headers["Host"] = ep.HostHeader;
+                    foreach (var line in (ep.Headers ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    {
+                        var colon = line.IndexOf(':');
+                        if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+                    }
+                    if (headers.Count > 0) server["headers"] = headers;
+                }
+                outbound["settings"] = new JsonObject { ["servers"] = new JsonArray(server) };
+                break;
+            }
             default:
                 throw new EngineException($"Protocol {ep.Protocol} is not supported.");
         }
-        if (ep.Protocol != "shadowsocks") outbound["streamSettings"] = BuildStream(ep);
+        // Plain socks/http proxies speak directly; a TLS-wrapped proxy
+        // (https://, or security=tls) gets streamSettings like the others.
+        if (ep.Protocol != "shadowsocks" && (ep.Protocol is not ("socks" or "http") || ep.Security == "tls"))
+            outbound["streamSettings"] = BuildStream(ep);
 
         return new JsonObject
         {
@@ -251,7 +289,11 @@ public static class XrayConfigBuilder
             if (!string.IsNullOrEmpty(ep.Alpn))
                 tls["alpn"] = new JsonArray(ep.Alpn.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).Select(x => (JsonNode?)x).ToArray());
             if (!string.IsNullOrEmpty(ep.Fingerprint)) tls["fingerprint"] = ep.Fingerprint;
-            if (ep.AllowInsecure) tls["allowInsecure"] = true;
+            // allowInsecure was removed from Xray-core: emitting it makes the
+            // engine refuse the whole config. The link flag is preserved on
+            // round-trip, but trust is expressed with pcs/vcn instead.
+            if (!string.IsNullOrEmpty(ep.PinnedPeerCertSha256)) tls["pinnedPeerCertSha256"] = ep.PinnedPeerCertSha256;
+            if (!string.IsNullOrEmpty(ep.VerifyPeerCertByName)) tls["verifyPeerCertByName"] = ep.VerifyPeerCertByName;
             ss["tlsSettings"] = tls;
         }
         else if (ep.Security == "reality")

@@ -69,6 +69,11 @@ public static partial class StructuredDecoder
                 text.StartsWith("trojan://", StringComparison.OrdinalIgnoreCase) ? DecodeXrayUri(text, "trojan") :
                 text.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase) ? DecodeVmess(text) :
                 text.StartsWith("ss://", StringComparison.OrdinalIgnoreCase) ? DecodeShadowsocks(text) :
+                text.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("socks://", StringComparison.OrdinalIgnoreCase) ? DecodeProxyUri(text, "socks") :
+                text.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                text.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? DecodeProxyUri(text, "http") :
                 WgConfig.LooksLikeWireGuard(text) ? DecodeWireGuard(text, fileName) :
                 OpenVpnConfig.LooksLikeOpenVpn(text) ? DecodeOpenVpn(text, fileName) :
                 text.StartsWith('{') || text.StartsWith('[') ? DecodeXrayJson(text, fileName) :
@@ -81,7 +86,7 @@ public static partial class StructuredDecoder
         }
         if (decoded == null)
         {
-            error = "This format is not recognised. Supported: vless://, vmess://, trojan://, ss://, " +
+            error = "This format is not recognised. Supported: vless://, vmess://, trojan://, ss://, socks://, socks5://, http://, https:// (proxy), " +
                     "WireGuard/AmneziaWG .conf, slipnet://, soar://, masterdns://, stormdns://, cottendns://, " +
                     "mhrv-rs://, snispoof://, dnschanger://, thefeed:// (Telegram / TheFeed), tirexnet:// (TIREXNET DNS), tirexnet://share/v1/…, " +
                     "Xray JSON and OpenVPN .ovpn.";
@@ -104,7 +109,7 @@ public static partial class StructuredDecoder
         }
         var result = d.ProtocolId switch
         {
-            "vless" or "trojan" => RebuildXrayUri(d, values),
+            "vless" or "trojan" or "socks" or "http" => RebuildXrayUri(d, values),
             "vmess" => RebuildVmess(d, values),
             "shadowsocks" => RebuildShadowsocks(d, values),
             "wireguard" or "amneziawg" => RebuildWireGuard(d, values),
@@ -236,6 +241,7 @@ public static partial class StructuredDecoder
     {
         "encryption", "flow", "type", "security", "sni", "peer", "alpn", "fp", "pbk", "sid", "spx",
         "path", "host", "serviceName", "mode", "headerType", "seed", "extra", "allowInsecure", "insecure",
+        "username", "user", "password", "pass", "udp", "headers", "fingerprint", "pcs", "pinnedPeerCertSha256", "vcn", "verifyPeerCertByName",
     };
 
     private static (Dictionary<string, string> Query, string UriPath, string Fragment) SplitLink(string raw, string scheme)
@@ -280,12 +286,33 @@ public static partial class StructuredDecoder
         };
     }
 
+    private static DecodedProfile DecodeProxyUri(string raw, string protocol)
+    {
+        if (!ProfileParser.TryParseEndpoint(raw, out var ep, out var err) || ep == null)
+            throw new ArgumentException(err);
+        var scheme = raw.Trim()[..(raw.Trim().IndexOf("://", StringComparison.Ordinal) + 3)];
+        var (query, uriPath, _) = SplitLink(raw, scheme);
+        var fields = ManualProfile.Fields(protocol).ToList();
+        var values = ManualProfile.FromEndpoint(ep);
+        AddQueryPreserved(fields, values, query, uriPath);
+        return new DecodedProfile
+        {
+            ProtocolId = protocol,
+            Label = protocol == "socks" ? "SOCKS5 proxy" : ep.Security == "tls" ? "HTTPS proxy" : "HTTP proxy",
+            Fields = fields,
+            Values = values,
+            OriginalRaw = raw,
+        };
+    }
+
     private static void AddQueryPreserved(List<FieldSpec> fields, Dictionary<string, string> values,
         Dictionary<string, string> query, string uriPath)
     {
         foreach (var kv in query)
         {
             if (KnownQueryKeys.Contains(kv.Key)) continue;
+            // header.<Name>=… is decoded into the editable headers field.
+            if (kv.Key.StartsWith("header.", StringComparison.OrdinalIgnoreCase)) continue;
             var key = "preserved:query:" + kv.Key;
             fields.Add(Preserved(key, $"Query parameter \"{kv.Key}\""));
             values[key] = kv.Value;
@@ -358,7 +385,7 @@ public static partial class StructuredDecoder
         var fields = ManualProfile.Fields("vmess").ToList();
         var values = ManualProfile.FromEndpoint(ep);
         var known = new HashSet<string>(StringComparer.Ordinal)
-            { "v", "ps", "add", "port", "id", "aid", "scy", "net", "type", "host", "path", "tls", "sni", "alpn", "fp", "extra", "mode" };
+            { "v", "ps", "add", "port", "id", "aid", "scy", "net", "type", "host", "path", "tls", "sni", "alpn", "fp", "extra", "mode", "pcs", "vcn", "pinnedPeerCertSha256", "verifyPeerCertByName" };
         // "v" (payload version) and the raw "type" are surfaced too: nothing is hidden.
         fields.Add(Preserved("preserved:vmess:v", "Payload version (v)"));
         values["preserved:vmess:v"] = JsonText(json["v"]);
@@ -407,6 +434,8 @@ public static partial class StructuredDecoder
             Add("extra", Get(values, "extra"));
             if (Get(values, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase))
                 Add("allowInsecure", "1");
+            Add("pcs", Get(values, "pinnedPeerCertSha256"));
+            Add("vcn", Get(values, "verifyPeerCertByName"));
             var hostText = host.Contains(':') && !host.StartsWith('[') ? "[" + host + "]" : host;
             var uriLink = $"vmess://{Uri.EscapeDataString(Get(values, "id"))}@{hostText}:{port}?" +
                        string.Join("&", q);
@@ -431,6 +460,10 @@ public static partial class StructuredDecoder
         if (Get(values, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase))
             json["allowInsecure"] = true;
         else json.Remove("allowInsecure");
+        if (Get(values, "pinnedPeerCertSha256").Length > 0) json["pcs"] = Get(values, "pinnedPeerCertSha256");
+        else json.Remove("pcs");
+        if (Get(values, "verifyPeerCertByName").Length > 0) json["vcn"] = Get(values, "verifyPeerCertByName");
+        else json.Remove("vcn");
         json["scy"] = Get(values, "vmessSecurity") is { Length: > 0 } scy ? scy : "auto";
         var network = Get(values, "network") is { Length: > 0 } net ? ProfileParser.NormalizeNetwork(net) : "tcp";
         json["net"] = network;

@@ -9,6 +9,9 @@ public static class Redactor
     private static readonly HashSet<string> Secrets = new(StringComparer.Ordinal);
 
     private static readonly Regex UriRx = new(@"\b(vless|vmess|trojan|ss|hysteria2?|tuic|wireguard|slipnet-bundle-enc|slipnet-enc|slipnet|tirexnet|masterdns|cottendns|stormdns|snispoof|mhrv-rs|dnschanger|soar|thefeed|slipnet)://\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // Proxy links carry credentials in the userinfo (socks5://user:pass@host, http://user:pass@host);
+    // plain http(s) URLs without userinfo stay readable in the log.
+    private static readonly Regex ProxyUriRx = new(@"\b(socks5h|socks5|socks|https|http)://[^/\s@]+@\S+", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex BearerRx = new(@"(Bearer\s+)[A-Za-z0-9\-\._~\+/]+=*", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex UuidRx = new(@"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b", RegexOptions.Compiled);
     private static readonly Regex KeyRx = new(@"(?i)\b(PrivateKey|PresharedKey|password|passwd|token|secret|api[_-]?key|psk)(\s*[=:]\s*)\S+", RegexOptions.Compiled);
@@ -36,6 +39,7 @@ public static class Redactor
         text = PemRx.Replace(text, "<pem-redacted>");
         text = InlineKeyRx.Replace(text, "<$1>redacted</$1>");
         text = UriRx.Replace(text, "$1://<redacted>");
+        text = ProxyUriRx.Replace(text, "$1://<redacted>");
         text = HeaderRx.Replace(text, "$1$2***");
         text = BearerRx.Replace(text, "$1***");
         text = KeyRx.Replace(text, "$1$2***");

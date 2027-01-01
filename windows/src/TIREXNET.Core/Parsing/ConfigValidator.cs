@@ -94,7 +94,18 @@ public static class ConfigValidator
         }
         if (!NetUtil.IsValidHostName(ep.Host)) errors.Add("The server address is not valid.");
         if (ep.Port is < 1 or > 65535) errors.Add("The server port must be between 1 and 65535.");
-        if (string.IsNullOrWhiteSpace(ep.Id) && ep.Method != "none") errors.Add("The profile has no user ID or password.");
+        // SOCKS/HTTP proxies may legitimately have no authentication at all.
+        if (string.IsNullOrWhiteSpace(ep.Id) && ep.Method != "none" && ep.Protocol is not ("socks" or "http"))
+            errors.Add("The profile has no user ID or password.");
+        if (ep.Protocol is "socks" or "http")
+        {
+            if (string.IsNullOrEmpty(ep.Id) && !string.IsNullOrEmpty(ep.Password))
+                errors.Add("The proxy has a password but no username.");
+            if (ep.Security is not ("" or "none" or "tls"))
+                errors.Add($"Security mode \"{ep.Security}\" is not supported for a {(ep.Protocol == "socks" ? "SOCKS" : "HTTP")} proxy (use none or tls).");
+            foreach (var line in (ep.Headers ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                if (line.IndexOf(':') <= 0) errors.Add($"Invalid proxy header \"{line}\" (expected \"Name: value\").");
+        }
         switch (ep.Protocol)
         {
             case "shadowsocks":
@@ -105,6 +116,9 @@ public static class ConfigValidator
                 if (ep.AlterId < 0 || ep.AlterId > 65535) errors.Add("VMess alterId is out of range.");
                 break;
         }
+        foreach (var pin in (ep.PinnedPeerCertSha256 ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            if (pin.Length != 64 || !pin.All(Uri.IsHexDigit))
+                errors.Add("The pinned certificate SHA-256 (pcs) must be 64 hex characters.");
         if (ep.Security == "reality")
         {
             if (string.IsNullOrWhiteSpace(ep.PublicKey)) errors.Add("Reality profiles need a public key (pbk).");

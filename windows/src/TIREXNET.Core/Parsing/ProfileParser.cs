@@ -13,7 +13,7 @@ public sealed class ParseResult
 
 public static class ProfileParser
 {
-    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://", "dnschanger://", "thefeed://", "soar://", "snispoof://", "mhrv-rs://", "slipnet://", "slipnet-enc://", "slipnet-bundle-enc://" };
+    private static readonly string[] UriSchemes = { "vless://", "vmess://", "trojan://", "ss://", "socks5h://", "socks5://", "socks://", "http://", "https://", "masterdns://", "cottendns://", "stormdns://", "tirexnet://", "dnschanger://", "thefeed://", "soar://", "snispoof://", "mhrv-rs://", "slipnet://", "slipnet-enc://", "slipnet-bundle-enc://" };
 
     /// <summary>Parses pasted text, a subscription body (plain or base64), an Xray JSON document or a WireGuard .conf.</summary>
     public static ParseResult ParseText(string? text, string? fileName = null)
@@ -93,7 +93,7 @@ public static class ProfileParser
             else result.Errors.Add(error);
         }
         if (result.Profiles.Count == 0 && result.Errors.Count == 0)
-            result.Errors.Add("No supported profile found. Supported: vless://, vmess://, trojan://, ss://, slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet:// (TIREXNET DNS), thefeed:// (Telegram / TheFeed), tirexnet://share/v1/…, Xray JSON, WireGuard/AmneziaWG .conf and OpenVPN .ovpn.");
+            result.Errors.Add("No supported profile found. Supported: vless://, vmess://, trojan://, ss://, socks://, socks5://, http://, https:// (proxy), slipnet://, soar://, masterdns://, stormdns://, cottendns://, mhrv-rs://, snispoof://, dnschanger://, tirexnet:// (TIREXNET DNS), thefeed:// (Telegram / TheFeed), tirexnet://share/v1/…, Xray JSON, WireGuard/AmneziaWG .conf and OpenVPN .ovpn.");
         return result;
     }
 
@@ -234,6 +234,8 @@ public static class ProfileParser
                 ["fp"] = ep.Fingerprint ?? "",
             };
             if (ep.AllowInsecure) obj["allowInsecure"] = true;
+            if (!string.IsNullOrEmpty(ep.PinnedPeerCertSha256)) obj["pcs"] = ep.PinnedPeerCertSha256;
+            if (!string.IsNullOrEmpty(ep.VerifyPeerCertByName)) obj["vcn"] = ep.VerifyPeerCertByName;
             if (ep.Network == "grpc") obj["path"] = ep.ServiceName ?? ep.Path;
             if (ep.Network == "xhttp" && !string.IsNullOrEmpty(ep.Mode)) obj["type"] = ep.Mode;
             if (!string.IsNullOrEmpty(ep.Extra)) obj["extra"] = ep.Extra;
@@ -246,6 +248,46 @@ public static class ProfileParser
             var userInfo = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{ep.Method}:{ep.Id}")).TrimEnd('=');
             var core = $"ss://{userInfo}@{hostText}:{ep.Port}";
             return string.IsNullOrEmpty(name) ? core : core + "#" + name;
+        }
+        if (proto is "socks" or "http")
+        {
+            // socks keeps its original scheme (socks/socks5/socks5h); an HTTP proxy
+            // with TLS is written as https://, plain as http://.
+            var scheme = proto == "socks"
+                ? (ep.Scheme is "socks" or "socks5" or "socks5h" ? ep.Scheme : "socks5")
+                : (ep.Security == "tls" ? "https" : "http");
+            var pq = new List<string>();
+            void PAdd(string k, string? v) { if (!string.IsNullOrEmpty(v)) pq.Add($"{k}={Uri.EscapeDataString(v)}"); }
+            if (proto == "socks" && ep.Security == "tls") PAdd("security", "tls");
+            if (ep.Security == "tls")
+            {
+                PAdd("sni", ep.Sni);
+                PAdd("alpn", ep.Alpn);
+                PAdd("fp", ep.Fingerprint);
+                if (ep.AllowInsecure) PAdd("allowInsecure", "1");
+                PAdd("pcs", ep.PinnedPeerCertSha256);
+                PAdd("vcn", ep.VerifyPeerCertByName);
+            }
+            if (proto == "socks" && ep.Udp) PAdd("udp", "1");
+            if (proto == "http")
+            {
+                PAdd("host", ep.HostHeader);
+                foreach (var line in (ep.Headers ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var colon = line.IndexOf(':');
+                    if (colon > 0) PAdd("header." + line[..colon].Trim(), line[(colon + 1)..].Trim());
+                }
+            }
+            var userInfo = "";
+            if (!string.IsNullOrEmpty(ep.Id) || !string.IsNullOrEmpty(ep.Password))
+            {
+                userInfo = Uri.EscapeDataString(ep.Id ?? "");
+                if (!string.IsNullOrEmpty(ep.Password)) userInfo += ":" + Uri.EscapeDataString(ep.Password);
+                userInfo += "@";
+            }
+            var pQuery = pq.Count > 0 ? "?" + string.Join("&", pq) : "";
+            var pLink = $"{scheme}://{userInfo}{hostText}:{ep.Port}{pQuery}";
+            return string.IsNullOrEmpty(name) ? pLink : pLink + "#" + name;
         }
         // vless / trojan
         var q = new List<string>();
@@ -271,6 +313,8 @@ public static class ProfileParser
         Add("seed", ep.Seed);      // kcp
         Add("extra", ep.Extra);    // xhttp extra JSON: must survive an edit
         if (ep.AllowInsecure) Add("allowInsecure", "1");
+        Add("pcs", ep.PinnedPeerCertSha256);
+        Add("vcn", ep.VerifyPeerCertByName);
         var query = q.Count > 0 ? "?" + string.Join("&", q) : "";
         var id = Uri.EscapeDataString(ep.Id ?? "");
         var link = $"{proto}://{id}@{hostText}:{ep.Port}{query}";
@@ -289,6 +333,11 @@ public static class ProfileParser
             else if (uri.StartsWith("trojan://", StringComparison.OrdinalIgnoreCase)) ep = ParseStandard(uri[9..], "trojan", out error);
             else if (uri.StartsWith("vmess://", StringComparison.OrdinalIgnoreCase)) ep = ParseVmess(uri[8..], out error);
             else if (uri.StartsWith("ss://", StringComparison.OrdinalIgnoreCase)) ep = ParseShadowsocks(uri[5..], out error);
+            else if (uri.StartsWith("socks5h://", StringComparison.OrdinalIgnoreCase)) ep = ParseProxy(uri[10..], "socks", "socks5h", out error);
+            else if (uri.StartsWith("socks5://", StringComparison.OrdinalIgnoreCase)) ep = ParseProxy(uri[9..], "socks", "socks5", out error);
+            else if (uri.StartsWith("socks://", StringComparison.OrdinalIgnoreCase)) ep = ParseProxy(uri[8..], "socks", "socks", out error);
+            else if (uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) ep = ParseProxy(uri[8..], "http", "https", out error);
+            else if (uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) ep = ParseProxy(uri[7..], "http", "http", out error);
             else { error = "Unsupported link type."; return false; }
             if (ep == null) return false;
             endpoint = ep;
@@ -404,6 +453,8 @@ public static class ProfileParser
         ep.Extra = q.GetValueOrDefault("extra", "");
         var insecure = q.GetValueOrDefault("allowInsecure", q.GetValueOrDefault("insecure", ""));
         ep.AllowInsecure = insecure == "1" || insecure.Equals("true", StringComparison.OrdinalIgnoreCase);
+        ep.PinnedPeerCertSha256 = q.GetValueOrDefault("pcs", q.GetValueOrDefault("pinnedPeerCertSha256", ""));
+        ep.VerifyPeerCertByName = q.GetValueOrDefault("vcn", q.GetValueOrDefault("verifyPeerCertByName", ""));
     }
 
     public static string NormalizeNetwork(string n)
@@ -487,6 +538,8 @@ public static class ProfileParser
             ShortId = First("sid", "shortId"),
             SpiderX = First("spx", "spiderX"),
             AllowInsecure = First("allowInsecure", "insecure") is "1" or "true" or "True",
+            PinnedPeerCertSha256 = First("pcs", "pinnedPeerCertSha256"),
+            VerifyPeerCertByName = First("vcn", "verifyPeerCertByName"),
         };
         // "host" is the Host header in classic vmess JSON (address is "add");
         // only when "add" is absent was it already used as the address above.
@@ -556,6 +609,119 @@ public static class ProfileParser
             return null;
         }
         return new XrayEndpoint { Protocol = "shadowsocks", Host = host, Port = port, Method = method.Trim().ToLowerInvariant(), Id = password, Name = fragment };
+    }
+
+    /// <summary>
+    /// SOCKS5 / HTTP(S) proxy links: scheme://[user[:pass]@]host[:port][?params][#name].
+    /// Also accepts the v2rayN form with base64(user:pass) as the userinfo and
+    /// username/password query parameters. Default ports: socks 1080, http 80, https 443.
+    /// </summary>
+    private static XrayEndpoint? ParseProxy(string rest, string protocol, string scheme, out string error)
+    {
+        error = "";
+        SplitUri(rest, out var authority, out var q, out var fragment);
+        var user = "";
+        var password = "";
+        var hostPort = authority;
+        var at = authority.LastIndexOf('@');
+        if (at >= 0)
+        {
+            var userinfo = authority[..at];
+            hostPort = authority[(at + 1)..];
+            var colon = userinfo.IndexOf(':');
+            if (colon >= 0)
+            {
+                user = Uri.UnescapeDataString(userinfo[..colon]);
+                password = Uri.UnescapeDataString(userinfo[(colon + 1)..]);
+            }
+            else if (TryDecodeBase64(Uri.UnescapeDataString(userinfo), out var cred)
+                     && cred.Contains(':') && cred.All(c => !char.IsControl(c))
+                     && Convert.ToBase64String(Encoding.UTF8.GetBytes(cred)).TrimEnd('=')
+                         == Uri.UnescapeDataString(userinfo).Replace('-', '+').Replace('_', '/').TrimEnd('='))
+            {
+                // v2rayN style: socks://base64(user:pass)@host:port
+                var c = cred.IndexOf(':');
+                user = cred[..c];
+                password = cred[(c + 1)..];
+            }
+            else user = Uri.UnescapeDataString(userinfo);
+        }
+        if (user.Length == 0) user = q.GetValueOrDefault("username", q.GetValueOrDefault("user", ""));
+        if (password.Length == 0) password = q.GetValueOrDefault("password", q.GetValueOrDefault("pass", ""));
+
+        string host;
+        int port;
+        if (TryHostPort(hostPort, out host, out port)) { }
+        else if (hostPort.Length > 0 && !hostPort.Contains(':'))
+        {
+            host = hostPort;
+            port = scheme switch { "https" => 443, "http" => 80, _ => 1080 };
+        }
+        else if (hostPort.StartsWith('[') && hostPort.EndsWith(']') && hostPort.Length > 2)
+        {
+            host = hostPort[1..^1];
+            port = scheme switch { "https" => 443, "http" => 80, _ => 1080 };
+        }
+        else
+        {
+            error = $"Invalid {scheme} link: bad server address or port.";
+            return null;
+        }
+        if (host.Length == 0)
+        {
+            error = $"Invalid {scheme} link: missing server address.";
+            return null;
+        }
+
+        var security = q.GetValueOrDefault("security", scheme == "https" ? "tls" : "none").ToLowerInvariant();
+        if (security is "" or "plain" or "plaintext") security = "none";
+        if (security is not ("none" or "tls"))
+        {
+            error = $"Invalid {scheme} link: security \"{security}\" is not supported for a proxy (use none or tls).";
+            return null;
+        }
+        var headers = new List<string>();
+        foreach (var kv in q)
+        {
+            if (kv.Key.StartsWith("header.", StringComparison.OrdinalIgnoreCase) && kv.Key.Length > 7)
+                headers.Add($"{kv.Key[7..]}: {kv.Value}");
+        }
+        if (q.TryGetValue("headers", out var headersJson) && headersJson.Trim().StartsWith('{'))
+        {
+            try
+            {
+                if (JsonNode.Parse(headersJson) is JsonObject hj)
+                    foreach (var kv in hj) headers.Add($"{kv.Key}: {kv.Value}");
+            }
+            catch (JsonException)
+            {
+                error = $"Invalid {scheme} link: the headers parameter is not valid JSON.";
+                return null;
+            }
+        }
+        var insecure = q.GetValueOrDefault("allowInsecure", q.GetValueOrDefault("insecure", ""));
+        var udp = q.GetValueOrDefault("udp", "");
+        return new XrayEndpoint
+        {
+            Protocol = protocol,
+            Scheme = scheme,
+            Host = host,
+            Port = port,
+            Id = user,
+            Password = password,
+            Name = fragment,
+            Network = "tcp",
+            Security = security,
+            Sni = q.GetValueOrDefault("sni", q.GetValueOrDefault("peer", "")),
+            Alpn = q.GetValueOrDefault("alpn", ""),
+            Fingerprint = q.GetValueOrDefault("fp", q.GetValueOrDefault("fingerprint", "")),
+            HostHeader = protocol == "http" ? q.GetValueOrDefault("host", "") : "",
+            Headers = string.Join("\n", headers),
+            Udp = udp is "1" or "true" or "True",
+            AllowInsecure = insecure == "1" || insecure.Equals("true", StringComparison.OrdinalIgnoreCase),
+            PinnedPeerCertSha256 = q.GetValueOrDefault("pcs", q.GetValueOrDefault("pinnedPeerCertSha256", "")),
+            VerifyPeerCertByName = q.GetValueOrDefault("vcn", q.GetValueOrDefault("verifyPeerCertByName", "")),
+        };
     }
 
     // ---------------------------------------------------------------- Xray JSON
@@ -783,6 +949,7 @@ public static class ProfileParser
         if (TryParseEndpoint(p.Raw, out var ep, out _) && ep != null)
         {
             if (!string.IsNullOrEmpty(ep.Id)) yield return ep.Id;
+            if (!string.IsNullOrEmpty(ep.Password)) yield return ep.Password;
         }
     }
 }

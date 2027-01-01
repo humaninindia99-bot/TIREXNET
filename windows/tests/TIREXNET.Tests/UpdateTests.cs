@@ -144,6 +144,19 @@ public class UpdateTests : IDisposable
         Assert.False((await Service(same).CheckAsync("https://u.example.test/m.json", "stable")).Available);
     }
 
+    [Theory]
+    [InlineData("1.0.0", true)]    // the previous Windows release updates in-app to 3.4.1
+    [InlineData("3.4.0", true)]
+    [InlineData("3.4.1", false)]   // already on 3.4.1: never offered again
+    public async Task Check_Release341_OfferedOnlyToOlderBuilds(string current, bool available)
+    {
+        var data = Blob();
+        var server = new FakeServer { Json = ManifestJson(Release(data, "3.4.1")) };
+        var r = await Service(server, current).CheckAsync("https://u.example.test/m.json", "stable");
+        Assert.Equal(available, r.Available);
+        Assert.Equal("3.4.1", r.Latest.ToString());
+    }
+
     [Fact]
     public void Channels_StableUsersNeverSeeBeta_BetaUsersGetTheNewest()
     {

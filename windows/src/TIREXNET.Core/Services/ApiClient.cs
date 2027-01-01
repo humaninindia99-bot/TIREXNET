@@ -179,7 +179,7 @@ public sealed class ApiClient : IDisposable
         if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^[\w.\-\[\]:]+:\d{1,5}$")) return false;
         if (p != null && !string.IsNullOrEmpty(p.Server) && v.Equals(p.Server, StringComparison.OrdinalIgnoreCase)) return false;
         // The parser's own fallback names ("VLESS example.com", "WireGuard 1.2.3.4", "Xray config") carry no information.
-        if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^(vless|vmess|trojan|shadowsocks|xray|wireguard|amneziawg|openvpn|slipnet)\s+(config|[^\s]+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
+        if (System.Text.RegularExpressions.Regex.IsMatch(v, @"^(vless|vmess|trojan|shadowsocks|socks|http|xray|wireguard|amneziawg|openvpn|slipnet)\s+(config|[^\s]+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase)
             && (p == null || string.IsNullOrEmpty(p.Server) || v.EndsWith(p.Server, StringComparison.OrdinalIgnoreCase) || v.EndsWith(" config", StringComparison.OrdinalIgnoreCase))) return false;
         return true;
     }

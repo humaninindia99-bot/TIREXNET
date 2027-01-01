@@ -9,7 +9,7 @@ missing runtime fails immediately with a readable message and touches nothing on
 
 | Engine | Runtime | Driver | Protocols | Proxy mode | VPN mode | Administrator |
 |---|---|---|---|---|---|---|
-| Xray | Xray-core v26.10.21 | Wintun via tun2socks v2.5.2 (VPN mode) | VLESS, VMess, Trojan, Shadowsocks, Xray JSON; TCP/WS/gRPC/HTTP2/HTTPUpgrade/xhttp/mKCP; TLS, Reality | SOCKS5 127.0.0.1:10880, HTTP 127.0.0.1:10881 | yes (IPv4) | VPN mode only |
+| Xray | Xray-core v26.10.21 | Wintun via tun2socks v2.5.2 (VPN mode) | VLESS, VMess, Trojan, Shadowsocks, SOCKS5, HTTP/HTTPS proxy, Xray JSON; TCP/WS/gRPC/HTTP2/HTTPUpgrade/xhttp/mKCP; TLS, Reality | SOCKS5 127.0.0.1:10880, HTTP 127.0.0.1:10881 | yes (IPv4) | VPN mode only |
 | WireGuard | wireguard-windows 0.5.3 tunnel service | Wintun (inside wireguard.exe) | WireGuard | no | yes (native; IPv4/IPv6 from `AllowedIPs`) | yes |
 | AmneziaWG | amneziawg-windows-client 3.1.0 tunnel service (`amneziawg.exe`, `awg.exe`, `wintun.dll`) | Wintun | AmneziaWG: Jc, Jmin, Jmax, S1-S4, H1-H4 (numbers or ranges), I1-I5 signature chains | no | yes (native; IPv4/IPv6 from `AllowedIPs`) | yes |
 | OpenVPN | **Not shipped** (by decision); the code below is kept for recognising profiles and for tests, `IsRuntimeAvailable` is always false | — | — |

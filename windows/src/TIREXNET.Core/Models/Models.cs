@@ -15,7 +15,7 @@ public sealed class Profile
     public string Id { get; set; } = Guid.NewGuid().ToString("N");
     public string Name { get; set; } = "Unnamed";
     public EngineKind Engine { get; set; } = EngineKind.Xray;
-    /// <summary>vless, vmess, trojan, shadowsocks, xray-json, wireguard, amneziawg, openvpn or slipnet.</summary>
+    /// <summary>vless, vmess, trojan, shadowsocks, socks, http, xray-json, wireguard, amneziawg, openvpn or slipnet.</summary>
     public string Protocol { get; set; } = "";
     public string Server { get; set; } = "";
     public int Port { get; set; }
@@ -58,6 +58,8 @@ public sealed class Profile
         "vmess" => "VM",
         "trojan" => "TR",
         "shadowsocks" => "SS",
+        "socks" => "S5",
+        "http" => "HT",
         "xray-json" => "XJ",
         "wireguard" => "WG",
         "amneziawg" => "AW",
@@ -88,7 +90,13 @@ public sealed class Profile
         EngineKind.TirexNetDns => "TIREXNET DNS",
         EngineKind.DnsChanger => "DNS Changer",
         EngineKind.TheFeed => "TheFeed",
-        _ => Protocol == "snispoof" ? "Patterniha" : "Xray",
+        _ => Protocol switch
+        {
+            "snispoof" => "Patterniha",
+            "socks" => "SOCKS5",
+            "http" => "HTTP proxy",
+            _ => "Xray",
+        },
     };
 
     /// <summary>Last latency measurement (not persisted): -1 unknown, -2 timeout, -3 failed, otherwise milliseconds.</summary>

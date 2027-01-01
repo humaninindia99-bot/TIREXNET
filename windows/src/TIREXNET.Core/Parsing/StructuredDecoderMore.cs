@@ -912,7 +912,7 @@ public static partial class StructuredDecoder
         var values = ManualProfile.Defaults("xray-json");
         var stem = string.IsNullOrEmpty(fileName) ? null : Path.GetFileNameWithoutExtension(fileName);
         values["name"] = JsonText(root["remarks"]) is { Length: > 0 } remarks ? remarks : stem ?? "Xray config";
-        values["protocol"] = protocol is "vless" or "vmess" or "trojan" or "shadowsocks" ? protocol : "vless";
+        values["protocol"] = protocol is "vless" or "vmess" or "trojan" or "shadowsocks" or "socks" or "http" ? protocol : "vless";
         JsonObject? target = null;
         if (settings["vnext"] is JsonArray vnext && vnext.OfType<JsonObject>().FirstOrDefault() is { } v0)
         {
@@ -925,14 +925,29 @@ public static partial class StructuredDecoder
         else if (settings["servers"] is JsonArray servers && servers.OfType<JsonObject>().FirstOrDefault() is { } s0)
         {
             target = s0;
-            values["id"] = JsonText(s0["password"]);
-            values["method"] = JsonText(s0["method"]) is { Length: > 0 } meth ? meth : "aes-256-gcm";
+            if (protocol is "socks" or "http")
+            {
+                var proxyUser = (s0["users"] as JsonArray)?.OfType<JsonObject>().FirstOrDefault();
+                values["id"] = JsonText(proxyUser?["user"]);
+                values["password"] = JsonText(proxyUser?["pass"]);
+                if (s0["headers"] is JsonObject proxyHeaders)
+                    values["headers"] = string.Join("\n", proxyHeaders
+                        .Where(kv => !kv.Key.Equals("Host", StringComparison.OrdinalIgnoreCase))
+                        .Select(kv => $"{kv.Key}: {JsonText(kv.Value)}"));
+                values["hostHeader"] = JsonText((s0["headers"] as JsonObject)?["Host"]);
+            }
+            else
+            {
+                values["id"] = JsonText(s0["password"]);
+                values["method"] = JsonText(s0["method"]) is { Length: > 0 } meth ? meth : "aes-256-gcm";
+            }
         }
         else target = settings;
         values["host"] = JsonText(target["address"]);
         values["port"] = JsonText(target["port"]) is { Length: > 0 } port ? port : "443";
         values["network"] = ProfileParser.NormalizeNetwork(JsonText(stream["network"]) is { Length: > 0 } net ? net : "tcp");
         values["security"] = JsonText(stream["security"]) is { Length: > 0 } sec ? sec : "none";
+        values["proxyTls"] = values["security"] == "tls" ? "true" : "false";
         values["sni"] = JsonText(tls["serverName"]);
         values["fingerprint"] = JsonText(tls["fingerprint"]);
         values["alpn"] = tls["alpn"] is JsonArray alpn
@@ -940,13 +955,16 @@ public static partial class StructuredDecoder
         values["publicKey"] = JsonText(tls["publicKey"]);
         values["shortId"] = JsonText(tls["shortId"]);
         values["allowInsecure"] = JsonText(tls["allowInsecure"]).Equals("true", StringComparison.OrdinalIgnoreCase) ? "true" : "false";
+        values["pinnedPeerCertSha256"] = JsonText(tls["pinnedPeerCertSha256"]);
+        values["verifyPeerCertByName"] = JsonText(tls["verifyPeerCertByName"]);
         var ws = stream["wsSettings"] as JsonObject ?? stream["httpupgradeSettings"] as JsonObject;
         var xhttp = stream["xhttpSettings"] as JsonObject;
         var http = stream["httpSettings"] as JsonObject;
         values["path"] = JsonText(ws?["path"]) is { Length: > 0 } wp ? wp :
             JsonText(xhttp?["path"]) is { Length: > 0 } xp ? xp : JsonText(http?["path"]);
         values["hostHeader"] = JsonText((ws?["headers"] as JsonObject)?["Host"]) is { Length: > 0 } hh ? hh :
-            JsonText(xhttp?["host"]);
+            JsonText(xhttp?["host"]) is { Length: > 0 } xh ? xh :
+            values.TryGetValue("hostHeader", out var proxyHost) ? proxyHost : "";
         values["serviceName"] = JsonText((stream["grpcSettings"] as JsonObject)?["serviceName"]);
 
         // Every other leaf of the document (other outbounds, routing, dns, inbounds, …)
@@ -987,8 +1005,10 @@ public static partial class StructuredDecoder
                Regex.IsMatch(rest, @"^settings\.(vnext\[0\]|servers\[0\])\.(address|port)$") ||
                Regex.IsMatch(rest, @"^settings\.vnext\[0\]\.users\[0\]\.(id|flow|encryption)$") ||
                Regex.IsMatch(rest, @"^settings\.servers\[0\]\.(password|method)$") ||
+               Regex.IsMatch(rest, @"^settings\.servers\[0\]\.users\[0\]\.(user|pass)$") ||
+               Regex.IsMatch(rest, @"^settings\.servers\[0\]\.headers\..+$") ||
                Regex.IsMatch(rest, @"^streamSettings\.(network|security)$") ||
-               Regex.IsMatch(rest, @"^streamSettings\.(tlsSettings|realitySettings)\.(serverName|fingerprint|alpn|allowInsecure|publicKey|shortId)$") ||
+               Regex.IsMatch(rest, @"^streamSettings\.(tlsSettings|realitySettings)\.(serverName|fingerprint|alpn|allowInsecure|pinnedPeerCertSha256|verifyPeerCertByName|publicKey|shortId)$") ||
                Regex.IsMatch(rest, @"^streamSettings\.(wsSettings|httpupgradeSettings)\.(path|headers\.Host)$") ||
                Regex.IsMatch(rest, @"^streamSettings\.xhttpSettings\.(path|host)$") ||
                Regex.IsMatch(rest, @"^streamSettings\.httpSettings\.path$") ||
@@ -1012,22 +1032,31 @@ public static partial class StructuredDecoder
         if (host.Length == 0) return Fail("Address is required.", "host");
         if (!int.TryParse(Get(values, "port"), out var port) || port is < 1 or > 65535)
             return Fail("Port must be between 1 and 65535.", "port");
-        if (Get(values, "id").Length == 0) return Fail("UUID / password is required.", "id");
+        if (protocol is not ("socks" or "http") && Get(values, "id").Length == 0) return Fail("UUID / password is required.", "id");
+        if (protocol is "socks" or "http" && Get(values, "id").Length == 0 && RawGet(values, "password").Length > 0)
+            return Fail("The proxy has a password but no username.", "id");
 
         // Friendly fields are written through a fresh endpoint-shaped outbound, merged
         // over the original outbound so unmapped keys (tag, mux, sockopt, …) survive.
         var ep = new XrayEndpoint
         {
             Protocol = protocol, Host = host, Port = port, Id = RawGet(values, "id"),
+            Password = protocol is "socks" or "http" ? RawGet(values, "password") : "",
+            Headers = protocol == "http" ? RawGet(values, "headers").Trim() : "",
             Method = Get(values, "method"), Flow = Get(values, "flow"),
             Encryption = Get(values, "encryption") is { Length: > 0 } enc ? enc : "none",
-            Network = ProfileParser.NormalizeNetwork(Get(values, "network") is { Length: > 0 } net ? net : "tcp"),
-            Security = Get(values, "security") is { Length: > 0 } sec ? sec.ToLowerInvariant() : "none",
+            Network = protocol is "socks" or "http" ? "tcp"
+                : ProfileParser.NormalizeNetwork(Get(values, "network") is { Length: > 0 } net ? net : "tcp"),
+            Security = protocol is "socks" or "http"
+                ? (Get(values, "proxyTls").Equals("true", StringComparison.OrdinalIgnoreCase) ? "tls" : "none")
+                : Get(values, "security") is { Length: > 0 } sec ? sec.ToLowerInvariant() : "none",
             Sni = Get(values, "sni"), Fingerprint = Get(values, "fingerprint"), Alpn = Get(values, "alpn"),
             PublicKey = Get(values, "publicKey"), ShortId = Get(values, "shortId"),
             Path = Get(values, "path"), HostHeader = Get(values, "hostHeader"),
             ServiceName = Get(values, "serviceName"),
             AllowInsecure = Get(values, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase),
+            PinnedPeerCertSha256 = Get(values, "pinnedPeerCertSha256"),
+            VerifyPeerCertByName = Get(values, "verifyPeerCertByName"),
             Name = Get(values, "name"),
         };
         var fresh = ManualProfile.XrayJsonFromEndpoint(ep, Get(values, "name"));
@@ -1038,7 +1067,8 @@ public static partial class StructuredDecoder
         var freshSettings = freshOutbound!["settings"] as JsonObject;
         foreach (var kv in freshSettings!) settings[kv.Key] = kv.Value?.DeepClone();
         outbound["settings"] = settings;
-        if (protocol == "shadowsocks") outbound.Remove("streamSettings");
+        if (protocol == "shadowsocks" || (protocol is "socks" or "http" && ep.Security != "tls"))
+            outbound.Remove("streamSettings");
         else
         {
             var stream = outbound["streamSettings"] as JsonObject ?? new JsonObject();

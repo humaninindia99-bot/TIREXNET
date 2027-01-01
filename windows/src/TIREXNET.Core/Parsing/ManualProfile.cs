@@ -51,6 +51,8 @@ public static partial class ManualProfile
         new ManualProtocol("vmess", "VMess", "Xray"),
         new ManualProtocol("trojan", "Trojan", "Xray"),
         new ManualProtocol("shadowsocks", "Shadowsocks", "Xray"),
+        new ManualProtocol("socks", "SOCKS5 proxy", "Xray"),
+        new ManualProtocol("http", "HTTP / HTTPS proxy", "Xray"),
         new ManualProtocol("wireguard", "WireGuard", "VPN"),
         new ManualProtocol("amneziawg", "AmneziaWG", "VPN"),
         new ManualProtocol("slipnet-ss", "Slipstream", "SlipNet"),
@@ -84,7 +86,7 @@ public static partial class ManualProfile
 
     private static string Get(IReadOnlyDictionary<string, string> v, string key) => v.TryGetValue(key, out var x) ? (x ?? "").Trim() : "";
 
-    public static bool IsXray(string protocol) => protocol is "vless" or "vmess" or "trojan" or "shadowsocks";
+    public static bool IsXray(string protocol) => protocol is "vless" or "vmess" or "trojan" or "shadowsocks" or "socks" or "http";
 
     public static IReadOnlyList<FieldSpec> Fields(string protocol)
     {
@@ -94,7 +96,8 @@ public static partial class ManualProfile
         {
             new() { Key = "name", Label = "Name", Hint = "Optional" },
             new() { Key = "host", Label = "Address", Required = true, Hint = "server.example.com or IP" },
-            new() { Key = "port", Label = "Port", Kind = FieldKind.Number, Required = true, Default = "443" },
+            new() { Key = "port", Label = "Port", Kind = FieldKind.Number, Required = true,
+                Default = protocol == "socks" ? "1080" : protocol == "http" ? "8080" : "443" },
         };
         switch (protocol)
         {
@@ -115,6 +118,37 @@ public static partial class ManualProfile
                 list.Add(new() { Key = "method", Label = "Method", Kind = FieldKind.Choice, Choices = SsMethods, Default = "aes-256-gcm", Required = true });
                 list.Add(new() { Key = "id", Label = "Password", Required = true, Kind = FieldKind.Secret });
                 return list;   // plain Shadowsocks links carry no transport options
+            case "socks":
+            case "http":
+            {
+                if (protocol == "socks")
+                    list.Add(new() { Key = "scheme", Label = "Link scheme", Kind = FieldKind.Choice,
+                        Choices = new[] { "socks5", "socks", "socks5h" }, Default = "socks5" });
+                list.Add(new() { Key = "username", Label = "Username", Hint = "Optional (empty = no authentication)" });
+                list.Add(new() { Key = "password", Label = "Password", Kind = FieldKind.Secret, Hint = "Optional" });
+                if (protocol == "socks")
+                    list.Add(new() { Key = "udp", Label = "UDP relay (udp=1)", Kind = FieldKind.Choice,
+                        Choices = new[] { "false", "true" }, Default = "false", Advanced = true });
+                else
+                {
+                    list.Add(new() { Key = "hostHeader", Label = "Host header", Advanced = true });
+                    list.Add(new() { Key = "headers", Label = "Extra headers", Kind = FieldKind.Multiline, Advanced = true,
+                        Hint = "One \"Name: value\" per line (optional)" });
+                }
+                var proxyTls = (Func<IReadOnlyDictionary<string, string>, bool>)(v => Is(v, "security", "tls"));
+                list.Add(new() { Key = "security", Label = protocol == "http" ? "TLS (https proxy)" : "TLS to the proxy",
+                    Kind = FieldKind.Choice, Choices = new[] { "none", "tls" }, Default = "none" });
+                list.Add(new() { Key = "sni", Label = "SNI (TLS server name)", ShowWhen = proxyTls });
+                list.Add(new() { Key = "fingerprint", Label = "Fingerprint", Kind = FieldKind.Choice, ShowWhen = proxyTls,
+                    Choices = new[] { "", "chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized" } });
+                list.Add(new() { Key = "alpn", Label = "ALPN", Hint = "h2,http/1.1", Advanced = true, ShowWhen = proxyTls });
+                list.Add(new() { Key = "allowInsecure", Label = "Allow insecure certificates (legacy flag)", Kind = FieldKind.Choice,
+                    Choices = new[] { "false", "true" }, Default = "false", Advanced = true, ShowWhen = proxyTls,
+                    Hint = "Xray no longer skips verification; pin the cert with pcs instead" });
+                list.Add(new() { Key = "pinnedPeerCertSha256", Label = "Pinned cert SHA-256 (pcs)", Advanced = true, Hint = "64 hex chars; trusts a self-signed server cert", ShowWhen = proxyTls });
+                list.Add(new() { Key = "verifyPeerCertByName", Label = "Verify cert by name (vcn)", Advanced = true, Hint = "Name the certificate is verified against", ShowWhen = proxyTls });
+                return list;   // proxies have no Xray transport options beyond optional TLS
+            }
         }
         var tls = (Func<IReadOnlyDictionary<string, string>, bool>)(v => Is(v, "security", "tls", "reality"));
         list.Add(new() { Key = "network", Label = "Network", Kind = FieldKind.Choice, Choices = new[] { "tcp", "ws", "grpc", "xhttp", "httpupgrade", "http", "kcp" }, Default = "tcp" });
@@ -134,7 +168,10 @@ public static partial class ManualProfile
         list.Add(new() { Key = "seed", Label = "Seed (kcp)", Advanced = true, ShowWhen = v => Is(v, "network", "kcp") });
         list.Add(new() { Key = "headerType", Label = "Header type", Kind = FieldKind.Choice, Advanced = true, Default = "none",
             Choices = new[] { "none", "srtp", "utp", "wechat-video", "dtls", "wireguard" }, ShowWhen = v => Is(v, "network", "kcp", "tcp") });
-        list.Add(new() { Key = "allowInsecure", Label = "Allow insecure certificates", Kind = FieldKind.Choice, Choices = new[] { "false", "true" }, Default = "false", Advanced = true, ShowWhen = v => Is(v, "security", "tls") });
+        list.Add(new() { Key = "allowInsecure", Label = "Allow insecure certificates (legacy flag)", Kind = FieldKind.Choice, Choices = new[] { "false", "true" }, Default = "false", Advanced = true, ShowWhen = v => Is(v, "security", "tls"),
+            Hint = "Xray no longer skips verification; pin the cert with pcs instead" });
+        list.Add(new() { Key = "pinnedPeerCertSha256", Label = "Pinned cert SHA-256 (pcs)", Advanced = true, Hint = "64 hex chars; trusts a self-signed server cert", ShowWhen = v => Is(v, "security", "tls") });
+        list.Add(new() { Key = "verifyPeerCertByName", Label = "Verify cert by name (vcn)", Advanced = true, Hint = "Name the certificate is verified against", ShowWhen = v => Is(v, "security", "tls") });
         return list;
     }
 
@@ -199,6 +236,13 @@ public static partial class ManualProfile
         d["seed"] = ep.Seed ?? "";
         d["headerType"] = string.IsNullOrEmpty(ep.HeaderType) ? "none" : ep.HeaderType;
         d["allowInsecure"] = ep.AllowInsecure ? "true" : "false";
+        d["pinnedPeerCertSha256"] = ep.PinnedPeerCertSha256 ?? "";
+        d["verifyPeerCertByName"] = ep.VerifyPeerCertByName ?? "";
+        d["username"] = ep.Id ?? "";
+        d["password"] = ep.Password ?? "";
+        d["scheme"] = string.IsNullOrEmpty(ep.Scheme) ? "socks5" : ep.Scheme;
+        d["udp"] = ep.Udp ? "true" : "false";
+        d["headers"] = ep.Headers ?? "";
         return d;
     }
 
@@ -222,10 +266,34 @@ public static partial class ManualProfile
         if (host.StartsWith('[') && host.EndsWith(']')) host = host[1..^1];
         if (!int.TryParse(Get(v, "port"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port) || port is < 1 or > 65535)
             return Fail("Port must be a number between 1 and 65535.", "port");
-        var id = Get(v, "id");
+        var id = protocol is "socks" or "http" ? Get(v, "username") : Get(v, "id");
         if (protocol is "vless" or "vmess" && !Guid.TryParse(id, out _)) return Fail("UUID is not valid (expected xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).", "id");
         var ep = new XrayEndpoint { Protocol = protocol, Host = host, Port = port, Id = id, Name = Get(v, "name") };
-        if (protocol == "shadowsocks")
+        if (protocol is "socks" or "http")
+        {
+            // Username/password are taken verbatim (not trimmed): spaces can be significant.
+            ep.Id = v.TryGetValue("username", out var un) ? un ?? "" : "";
+            ep.Password = v.TryGetValue("password", out var pw) ? pw ?? "" : "";
+            if (ep.Id.Length == 0 && ep.Password.Length > 0)
+                return Fail("The proxy has a password but no username.", "username");
+            ep.Scheme = protocol == "socks"
+                ? (Get(v, "scheme") is "socks" or "socks5" or "socks5h" ? Get(v, "scheme") : "socks5")
+                : "";
+            ep.Network = "tcp";
+            ep.Security = Get(v, "security").ToLowerInvariant() == "tls" ? "tls" : "none";
+            ep.Sni = Get(v, "sni");
+            ep.Fingerprint = Get(v, "fingerprint");
+            ep.Alpn = Get(v, "alpn");
+            ep.AllowInsecure = Get(v, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase);
+            ep.PinnedPeerCertSha256 = Get(v, "pinnedPeerCertSha256");
+            ep.VerifyPeerCertByName = Get(v, "verifyPeerCertByName");
+            ep.Udp = protocol == "socks" && Get(v, "udp").Equals("true", StringComparison.OrdinalIgnoreCase);
+            ep.HostHeader = protocol == "http" ? Get(v, "hostHeader") : "";
+            ep.Headers = protocol == "http" ? (v.TryGetValue("headers", out var hd) ? (hd ?? "").Trim() : "") : "";
+            foreach (var line in ep.Headers.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                if (line.IndexOf(':') <= 0) return Fail($"Invalid header \"{line}\" (expected \"Name: value\").", "headers");
+        }
+        else if (protocol == "shadowsocks")
         {
             ep.Method = Get(v, "method").ToLowerInvariant();
             if (!SsMethods.Contains(ep.Method)) return Fail("Shadowsocks method is not supported.", "method");
@@ -250,6 +318,8 @@ public static partial class ManualProfile
             ep.Seed = Get(v, "seed");
             ep.HeaderType = Get(v, "headerType") is { Length: > 0 } ht ? ht : "none";
             ep.AllowInsecure = Get(v, "allowInsecure").Equals("true", StringComparison.OrdinalIgnoreCase);
+            ep.PinnedPeerCertSha256 = Get(v, "pinnedPeerCertSha256");
+            ep.VerifyPeerCertByName = Get(v, "verifyPeerCertByName");
             if (ep.Network == "grpc" && ep.ServiceName.Length == 0 && ep.Path.Length > 0) ep.ServiceName = ep.Path;
             if (protocol == "vless")
             {

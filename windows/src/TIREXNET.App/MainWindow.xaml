@@ -259,7 +259,7 @@
           <Border Grid.Row="2" Style="{StaticResource GlassCard}">
             <Grid>
               <ListBox x:Name="ProfilesList" ItemTemplate="{StaticResource ProfileTemplate}" SelectionChanged="OnProfilesSelectionChanged" />
-              <TextBlock x:Name="ProfilesEmptyHint" Text="No profiles yet. Paste a vless://, vmess://, trojan://, ss://, slipnet://, tirexnet:// or thefeed:// (Telegram) link, scan a QR code, import a WireGuard / AmneziaWG .conf, OpenVPN .ovpn or Xray JSON file, or sign in on the Account page."
+              <TextBlock x:Name="ProfilesEmptyHint" Text="No profiles yet. Paste a vless://, vmess://, trojan://, ss://, socks5://, http://, https:// (proxy), slipnet://, tirexnet:// or thefeed:// (Telegram) link, scan a QR code, import a WireGuard / AmneziaWG .conf, OpenVPN .ovpn or Xray JSON file, or sign in on the Account page."
                          Style="{StaticResource Caption}" TextWrapping="Wrap" TextAlignment="Center" MaxWidth="420" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed" />
             </Grid>
           </Border>

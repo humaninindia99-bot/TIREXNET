@@ -11,5 +11,5 @@
   (`/VERYSILENT /CLOSEAPPLICATIONS /RESTARTAPPLICATIONS`). Profiles and settings live in `%APPDATA%\TIREXNET` and are not touched.
 * **Rollback**: if the new version is neither the old nor the new version after install, or never reaches a healthy start within 3 launches, the backup is restored
   (a running, locked executable is renamed aside first). Confirmed updates delete the backup.
-* **Releasing**: bump `APP_VERSION` in the build workflow (it sets both the assembly and installer versions), build, run the manifest script, upload both files.
+* **Releasing**: bump `APP_VERSION` in the build workflow and `Version`/`AssemblyVersion` in `windows/Directory.Build.props` together (the manifest version is read from the props file and the app compares it with its assembly version; they must match or the update is offered again after installing). The Windows workflow then builds, generates `windows-update.json` for the x64 installer and uploads both to the `windows-latest` release, which is the app's default manifest URL.
 * **Not covered**: delta updates; the update server itself; revocation checks (offline-friendly Authenticode validation).

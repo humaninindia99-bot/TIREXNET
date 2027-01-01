@@ -254,10 +254,18 @@ public static partial class ManualProfile
     {
         new FieldSpec { Key = "name", Label = "Remarks / profile name", Default = "Xray config" },
         new FieldSpec { Key = "protocol", Label = "Outbound protocol", Kind = FieldKind.Choice,
-            Choices = new[] { "vless", "vmess", "trojan", "shadowsocks" }, Default = "vless", Required = true },
+            Choices = new[] { "vless", "vmess", "trojan", "shadowsocks", "socks", "http" }, Default = "vless", Required = true },
         new FieldSpec { Key = "host", Label = "Address", Required = true, Hint = "server.example.com or IP" },
         new FieldSpec { Key = "port", Label = "Port", Kind = FieldKind.Number, Required = true, Default = "443" },
-        new FieldSpec { Key = "id", Label = "UUID / password", Required = true, Kind = FieldKind.Secret },
+        // Not Required here: SOCKS/HTTP proxies may have no username; the link
+        // builder enforces UUID/password for the protocols that need one.
+        new FieldSpec { Key = "id", Label = "UUID / password / proxy username", Kind = FieldKind.Secret },
+        new FieldSpec { Key = "password", Label = "Proxy password", Kind = FieldKind.Secret,
+            ShowWhen = v => Is(v, "protocol", "socks", "http") },
+        new FieldSpec { Key = "headers", Label = "Proxy headers (HTTP)", Kind = FieldKind.Multiline, Advanced = true,
+            Hint = "One \"Name: value\" per line (optional)", ShowWhen = v => Is(v, "protocol", "http") },
+        new FieldSpec { Key = "proxyTls", Label = "TLS to the proxy (https)", Kind = FieldKind.Choice,
+            Choices = new[] { "false", "true" }, Default = "false", ShowWhen = v => Is(v, "protocol", "socks", "http") },
         new FieldSpec { Key = "method", Label = "Method (Shadowsocks)", Kind = FieldKind.Choice, Choices = SsMethods, Default = "aes-256-gcm",
             ShowWhen = v => Is(v, "protocol", "shadowsocks") },
         new FieldSpec { Key = "flow", Label = "Flow (VLESS)", Kind = FieldKind.Choice,
@@ -278,8 +286,10 @@ public static partial class ManualProfile
         new FieldSpec { Key = "path", Label = "Path", Hint = "/" },
         new FieldSpec { Key = "hostHeader", Label = "Host header" },
         new FieldSpec { Key = "serviceName", Label = "Service name (gRPC)", ShowWhen = v => Is(v, "network", "grpc") },
-        new FieldSpec { Key = "allowInsecure", Label = "Allow insecure certificates", Kind = FieldKind.Choice,
+        new FieldSpec { Key = "allowInsecure", Label = "Allow insecure certificates (legacy flag)", Kind = FieldKind.Choice,
             Choices = new[] { "false", "true" }, Default = "false", Advanced = true },
+        new FieldSpec { Key = "pinnedPeerCertSha256", Label = "Pinned cert SHA-256 (pcs)", Advanced = true, Hint = "64 hex chars; trusts a self-signed server cert" },
+        new FieldSpec { Key = "verifyPeerCertByName", Label = "Verify cert by name (vcn)", Advanced = true, Hint = "Name the certificate is verified against" },
     };
 
     private static ManualResult BuildXrayJson(IReadOnlyDictionary<string, string> v)
@@ -287,6 +297,15 @@ public static partial class ManualProfile
         var protocol = Get(v, "protocol") is { Length: > 0 } p ? p.ToLowerInvariant() : "vless";
         // Reuse the Xray link builder for validation, then wrap the endpoint as JSON.
         var linkValues = new Dictionary<string, string>(v, StringComparer.Ordinal);
+        if (protocol is "socks" or "http")
+        {
+            // The proxy link builder reads username/security; the JSON form
+            // carries the username in "id" and TLS in "proxyTls".
+            linkValues["username"] = Get(v, "id");
+            linkValues["scheme"] = "socks5";
+            linkValues["security"] = Get(v, "proxyTls").Equals("true", StringComparison.OrdinalIgnoreCase) ? "tls" : "none";
+            linkValues["network"] = "tcp";
+        }
         var linkProtocol = protocol == "shadowsocks" ? "shadowsocks" : protocol;
         var built = Build(linkProtocol, linkValues);
         if (!built.Ok) return built;
@@ -330,6 +349,24 @@ public static partial class ManualProfile
                 }),
             };
         }
+        else if (ep.Protocol is "socks" or "http")
+        {
+            var server = new JsonObject { ["address"] = ep.Host, ["port"] = ep.Port };
+            if (!string.IsNullOrEmpty(ep.Id) || !string.IsNullOrEmpty(ep.Password))
+                server["users"] = new JsonArray(new JsonObject { ["user"] = ep.Id ?? "", ["pass"] = ep.Password ?? "" });
+            if (ep.Protocol == "http")
+            {
+                var headers = new JsonObject();
+                if (!string.IsNullOrEmpty(ep.HostHeader)) headers["Host"] = ep.HostHeader;
+                foreach (var line in (ep.Headers ?? "").Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    var colon = line.IndexOf(':');
+                    if (colon > 0) headers[line[..colon].Trim()] = line[(colon + 1)..].Trim();
+                }
+                if (headers.Count > 0) server["headers"] = headers;
+            }
+            settings = new JsonObject { ["servers"] = new JsonArray(server) };
+        }
         else
         {
             var server = new JsonObject { ["address"] = ep.Host, ["port"] = ep.Port, ["password"] = ep.Id };
@@ -342,7 +379,7 @@ public static partial class ManualProfile
             ["protocol"] = ep.Protocol,
             ["settings"] = settings,
         };
-        if (ep.Protocol != "shadowsocks")
+        if (ep.Protocol != "shadowsocks" && (ep.Protocol is not ("socks" or "http") || ep.Security == "tls"))
         {
             var stream = new JsonObject
             {
@@ -357,7 +394,8 @@ public static partial class ManualProfile
                 if (!string.IsNullOrEmpty(ep.Alpn))
                     tls["alpn"] = new JsonArray(ep.Alpn.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                         .Select(a => (JsonNode)a).ToArray());
-                if (ep.AllowInsecure) tls["allowInsecure"] = true;
+                if (!string.IsNullOrEmpty(ep.PinnedPeerCertSha256)) tls["pinnedPeerCertSha256"] = ep.PinnedPeerCertSha256;
+                if (!string.IsNullOrEmpty(ep.VerifyPeerCertByName)) tls["verifyPeerCertByName"] = ep.VerifyPeerCertByName;
                 if (ep.Security == "reality")
                 {
                     if (!string.IsNullOrEmpty(ep.PublicKey)) tls["publicKey"] = ep.PublicKey;
