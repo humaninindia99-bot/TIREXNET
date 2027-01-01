@@ -144,7 +144,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,i686-linux-android,x86_64-linux-android
 
       - name: Stage SlipNet source and resources
         shell: bash
@@ -279,6 +279,7 @@ jobs:
           export OPENSSL_VERSION="3.0.15"
           export OUTPUT_DIR="$RUNNER_TEMP/android-openssl/android-ssl"
 
+          sed -i "s/__ANDROID_API__=26/__ANDROID_API__=23/g; s/android-26/android-23/g" app/scripts/build-openssl-android.sh || true
           bash app/scripts/build-openssl-android.sh
 
           mkdir -p "$HOME/android-openssl"
@@ -294,7 +295,7 @@ jobs:
           # Rust slipstream build for those ABIs). Best effort per ABI: a
           # failure here only loses that ABI's slipstream build later, it
           # must never break the arm64 build above.
-          for pair in "armeabi-v7a android-arm" "x86_64 android-x86_64"; do
+          for pair in "armeabi-v7a android-arm" "x86 android-x86" "x86_64 android-x86_64"; do
             set -- $pair; abi="$1"; target="$2"
             if [ -s "$HOME/android-openssl/android-ssl/$abi/lib/libssl.a" ]; then
               echo "OpenSSL for $abi already present"; continue
@@ -310,7 +311,7 @@ jobs:
               cd "openssl-$OPENSSL_VERSION-$abi"
               export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
               export PATH="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin:$PATH"
-              ./Configure "$target" -D__ANDROID_API__=26 no-shared no-tests --prefix="$HOME/android-openssl/android-ssl/$abi"
+              ./Configure "$target" -D__ANDROID_API__=23 no-shared no-tests --prefix="$HOME/android-openssl/android-ssl/$abi"
               make -j"$(nproc)" build_sw
               make install_sw
             ); then
@@ -364,7 +365,7 @@ jobs:
           XRAY_DIR="$(cd "$GITHUB_WORKSPACE/.native-src/xray" && pwd -P)"
           BIND_DIR="$GITHUB_WORKSPACE/.native-src/slipnet/gomobile-build"
           NDK_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
-          NDK_CC="$NDK_BIN/aarch64-linux-android24-clang"
+          NDK_CC="$NDK_BIN/aarch64-linux-android23-clang"
 
           export PATH="$(go env GOPATH)/bin:$PATH"
 
@@ -450,7 +451,7 @@ jobs:
 
           # Multi-ABI: the same Xray package must also load for
           # armeabi-v7a (GOARCH=arm) and x86_64 (GOARCH=amd64).
-          for pair in "arm armv7a-linux-androideabi24-clang" "amd64 x86_64-linux-android24-clang"; do
+          for pair in "arm armv7a-linux-androideabi23-clang" "386 i686-linux-android23-clang" "amd64 x86_64-linux-android23-clang"; do
             set -- $pair
             echo "::group::Xray package as loaded for android/$1"
             (
@@ -535,7 +536,12 @@ jobs:
           # (android/arm = armeabi-v7a 32-bit, android/arm64 = arm64-v8a,
           # android/amd64 = x86_64) so libgojni.so exists for all ABIs.
           # The build step below falls back gracefully if a target fails.
-          if "android/arm,android/arm64,android/amd64" not in text:
+          # Add android/386 (x86) so no phone/emulator ABI is left out.
+          text = text.replace(
+              "android/arm,android/arm64,android/amd64",
+              "android/arm,android/arm64,android/386,android/amd64",
+          )
+          if "android/arm,android/arm64,android/386,android/amd64" not in text:
               print("WARNING: upstream gomobile target list not found verbatim; leaving Makefile targets as-is.")
 
           def add_flag(line):
@@ -586,7 +592,7 @@ jobs:
           else
             echo "::warning::gomobile build-full failed for the full target list; retrying arm64+amd64."
             rm -f ../app/libs/golibs-full.aar
-            sed -i 's#android/arm,android/arm64,android/amd64#android/arm64,android/amd64#' Makefile
+            sed -i 's#android/arm,android/arm64,android/386,android/amd64#android/arm64,android/amd64#' Makefile
             if make build-full; then
               echo "::warning::Combined AAR has no armeabi-v7a libgojni.so (32-bit Go runtime unavailable)."
             else
@@ -661,7 +667,7 @@ jobs:
             echo "::error::Expected exactly one jni/arm64-v8a/libgojni.so, found $GOJNI_ARM64"
             exit 1
           }
-          for abi in armeabi-v7a x86_64; do
+          for abi in armeabi-v7a x86 x86_64; do
             if grep -qx "jni/$abi/libgojni.so" "$RUNNER_TEMP/golibs-aar.txt"; then
               echo "libgojni.so present for $abi"
             else
@@ -791,16 +797,16 @@ jobs:
 
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.2.12479018"
 
-          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+          rustup target add aarch64-linux-android armv7-linux-androideabi i686-linux-android x86_64-linux-android
           cargo install cargo-ndk --locked
 
           cd .native-src/mhrv
 
           # arm64-v8a is mandatory (previous behaviour); armeabi-v7a and
           # x86_64 are built too and only warn on failure.
-          for abi in arm64-v8a armeabi-v7a x86_64; do
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
             echo "::group::MHRV cargo-ndk $abi"
-            if cargo ndk -t "$abi" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" build --release --lib; then
+            if cargo ndk --platform 23 -t "$abi" -o "$GITHUB_WORKSPACE/app/src/main/jniLibs" build --release --lib; then
               ABI_DIR="$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
               shopt -s nullglob
               TUN2PROXY_LIBS=("$ABI_DIR"/libtun2proxy-*.so)
@@ -846,7 +852,7 @@ jobs:
           # Usage: build_go_engine <libname.so> <package>
           build_go_engine() {
             local lib="$1" pkg="$2" abi goarch
-            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86 386" "x86_64 amd64"; do
               set -- $pair; abi="$1"; goarch="$2"
               mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
               echo "::group::$lib for $abi (GOARCH=$goarch)"
@@ -899,7 +905,7 @@ jobs:
           # Usage: build_go_engine <libname.so> <package>
           build_go_engine() {
             local lib="$1" pkg="$2" abi goarch
-            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86 386" "x86_64 amd64"; do
               set -- $pair; abi="$1"; goarch="$2"
               mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
               echo "::group::$lib for $abi (GOARCH=$goarch)"
@@ -948,7 +954,7 @@ jobs:
           # Usage: build_go_engine <libname.so> <package>
           build_go_engine() {
             local lib="$1" pkg="$2" abi goarch
-            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86 386" "x86_64 amd64"; do
               set -- $pair; abi="$1"; goarch="$2"
               mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
               echo "::group::$lib for $abi (GOARCH=$goarch)"
@@ -993,7 +999,7 @@ jobs:
           # Usage: build_go_engine <libname.so> <package>
           build_go_engine() {
             local lib="$1" pkg="$2" abi goarch
-            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86_64 amd64"; do
+            for pair in "arm64-v8a arm64" "armeabi-v7a arm" "x86 386" "x86_64 amd64"; do
               set -- $pair; abi="$1"; goarch="$2"
               mkdir -p "$GITHUB_WORKSPACE/app/src/main/jniLibs/$abi"
               echo "::group::$lib for $abi (GOARCH=$goarch)"
@@ -1094,7 +1100,7 @@ jobs:
           clean_gradle_intermediates
 
           # 2) armeabi-v7a (32-bit) and x86_64 (emulators / ChromeOS).
-          for abi in armeabi-v7a x86_64; do
+          for abi in armeabi-v7a x86 x86_64; do
             build_abi "$abi" "$abi"
             out="app/build/outputs/apk/$VARIANT/app-$abi-$VARIANT.apk"
             if [ -s "$out" ]; then
@@ -1109,7 +1115,7 @@ jobs:
           clean_gradle_intermediates
 
           # 3) Universal APK: every ABI in one file.
-          build_abi "armeabi-v7a,arm64-v8a,x86_64" "universal"
+          build_abi "armeabi-v7a,arm64-v8a,x86,x86_64" "universal"
           out="app/build/outputs/apk/$VARIANT/app-universal-$VARIANT.apk"
           if [ -s "$out" ]; then
             if [ "$VARIANT" = "release" ]; then
@@ -1121,7 +1127,7 @@ jobs:
 
           # Harvest per-ABI splits the universal run also emitted, in case a
           # standalone ABI run failed but universal succeeded.
-          for abi in armeabi-v7a x86_64; do
+          for abi in armeabi-v7a x86 x86_64; do
             out="app/build/outputs/apk/$VARIANT/app-$abi-$VARIANT.apk"
             if [ "$VARIANT" = "release" ]; then dest="dist-apk/TIREXNET-$abi.apk"; else dest="dist-apk/TIREXNET-$abi-debug.apk"; fi
             if [ ! -s "$dest" ] && [ -s "$out" ]; then cp "$out" "$dest"; echo "Harvested $dest from universal run"; fi
@@ -1133,7 +1139,7 @@ jobs:
             echo "--- $apk native ABIs:"
             unzip -Z1 "$apk" | grep -oE '^lib/[^/]+' | sort -u || true
           done
-          echo "TIREXNET APK build completed (arm64-v8a + armeabi-v7a + x86_64 + universal, $VARIANT)."
+          echo "TIREXNET APK build completed (arm64-v8a + armeabi-v7a + x86 + x86_64 + universal, $VARIANT)."
 
       # Builds are delivered BOTH as Actions artifacts and as assets on
       # the fixed android-latest prerelease (stable download links).
@@ -1151,7 +1157,7 @@ jobs:
           files=(dist-apk/*.apk)
           ver=$(grep -oP "versionName '\K[^']+" app/build.gradle | head -1)
           title="TIREXNET Android $ver (latest build)"
-          notes="Latest TIREXNET Android build (arm64-v8a 64-bit, armeabi-v7a 32-bit, x86_64, universal). Actions run ${{ github.run_number }}, commit ${{ github.sha }}. TIREXNET.apk / app-release.apk / app-debug.apk are the arm64-v8a builds, as before."
+          notes="Latest TIREXNET Android build (Android 6+; arm64-v8a, armeabi-v7a, x86, x86_64, universal). Actions run ${{ github.run_number }}, commit ${{ github.sha }}. TIREXNET.apk / app-release.apk / app-debug.apk are the arm64-v8a builds, as before."
           if ! gh release view "$tag" >/dev/null 2>&1; then
             gh release create "$tag" --prerelease --target "${{ github.sha }}" \
               --title "$title" --notes "$notes"
@@ -1182,7 +1188,7 @@ jobs:
           set -uo pipefail
           missing=0
           if [ "${TIREXNET_SKIP_RELEASE:-0}" = "1" ]; then suffix="-debug"; else suffix=""; fi
-          for name in "TIREXNET-arm64-v8a$suffix.apk" "TIREXNET-armeabi-v7a$suffix.apk" "TIREXNET-x86_64$suffix.apk" "TIREXNET-universal$suffix.apk"; do
+          for name in "TIREXNET-arm64-v8a$suffix.apk" "TIREXNET-armeabi-v7a$suffix.apk" "TIREXNET-x86$suffix.apk" "TIREXNET-x86_64$suffix.apk" "TIREXNET-universal$suffix.apk"; do
             # arm64 release is published without the -debug suffix name too
             if [ -s "dist-apk/$name" ] || { [ "$name" = "TIREXNET-arm64-v8a.apk" ] && [ -s dist-apk/TIREXNET.apk ]; }; then
               echo "OK: $name"
@@ -1194,4 +1200,17 @@ jobs:
             echo "::warning::A Gradle run failed for: $(tr '\n' ' ' < "$RUNNER_TEMP/apk-failures.txt") (recovered if all APKs above are OK)"
             if [ "$missing" -ne 0 ]; then echo "::error::APK set incomplete"; fi
           fi
+          # Android 6+ install gate: every APK must declare minSdk 23,
+          # carry v1+v2/v3 signing, and universal must contain all ABIs.
+          AAPT2="$(find "$ANDROID_HOME/build-tools" -name aapt2 -type f | sort | tail -1)"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort | tail -1)"
+          for apk in dist-apk/TIREXNET-*.apk; do
+            badging="$("$AAPT2" dump badging "$apk" 2>/dev/null | head -5)"
+            echo "$apk $badging" | grep -q "sdkVersion:'23'" || { echo "::error::$apk does not declare minSdk 23"; missing=1; }
+            "$APKSIGNER" verify --verbose "$apk" > "$RUNNER_TEMP/sig.txt" 2>&1 || { echo "::error::$apk signature verify failed"; cat "$RUNNER_TEMP/sig.txt"; missing=1; }
+            grep -q "Verified using v1 scheme.*: true" "$RUNNER_TEMP/sig.txt" || { echo "::error::$apk lacks v1 signing for Android 6"; missing=1; }
+          done
+          for abi in arm64-v8a armeabi-v7a x86 x86_64; do
+            unzip -Z1 "dist-apk/TIREXNET-universal$suffix.apk" | grep -q "^lib/$abi/" || { echo "::error::universal lacks $abi native libraries"; missing=1; }
+          done
           exit $missing
