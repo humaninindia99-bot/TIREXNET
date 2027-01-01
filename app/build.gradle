@@ -11,7 +11,7 @@ plugins {
 // (32-bit, 64-bit, x86_64). Default is all three, with ABI splits and a
 // universal APK. CI builds arm64-v8a first on its own so the legacy
 // arm64 APK is never blocked by another ABI.
-def tirexAbis = (project.findProperty('tirexAbis') ?: 'armeabi-v7a,arm64-v8a,x86_64')
+def tirexAbis = (project.findProperty('tirexAbis') ?: 'armeabi-v7a,arm64-v8a,x86,x86_64')
         .toString().split(',').collect { it.trim() }.findAll { it }
 def tirexCargoTargets = ['armeabi-v7a': 'arm', 'arm64-v8a': 'arm64', 'x86_64': 'x86_64', 'x86': 'x86']
 
@@ -26,11 +26,11 @@ android {
     defaultConfig {
         applicationId 'com.tirexnet.app'
 
-        minSdk 26
+        minSdk 23
         targetSdk 35
 
-        versionCode 9
-        versionName '3.4.1'
+        versionCode 10
+        versionName '3.4.2'
 
         // NOTE: no ndk.abiFilters here on purpose: AGP rejects abiFilters
         // combined with splits.abi ("Conflicting configuration"). The
@@ -47,12 +47,20 @@ android {
         // One fixed key for every build, so a new APK installs over the previous one (updates keep data) and the
         // package keeps the same identity. Replace it with a private key via the TIREXNET_KEYSTORE_* secrets for releases.
         stable {
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+            enableV4Signing false
             storeFile file('tirexnet-stable.jks')
             storePassword 'tirexnet-stable'
             keyAlias 'tirexnet'
             keyPassword 'tirexnet-stable'
         }
         release {
+            enableV1Signing true
+            enableV2Signing true
+            enableV3Signing true
+            enableV4Signing false
             def keystorePath = System.getenv('TIREXNET_KEYSTORE_PATH')
 
             // Only configure the release key when it is supplied (GitHub Secrets in CI).
@@ -90,6 +98,7 @@ android {
     }
 
     compileOptions {
+        coreLibraryDesugaringEnabled true
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
@@ -277,7 +286,7 @@ cargo {
         )
 
         spec.environment('ANDROID_ABI', abi)
-        spec.environment('ANDROID_PLATFORM', 'android-26')
+        spec.environment('ANDROID_PLATFORM', 'android-23')
 
         spec.environment(
             'PICOQUIC_BUILD_DIR',
@@ -398,6 +407,7 @@ tasks.configureEach { task ->
 // ======================================================
 
 dependencies {
+    coreLibraryDesugaring 'com.android.tools:desugar_jdk_libs:2.1.5'
 
     // WireGuard / Hysteria
     implementation 'com.wgtunnel:parser:1.6.14'
@@ -527,11 +537,12 @@ tasks.register('ensureNativeEnginesAllAbis') {
             println 'ensureNativeEnginesAllAbis: no .native-src checkouts, skipping (local build).'
             return
         }
-        def abiGoarch = ['arm64-v8a': 'arm64', 'armeabi-v7a': 'arm', 'x86_64': 'amd64']
+        def abiGoarch = ['arm64-v8a': 'arm64', 'armeabi-v7a': 'arm', 'x86': '386', 'x86_64': 'amd64']
         def abiClang = [
-            'arm64-v8a'  : 'aarch64-linux-android24-clang',
-            'armeabi-v7a': 'armv7a-linux-androideabi24-clang',
-            'x86_64'     : 'x86_64-linux-android24-clang'
+            'arm64-v8a'  : 'aarch64-linux-android23-clang',
+            'armeabi-v7a': 'armv7a-linux-androideabi23-clang',
+            'x86'        : 'i686-linux-android23-clang',
+            'x86_64'     : 'x86_64-linux-android23-clang'
         ]
         def engines = [
             [lib: 'libcottendns.so',    dir: 'cottendns',    pkg: './cmd/client'],
@@ -611,6 +622,7 @@ tasks.register('ensureNativeEnginesAllAbis') {
                         def abiTokens = [
                             'arm64-v8a': ['arm64', 'aarch64'],
                             'armeabi-v7a': ['armeabi', 'armv7', 'arm'],
+                            'x86': ['x86', '386', 'i686'],
                             'x86_64': ['x86_64', 'amd64', 'x64']
                         ][abi]
                         def zf = new java.util.zip.ZipFile(zipFile)
@@ -654,7 +666,7 @@ tasks.register('ensureNativeEnginesAllAbis') {
                 println "engine MISSING: ${abi} MHRV - building with cargo-ndk"
                 abiDir.mkdirs()
                 def pb = new ProcessBuilder(
-                    'cargo', 'ndk', '-t', abi, '-o',
+                    'cargo', 'ndk', '--platform', '23', '-t', abi, '-o',
                     new File(projectDir, 'src/main/jniLibs').absolutePath,
                     'build', '--release', '--lib'
                 ).directory(mhrvSrc).redirectErrorStream(true)

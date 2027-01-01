@@ -129,7 +129,8 @@ class XrayVpnService : VpnService() {
         if (!proxyMode) {
             val builder = Builder()
                 .setSession("TIREXNET • Xray")
-                .setMtu(1500)
+                .setMtu(1400)
+                .setBlocking(false)
                 .addAddress("172.19.0.1", 30)
                 .addRoute("0.0.0.0", 0)
                 .addDnsServer("1.1.1.1")
@@ -168,7 +169,32 @@ class XrayVpnService : VpnService() {
                 }
             }
             pfd = builder.establish()
-                ?: throw IllegalStateException("Android could not establish the VPN interface.")
+            if (pfd == null) {
+                // Some Samsung One UI builds refuse the dual-stack interface
+                // (notably on IPv6-less carrier networks). Retry IPv4-only
+                // with the same split-tunnel rules instead of failing.
+                val fallback = Builder()
+                    .setSession("TIREXNET \u2022 Xray")
+                    .setMtu(1400)
+                    .setBlocking(false)
+                    .addAddress("172.19.0.1", 30)
+                    .addRoute("0.0.0.0", 0)
+                    .addDnsServer("1.1.1.1")
+                if (useSplitTunneling && mode == "include") {
+                    selected.forEach { pkg ->
+                        if (pkg != packageName) runCatching { fallback.addAllowedApplication(pkg) }
+                    }
+                } else {
+                    runCatching { fallback.addDisallowedApplication(packageName) }
+                    if (useSplitTunneling) {
+                        selected.forEach { pkg ->
+                            if (pkg != packageName) runCatching { fallback.addDisallowedApplication(pkg) }
+                        }
+                    }
+                }
+                pfd = fallback.establish()
+            }
+            if (pfd == null) throw IllegalStateException("Android could not establish the VPN interface.")
         }
 
         val assets = File(filesDir, "xray-assets")
