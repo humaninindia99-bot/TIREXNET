@@ -274,6 +274,9 @@ public class TheFeedTests
         Assert.Contains("pageWindow", script);
         Assert.Contains("needsCollapse", script);
         Assert.Contains("MutationObserver", script);
+        Assert.Contains("tf-copy", script);              // copy button on each message card
+        Assert.Contains("کپی پیام", script);
+        Assert.Contains("navigator.clipboard.writeText", script);
         Assert.Contains("#messages", script.Replace("getElementById('messages')", "#messages"));
         Assert.Contains(".msg", script);
     }

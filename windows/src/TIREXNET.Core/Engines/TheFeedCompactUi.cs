@@ -12,6 +12,7 @@ namespace TIREXNET.Core.Engines;
 ///   * search/filter inside the open channel (Persian/Arabic letter and
 ///     ZWNJ tolerant), suspending pagination while searching;
 ///   * long posts collapsed with an «ادامه» / «بستن» toggle;
+///   * a «کپی» button at the top corner of every text message card;
 ///   * compact bubbles and capped media previews (download cards untouched).
 /// It never touches the client's data, API calls or other sections
 /// (Mirror, chat, Telegram, resolvers, settings stay exactly upstream).
@@ -45,7 +46,8 @@ public static class TheFeedCompactUi
 
   var css = [
     '.messages{gap:6px!important;padding:8px 10px!important}',
-    '.msg{max-width:min(88%,620px)!important;padding:6px 9px 3px!important;line-height:1.55!important;border-radius:14px!important}',
+    '.msg{position:relative;max-width:min(88%,620px)!important;padding:6px 52px 3px 9px!important;line-height:1.55!important;border-radius:14px!important}',
+    '.tf-copy{position:absolute;top:5px;right:6px;z-index:2;padding:3px 9px;border-radius:999px;border:1px solid var(--border,#444);background:var(--bg-elevated,var(--bg,#222));color:var(--accent,#4da3ff);cursor:pointer;font:inherit;font-size:12px;line-height:1.4}',
     '.msg.has-media{max-width:min(95%,380px)!important}',
     '.msg .media-card img,.msg .media-card video{max-height:300px!important;object-fit:cover}',
     '.msg .media-album img,.msg .media-album video{max-height:180px!important;object-fit:cover}',
@@ -112,6 +114,48 @@ public static class TheFeedCompactUi
   }
 
   var KEEP = ['msg-meta', 'media-card', 'media-album', 'media-tag', 'reply-preview', 'poll-card'];
+  function messageText(msg) {
+    var clone = msg.cloneNode(true);
+    var remove = clone.querySelectorAll(
+      '.msg-meta,.media-card,.media-album,.media-tag,.reply-preview,.poll-card,.tf-copy,.tf-more,script,style');
+    for (var i = 0; i < remove.length; i++) remove[i].remove();
+    return (clone.innerText || clone.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
+  }
+  function copyMessage(msg, btn) {
+    var text = messageText(msg);
+    if (!text) return;
+    function done() {
+      btn.textContent = 'کپی شد';
+      setTimeout(function () { btn.textContent = 'کپی'; }, 1200);
+    }
+    function fallback() {
+      var area = document.createElement('textarea');
+      area.value = text;
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try { if (document.execCommand('copy')) done(); } catch (e) {}
+      area.remove();
+    }
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, fallback);
+    } else fallback();
+  }
+  function ensureCopyButton(msg, text) {
+    if (!text.trim() || msg.querySelector(':scope > .tf-copy')) return;
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'tf-copy';
+    btn.textContent = 'کپی';
+    btn.title = 'کپی پیام';
+    btn.setAttribute('aria-label', 'کپی پیام');
+    btn.addEventListener('click', function (event) {
+      event.stopPropagation();
+      copyMessage(msg, btn);
+    });
+    msg.appendChild(btn);
+  }
   function collapseMsg(msg) {
     if (msg.dataset.tfDone) return;
     msg.dataset.tfDone = '1';
@@ -126,6 +170,7 @@ public static class TheFeedCompactUi
       nodes.push(child);
       text += child.textContent || '';
     }
+    ensureCopyButton(msg, text);
     if (!nodes.length || !needsCollapse(text)) return;
     var wrap = document.createElement('span');
     wrap.className = 'tf-text tf-clamped';
