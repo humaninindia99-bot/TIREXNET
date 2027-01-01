@@ -139,6 +139,13 @@ object ProfileParser {
                     val hp = authorityEndpoint(raw)
                     host = hp.first; port = hp.second
                 }
+                ProxyProfiles.isProxyScheme(raw) -> {
+                    val proxy = ProxyProfiles.parse(raw)
+                    name = proxy?.name.orEmpty().ifBlank { proxy?.label ?: "Proxy" }
+                    host = proxy?.host.orEmpty()
+                    port = proxy?.port ?: 0
+                    tcp = true
+                }
                 raw.startsWith("{") -> {
                     name = jsonString(raw, "remarks").ifBlank { jsonString(raw, "ps") }
                     // For locally generated Xray variants, read the primary outbound endpoint.

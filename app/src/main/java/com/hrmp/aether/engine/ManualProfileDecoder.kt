@@ -48,6 +48,7 @@ object ManualProfileDecoder {
                 normalized.startsWith("trojan://", true) -> decodeUri(normalized, ManualProtocol.TROJAN)
                 normalized.startsWith("vmess://", true) -> decodeVmess(normalized)
                 normalized.startsWith("ss://", true) -> decodeShadowsocks(normalized)
+                ProxyProfiles.isProxyScheme(normalized) -> decodeProxy(normalized)
                 com.tirexnet.app.thefeed.TheFeedConfig.isTheFeed(normalized) -> decodeTheFeed(normalized)
                 normalized.startsWith("tirexnet://", true) -> decodeTirexNetDns(normalized)
                 normalized.startsWith("masterdns://", true) -> decodeMasterDns(normalized)
@@ -221,6 +222,54 @@ object ManualProfileDecoder {
         val path = uri.path.orEmpty()
         if (path.isNotEmpty() && path != "/") preserved.add("uri.path" to path)
         return finish(ManualProtocol.SHADOWSOCKS, values, preserved)
+    }
+
+    /** socks:// socks5:// socks5h:// http:// https:// proxy links, section by section. */
+    private fun decodeProxy(raw: String): Decoded? {
+        val proxy = ProxyProfiles.parse(raw) ?: return null
+        val values = linkedMapOf<String, String>()
+        values["name"] = proxy.name
+        values["scheme"] = proxy.scheme
+        values["address"] = proxy.host
+        values["port"] = proxy.port.toString()
+        values["username"] = proxy.username
+        values["password"] = proxy.password
+        if (!proxy.isSocks) {
+            values["sni"] = proxy.queryValue("sni")
+            values["allowInsecure"] = if (
+                listOf("allowInsecure", "insecure").any {
+                    proxy.queryValue(it).equals("true", true) || proxy.queryValue(it) == "1"
+                }) "true" else "false"
+            values["pinnedPeerCertSha256"] = proxy.queryValue("pcs")
+                .ifBlank { proxy.queryValue("pinnedPeerCertSha256") }
+            values["verifyPeerCertByName"] = proxy.queryValue("vcn")
+                .ifBlank { proxy.queryValue("verifyPeerCertByName") }
+            values["alpn"] = proxy.queryValue("alpn")
+            values["fp"] = proxy.queryValue("fp")
+        }
+        val preserved = ArrayList<Pair<String, String>>()
+        val seenKnown = HashSet<String>()
+        for ((key, value) in proxy.query) {
+            val canonical = ProxyProfiles.KNOWN_QUERY_KEYS
+                .firstOrNull { it.equals(key, true) }
+            // First occurrence of a known key feeds the form field (http/https
+            // only); duplicates and every unknown key survive verbatim.
+            if (!proxy.isSocks && canonical != null && seenKnown.add(canonical.lowercase())) {
+                if (canonical in setOf("insecure", "pinnedPeerCertSha256", "verifyPeerCertByName")) {
+                    // Folded into allowInsecure / pcs / vcn on rebuild.
+                    continue
+                }
+                continue
+            }
+            preserved.add("query.$key" to value)
+        }
+        if (proxy.path.isNotEmpty() && proxy.path != "/") {
+            preserved.add("uri.path" to proxy.path)
+        }
+        return finish(
+            if (proxy.isSocks) ManualProtocol.SOCKS else ManualProtocol.HTTP_PROXY,
+            values, preserved
+        )
     }
 
     private fun decodeXrayJson(raw: String): Decoded {

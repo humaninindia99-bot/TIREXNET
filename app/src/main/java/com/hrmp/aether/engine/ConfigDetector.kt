@@ -43,6 +43,12 @@ object ConfigDetector {
         if (lower.startsWith("vless://") || lower.startsWith("vmess://") ||
             lower.startsWith("trojan://") || lower.startsWith("ss://") ||
             (s.startsWith("{") && lower.contains("\"outbounds\""))) return ConfigEngine.XRAY
+        // SOCKS / HTTP(S) proxy links run on the Xray core's native
+        // socks/http outbounds, through the same VPN path as VLESS.
+        // Plain http(s) web URLs are rejected inside ProxyProfiles.parse.
+        if (ProxyProfiles.isProxyScheme(s)) {
+            return if (ProxyProfiles.parse(s) != null) ConfigEngine.XRAY else ConfigEngine.UNKNOWN
+        }
         if (lower.contains("[interface]") && lower.contains("[peer]")) {
             val awg = Regex("(?im)^\\s*(jc|jmin|jmax|s1|s2|s3|s4|h1|h2|h3|h4|i1|i2|i3|i4|i5)\\s*=").containsMatchIn(s)
             return if (awg) ConfigEngine.AMNEZIAWG else ConfigEngine.WIREGUARD

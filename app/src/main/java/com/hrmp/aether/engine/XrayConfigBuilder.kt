@@ -77,9 +77,12 @@ object XrayConfigBuilder {
             lower.startsWith("vmess://") -> vmess(raw)
             lower.startsWith("trojan://") -> trojan(raw)
             lower.startsWith("ss://") -> shadowsocks(raw)
+            ProxyProfiles.isProxyScheme(raw) -> ProxyProfiles.parse(raw)
+                ?.let { ProxyProfiles.outbound(it) }
+                ?: throw IllegalArgumentException("Invalid SOCKS/HTTP proxy link.")
 
             else -> throw IllegalArgumentException(
-                "Supported links: VLESS, VMess, Trojan and Shadowsocks."
+                "Supported links: VLESS, VMess, Trojan, Shadowsocks, SOCKS and HTTP/HTTPS proxy."
             )
         }
 

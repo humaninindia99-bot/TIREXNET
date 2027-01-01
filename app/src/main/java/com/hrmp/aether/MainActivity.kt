@@ -468,6 +468,8 @@ private fun savePanelSession(
         }
         if (token.isNotBlank()) loadAccount()
         handleIncomingIntent(intent)
+        // Silent in-app update check (throttled inside; dialog only if newer).
+        handler.postDelayed({ checkForUpdates(silent = true) }, 2500L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -3177,35 +3179,60 @@ private fun savePanelSession(
         return false
     }
 
-    private fun checkForUpdates() {
-        toast("Checking GitHub releases…")
+    /**
+     * In-app update from the fixed android-latest release. The release title
+     * carries the version ("TIREXNET Android 3.4.1 (latest build)"); the
+     * universal APK is preferred so 32-bit phones (M10) update too — the
+     * plain TIREXNET.apk asset is arm64-only. [silent] is the launch check:
+     * at most once per 12 hours, dialog only when a newer version exists.
+     */
+    private fun checkForUpdates(silent: Boolean = false) {
+        if (silent) {
+            val last = prefs.getLong("last_update_check", 0L)
+            if (System.currentTimeMillis() - last < 12L * 60 * 60 * 1000) return
+            prefs.edit().putLong("last_update_check", System.currentTimeMillis()).apply()
+        } else {
+            toast("Checking GitHub releases…")
+        }
         io.execute {
             try {
                 val url = URL("https://api.github.com/repos/humaninindia99-bot/TIREXNET/releases/tags/android-latest")
                 val connection = (url.openConnection() as HttpURLConnection).apply { connectTimeout = 12000; readTimeout = 15000; setRequestProperty("Accept", "application/vnd.github+json"); setRequestProperty("User-Agent", "TIREXNET-Android") }
                 val body = connection.inputStream.bufferedReader().use { it.readText() }; connection.disconnect()
                 val release = JSONObject(body)
-                val tag = release.optString("name", "").ifBlank { release.optString("tag_name", "") }.removePrefix("v")
+                val title = release.optString("name", "").ifBlank { release.optString("tag_name", "") }
+                val tag = Regex("\\d+\\.\\d+\\.\\d+").find(title)?.value ?: ""
                 val assets = release.optJSONArray("assets") ?: JSONArray()
-                var apkUrl = ""
-                var apkName = "TIREXNET.apk"
+                val byName = LinkedHashMap<String, String>()
                 for (i in 0 until assets.length()) {
                     val asset = assets.optJSONObject(i) ?: continue
                     val name = asset.optString("name", "")
-                    if (name == "TIREXNET.apk") { apkUrl = asset.optString("browser_download_url", ""); apkName = name; break }
-                    if (apkUrl.isBlank() && name.endsWith(".apk", true) && !name.contains("debug", true)) { apkUrl = asset.optString("browser_download_url", ""); apkName = name }
+                    if (name.endsWith(".apk", true)) byName[name] = asset.optString("browser_download_url", "")
                 }
+                val preferred = listOf(
+                    "TIREXNET-universal.apk", "TIREXNET-universal-debug.apk",
+                    "TIREXNET.apk", "app-release.apk"
+                )
+                var apkName = preferred.firstOrNull { byName[it]?.isNotBlank() == true } ?: ""
+                if (apkName.isBlank()) {
+                    apkName = byName.keys.firstOrNull { !it.contains("debug", true) }
+                        ?: byName.keys.firstOrNull() ?: ""
+                }
+                val apkUrl = byName[apkName].orEmpty()
                 runOnUiThread {
-                    if (tag.isBlank()) toast("GitHub release version was not found.")
-                    else if (tag.any { it.isDigit() } && !isNewerVersion(tag, versionName())) toast("TIREXNET is up to date (${versionName()}).")
-                    else if (apkUrl.isBlank()) toast("Release $tag found, but no APK asset was uploaded.")
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (tag.isBlank()) { if (!silent) toast("GitHub release version was not found.") }
+                    else if (!isNewerVersion(tag, versionName())) {
+                        if (!silent) toast("TIREXNET is up to date (${versionName()}).")
+                    }
+                    else if (apkUrl.isBlank()) { if (!silent) toast("Release $tag found, but no APK asset was uploaded.") }
                     else dialogBuilder().setTitle("TIREXNET update available")
                         .setMessage("Installed: ${versionName()}\nLatest: $tag\n\nDownload and install $apkName?")
                         .setNegativeButton("Later", null)
                         .setPositiveButton("Download & install") { _, _ -> downloadAndInstall(apkUrl, apkName) }.show()
                 }
             } catch (e: Throwable) {
-                runOnUiThread { toast("Could not check for updates. Please try again later.") }
+                if (!silent) runOnUiThread { toast("Could not check for updates. Please try again later.") }
             }
         }
     }
@@ -5508,7 +5535,7 @@ private fun request(
         // --- 3. Raw editor
         val rawCard = GlassCard(this, 22f, pad = 16)
         rawCard.addView(Kit.eyebrow(this, "IMPORT CONFIG"))
-        rawCard.addView(tv("Paste Xray, WireGuard, OpenVPN, MHRV, StormDNS, MasterDNS (masterdns://), CottenDNS, Soar (soar://), TirexNet DNS, Patterniha or SlipNet (slipnet://) share links. SlipNet links can be imported here; runtime availability is shown in SlipNet settings.", 11.5f, Palette.muted, 0), lp(MATCH, WRAP, 6))
+        rawCard.addView(tv("Paste Xray, SOCKS5 (socks5://), HTTP/HTTPS proxy (http://user:pass@host:port), WireGuard, OpenVPN, MHRV, StormDNS, MasterDNS (masterdns://), CottenDNS, Soar (soar://), TirexNet DNS, Patterniha or SlipNet (slipnet://) share links. SlipNet links can be imported here; runtime availability is shown in SlipNet settings.", 11.5f, Palette.muted, 0), lp(MATCH, WRAP, 6))
         val raw = EditText(this).apply {
             hint = "vless://…  |  { \"outbounds\": … }  |  [Interface] …"
             textSize = 12f

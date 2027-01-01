@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets
 enum class ManualProtocol(val label: String, val group: String) {
     VLESS("VLESS", "Xray"), VMESS("VMess", "Xray"), TROJAN("Trojan", "Xray"),
     SHADOWSOCKS("Shadowsocks", "Xray"), XRAY_JSON("Xray JSON", "Xray"),
+    SOCKS("SOCKS5 proxy", "Proxy"), HTTP_PROXY("HTTP / HTTPS proxy", "Proxy"),
     WIREGUARD("WireGuard", "VPN"), AMNEZIAWG("AmneziaWG", "VPN"), OPENVPN("OpenVPN", "VPN"),
     SLIPNET_SS("Slipstream", "SlipNet"), SLIPNET_SS_SSH("Slipstream + SSH", "SlipNet"),
     SLIPNET_DNSTT("DNSTT", "SlipNet"), SLIPNET_DNSTT_SSH("DNSTT + SSH", "SlipNet"),
@@ -202,6 +203,39 @@ object ManualProfile {
                     default = "aes-256-gcm"),
                 FieldSpec("password", "Password", FieldKind.SECRET, required = true),
                 FieldSpec("plugin", "Plugin", hint = "obfs-local;obfs=http;obfs-host=… (optional)", section = "Plugin")
+            )
+            ManualProtocol.SOCKS -> listOf(name,
+                FieldSpec("scheme", "Proxy scheme", FieldKind.CHOICE, section = "Server",
+                    choices = listOf("socks5", "socks", "socks5h"), default = "socks5",
+                    hint = "socks5h = DNS resolved by the proxy"),
+                address.copy(section = ""), port.copy(hint = "1080", default = "1080"),
+                FieldSpec("username", "Username", section = "Credentials", hint = "optional"),
+                FieldSpec("password", "Password", FieldKind.SECRET, hint = "optional")
+            )
+            ManualProtocol.HTTP_PROXY -> listOf(name,
+                FieldSpec("scheme", "Proxy scheme", FieldKind.CHOICE, section = "Server",
+                    choices = listOf("http", "https"), default = "http",
+                    hint = "https = TLS connection to the proxy itself"),
+                address.copy(section = ""), port.copy(hint = "8080", default = "8080"),
+                FieldSpec("username", "Username", section = "Credentials", hint = "optional"),
+                FieldSpec("password", "Password", FieldKind.SECRET, hint = "optional"),
+                FieldSpec("sni", "TLS SNI / server name", section = "TLS to proxy",
+                    hint = "optional; defaults to the proxy host",
+                    showWhen = { it["scheme"] == "https" }),
+                FieldSpec("allowInsecure", "Allow insecure TLS (legacy flag)", FieldKind.CHOICE,
+                    choices = listOf("false", "true"), default = "false",
+                    hint = "Kept in the link; current Xray ignores it — pin the cert below for self-signed proxies",
+                    showWhen = { it["scheme"] == "https" }),
+                FieldSpec("pinnedPeerCertSha256", "Pinned cert SHA-256 (pcs)", FieldKind.SECRET,
+                    hint = "64 hex chars; trusts a self-signed proxy cert",
+                    showWhen = { it["scheme"] == "https" }),
+                FieldSpec("verifyPeerCertByName", "Verify cert by name (vcn)",
+                    hint = "Name the certificate is verified against (optional)",
+                    showWhen = { it["scheme"] == "https" }),
+                FieldSpec("alpn", "ALPN", hint = "h2,http/1.1 (optional)",
+                    showWhen = { it["scheme"] == "https" }),
+                FieldSpec("fp", "Fingerprint", hint = "chrome (optional)",
+                    showWhen = { it["scheme"] == "https" })
             )
             ManualProtocol.XRAY_JSON -> listOf(name,
                 FieldSpec("xrayProtocol", "Outbound protocol", FieldKind.CHOICE, section = "Server",
@@ -550,6 +584,31 @@ object ManualProfile {
                 ManualOutcome.Ok("ss://$b64@${hostForUri(address)}:$port${preservedUriPath(v)}$qs#${enc(name)}", name)
             }
             ManualProtocol.WIREGUARD, ManualProtocol.AMNEZIAWG -> buildWireGuard(p, v, address, port, name)
+            ManualProtocol.SOCKS, ManualProtocol.HTTP_PROXY -> {
+                val scheme = v["scheme"].orEmpty().lowercase().ifBlank {
+                    if (p == ManualProtocol.SOCKS) "socks5" else "http"
+                }
+                val valid = if (p == ManualProtocol.SOCKS)
+                    scheme in setOf("socks", "socks5", "socks5h")
+                else scheme in setOf("http", "https")
+                if (!valid) return ManualOutcome.Invalid("scheme", "Proxy scheme is not valid.")
+                // Known TLS-to-proxy query keys are written back whenever set,
+                // even if the scheme was switched, so no section is dropped.
+                val knownQuery = listOf(
+                    "sni" to v["sni"].orEmpty(),
+                    "allowInsecure" to v["allowInsecure"].orEmpty()
+                        .takeIf { it.equals("true", true) }.orEmpty(),
+                    "pcs" to v["pinnedPeerCertSha256"].orEmpty(),
+                    "vcn" to v["verifyPeerCertByName"].orEmpty(),
+                    "alpn" to v["alpn"].orEmpty(),
+                    "fp" to v["fp"].orEmpty()
+                )
+                val raw = ProxyProfiles.buildUri(scheme, address, port,
+                    v["username"].orEmpty(), v["password"].orEmpty(), name, knownQuery, v)
+                if (ProxyProfiles.parse(raw) == null) {
+                    ManualOutcome.Invalid("address", "The generated proxy link was rejected by the importer. Check the fields and try again.")
+                } else ManualOutcome.Ok(raw, name)
+            }
             else -> ManualOutcome.Invalid("name", "Profile settings are incomplete.")
         }
     }
