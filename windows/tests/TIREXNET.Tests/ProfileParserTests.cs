@@ -106,7 +106,9 @@ public class ProfileParserTests
     [Fact]
     public void MultipleLinks_WithGarbage_ReportsErrors()
     {
-        var r = ProfileParser.ParseText($"vless://{Uuid}@a.example.com:443#ok\nhttp://not-a-profile");
+        // http://… is a valid HTTP proxy profile now, so the garbage line uses
+        // a scheme that is still unsupported.
+        var r = ProfileParser.ParseText($"vless://{Uuid}@a.example.com:443#ok\nftp://not-a-profile");
         Assert.Single(r.Profiles);
         Assert.Single(r.Errors);
     }
