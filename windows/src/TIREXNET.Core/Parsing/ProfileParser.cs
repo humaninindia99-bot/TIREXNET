@@ -41,7 +41,7 @@ public static class ProfileParser
             && !text.Contains("tirexnet://feed/", StringComparison.OrdinalIgnoreCase))
         {
             var matches = System.Text.RegularExpressions.Regex.Matches(text,
-                @"tirexnet://[A-Za-z0-9\-_+/=%\s\u200b\u200c\u200d\ufeff]{20,}(?:#[^\s<>""'`]*)?",
+                @"tirexnet://[A-Za-z0-9\-_+/=%\s\u200b-\u200f\u202a-\u202e\u2066-\u2069]{20,}(?:#[^\s<>""'`]*)?",
                 System.Text.RegularExpressions.RegexOptions.IgnoreCase);
             if (matches.Count > 0)
             {

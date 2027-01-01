@@ -460,7 +460,29 @@ try {
     $env:OPENSSL_ROOT_DIR = $opensslRoot
     $env:OPENSSL_INCLUDE_DIR = Join-Path $opensslRoot 'include'
     $env:OPENSSL_LIB_DIR = Join-Path $opensslRoot 'lib'
+    $env:OPENSSL_STATIC = '1'
+    $env:PKG_CONFIG_ALLOW_CROSS = '1'
     $env:CARGO_TERM_COLOR = 'never'
+    # Cross-linking (arm64/x86 on an x64 runner): point cargo at the
+    # matching MSVC cross tools explicitly; rustup target alone does not
+    # put the ARM64 link.exe on PATH.
+    $vswhereExe = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vsInstall = if (Test-Path $vswhereExe) { & $vswhereExe -latest -property installationPath } else { '' }
+    if ($vsInstall) {
+      $msvcBin = Get-ChildItem (Join-Path $vsInstall 'VC\Tools\MSVC') -Directory -ErrorAction SilentlyContinue |
+        Sort-Object Name -Descending | Select-Object -First 1
+      if ($msvcBin) {
+        $crossBin = Join-Path $msvcBin.FullName "bin\Hostx64\$Arch"
+        if (Test-Path (Join-Path $crossBin 'link.exe')) {
+          $env:PATH = "$crossBin;$env:PATH"
+          $linkerEnv = 'CARGO_TARGET_' + $rustTarget.ToUpperInvariant().Replace('-','_') + '_LINKER'
+          Set-Item "env:$linkerEnv" (Join-Path $crossBin 'link.exe')
+          Write-Host "Slipstream: MSVC cross tools for ${Arch}: $crossBin"
+        } else {
+          Write-Host "::warning::MSVC cross tools for $Arch not found under $crossBin"
+        }
+      }
+    }
 
     Push-Location $ssSrc
     try {
@@ -480,7 +502,8 @@ try {
       rustup target add $rustTarget
       cargo build -p slipstream-client --release --target $rustTarget *> slipstream-cargo.log
       if ($LASTEXITCODE -ne 0) {
-        Get-Content slipstream-cargo.log -Tail 25 | ForEach-Object { Write-Host "::error::cargo ${Arch}: $_" }
+        Get-Content slipstream-cargo.log | Select-String -Pattern 'error|failed|undefined|unresolved|LNK|MSB' | Select-Object -Last 25 | ForEach-Object { Write-Host "::error::cargo ${Arch}: $($_.Line.Trim())" }
+        Get-Content slipstream-cargo.log -Tail 10 | ForEach-Object { Write-Host "::error::cargo-tail ${Arch}: $_" }
         throw 'cargo build slipstream-client failed'
       }
       $built = Join-Path $ssSrc "target\$rustTarget\release\slipstream-client.exe"
