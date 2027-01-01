@@ -30,6 +30,14 @@ cp -a "$UPSTREAM/app/src/full/jniLibs/arm64-v8a/." "$APP/src/main/jniLibs/arm64-
 
 # Native tunnel support: hev-socks5-tunnel, JNI socket operations and Rust Slipstream.
 cp -a "$UPSTREAM/app/src/main/cpp/." "$APP/src/main/cpp/"
+# Android 6+ (minSdk 23): upstream native makefiles may pin a higher
+# APP_PLATFORM, which AGP rejects against minSdk 23. Lower it to 23.
+for mk in "$APP/src/main/cpp/Application.mk" "$APP/src/main/cpp/Android.mk"; do
+  if [[ -f "$mk" ]]; then
+    sed -i -E 's/(APP_PLATFORM[[:space:]]*[:?+]?=[[:space:]]*)android-[0-9]+/\1android-23/' "$mk"
+    grep -n "APP_PLATFORM" "$mk" || true
+  fi
+done
 cp -a "$UPSTREAM/app/src/main/rust/." "$APP/src/main/rust/"
 if [[ -d "$UPSTREAM/app/src/main/assets" ]]; then
   mkdir -p "$APP/src/main/assets"
